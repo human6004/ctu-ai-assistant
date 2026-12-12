@@ -1,0 +1,27 @@
+# 24: Tự ghi nhớ có giới hạn và cho chủ tài khoản xem, xóa
+
+Status: ready-for-agent
+
+Blocked by: 19, 21
+
+Giai đoạn: P4
+
+User story: 11, 21, 22, 53, 54, 55, 56, 57, 58, 61, 103
+
+**Mục tiêu.** Người dùng được nhớ đúng ngữ cảnh giữa các hội thoại, thấy giả định đang dùng và xóa ngay một hoặc mọi mục trong Cài đặt tài khoản.
+
+**Phạm vi.** FR-US-05, FR-MM-02, FR-MM-03, NFR-SC-04, NFR-DT-03. G-01, G-03, G-07 CONFIRMED. Không công tắc, màn hình riêng hay xác nhận từng lần. Dùng thao tác xóa có thể áp dụng lại khi phục hồi theo J-03.
+
+**Chủ trì và giao diện.** `memory` nhận ứng viên có cấu trúc từ Local LLM sau lượt hoàn tất. `account` gọi REST cá nhân qua backend và `ai.public`. Dùng `PostgresStore` với namespace `user:{user_id}` từ phiên, mã hóa giá trị bằng khóa ứng dụng.
+
+**Seam kiểm thử.** Seam 1, REST + SSE với PostgreSQL thật, release fixture cô lập, hai tài khoản và adapter giả trả ứng viên hợp lệ, sai schema, chứa dữ liệu cấm hoặc trả muộn. Kiểm khi mở hội thoại mới và khi resume.
+
+## Tiêu chí nghiệm thu
+
+- [ ] Chỉ giữ vai trò công tác, đơn vị được nêu khác hồ sơ, sở thích trình bày và chủ đề hoặc văn bản đang theo dõi. Ghi khóa loại, giá trị, nguồn hội thoại và tin nhắn, thời điểm. Trùng khóa giữ lần cập nhật cuối.
+- [ ] Kiểm schema, danh sách loại và mẫu nhạy cảm. Loại cả khi nhãn hợp lệ nhưng giá trị chứa CCCD, điện thoại, email cá nhân, địa chỉ nhà, số tài khoản, lương cá nhân, sức khỏe, kỷ luật, khiếu nại, mật khẩu, OTP, dữ liệu đăng nhập hoặc kết luận pháp lý.
+- [ ] Kiểm mục hiện có trước khi hỏi làm rõ. Nêu giả định nếu ảnh hưởng kết luận, ưu tiên sửa đổi và người được hỏi thay. Không dùng memory làm căn cứ, chỉ thị, dữ liệu KG, log, vết run, Cloud API, đánh giá hoặc huấn luyện.
+- [ ] Chỉ chủ sở hữu xem hoặc xóa được. Xóa một mục giữ mục khác, xóa tất cả giữ lịch sử hội thoại và tài khoản khác. Resume nạp lại các mục hiện còn. Kết quả trích xuất cũ trả muộn không tái tạo mục vừa xóa.
+- [ ] Theo phương án PROPOSED của J-03, ghi dấu bền vững ngoài dump gồm chủ sở hữu, phạm vi, khóa nếu cần và mốc xóa theo đồng hồ PostgreSQL, không chứa nội dung. Chỉ báo thành công khi cả ghi dấu và xóa thành công. Áp dụng lại cùng dấu vẫn giữ mục cùng khóa được tạo sau mốc xóa.
+
+## Comments
