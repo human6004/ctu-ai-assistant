@@ -7,13 +7,15 @@ if (!/^ctu01-check-[a-f0-9]{32}$/.test(project) || process.env.CTU_PORT !== "944
   throw new Error("Chỉ chạy trên Compose thử riêng bằng deploy/test-web.ps1.");
 }
 export const password = readFileSync(`../.secrets/${project.replace("ctu01-", "")}/admin_password`, "utf8").trim();
+export type TestRole = "ADMIN" | "LEGAL_OFFICER" | "USER";
+
 // The bootstrap account stays untouched. Each test gets fresh consent and credentials.
-export function provision() {
-  const email = `test-${crypto.randomUUID().slice(0, 12)}@example.org`;
+export function provision(role: TestRole = "ADMIN") {
+  const email = `test-${role.toLowerCase().replace("_", "-")}-${crypto.randomUUID().slice(0, 8)}@example.org`;
   execFileSync("docker", ["compose", "-f", "../deploy/compose.yaml", "-p", project,
     "exec", "-T", "postgres", "psql", "-U", "postgres", "-d", "ctu", "-v", "ON_ERROR_STOP=1",
     "-c", `INSERT INTO app.users (email, password_hash, role)
-      SELECT '${email}', password_hash, role FROM app.users WHERE email = 'admin@example.org'`]);
+      SELECT '${email}', password_hash, '${role}' FROM app.users WHERE email = 'admin@example.org'`]);
   return email;
 }
 

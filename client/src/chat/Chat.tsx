@@ -1,10 +1,11 @@
-import { useEffect, useRef, useState, type SubmitEvent } from "react";
+import { useEffect, useRef, useState, type RefObject, type SubmitEvent } from "react";
 import {
-  ArrowUp, BookOpen, ChevronRight, CircleAlert, LoaderCircle, Menu, MessageCircle,
-  PanelLeftClose, PanelLeftOpen, PencilLine, RefreshCw, Sparkles, X,
+  ArrowUp, BookOpen, CircleAlert, LoaderCircle, MessageCircle,
+  PencilLine, RefreshCw, Sparkles,
 } from "lucide-react";
-import { Account, roles, type AccountProps } from "../account/Account";
+import type { AccountProps } from "../account/Account";
 import { Stars } from "../app/Stars";
+import { StateView } from "../app/StateView";
 import * as chat from "../transport/chat";
 import { ProfileUnavailable, Unauthorized } from "../transport/session";
 import "./chat.css";
@@ -14,28 +15,48 @@ const stages: Record<chat.Stage, string> = {
   generating: "Đang soạn câu trả lời…",
   verifying: "Đang kiểm tra câu trả lời…",
 };
+
 type Line = Pick<chat.Message, "role" | "text" | "status" | "execution"> & { id: string };
 type Issue = { text: string; reload: boolean; blocking?: boolean };
 
-export function Chat(props: AccountProps) {
-  const { user, onChange, onExit } = props;
+export type ChatController = {
+  list: chat.Conversation[];
+  active?: chat.Conversation;
+  lines: Line[];
+  draft: string;
+  setDraft: (value: string) => void;
+  progress: string;
+  loading: boolean;
+  sending: boolean;
+  busy: boolean;
+  blocked: boolean;
+  empty: boolean;
+  issue?: Issue;
+  inputRef: RefObject<HTMLTextAreaElement | null>;
+  transcriptRef: RefObject<HTMLDivElement | null>;
+  open: (selected?: chat.Conversation) => Promise<void>;
+  startNew: () => void;
+  submit: (event: SubmitEvent<HTMLFormElement>) => Promise<void>;
+};
+
+export function useChat(
+  { user, onChange, onExit }: AccountProps,
+  enabled: boolean,
+  onSelectDone?: (focusTarget?: HTMLElement | null) => void,
+): ChatController {
   const [list, setList] = useState<chat.Conversation[]>([]);
   const [active, setActive] = useState<chat.Conversation>();
   const [lines, setLines] = useState<Line[]>([]);
   const [draft, setDraft] = useState("");
   const [progress, setProgress] = useState("");
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(enabled);
   const [sending, setSending] = useState(false);
   const [issue, setIssue] = useState<Issue>();
-  const [collapsed, setCollapsed] = useState(false);
-  const [showDrawer, setShowDrawer] = useState(false);
-  const [showAccount, setShowAccount] = useState(false);
-  const account = useRef<HTMLDialogElement>(null);
-  const drawer = useRef<HTMLDialogElement>(null);
-  const input = useRef<HTMLTextAreaElement>(null);
-  const transcript = useRef<HTMLDivElement>(null);
+  const inputRef = useRef<HTMLTextAreaElement>(null);
+  const transcriptRef = useRef<HTMLDivElement>(null);
   const current = useRef<AbortController | null>(null);
   const retry = useRef<{ question: string; key: string } | null>(null);
+  const initialized = useRef(false);
 
   function select(conversation?: chat.Conversation) {
     history.replaceState({ conversation: conversation?.conversation_id ?? null }, "");
@@ -60,7 +81,7 @@ export function Chat(props: AccountProps) {
   }
 
   async function open(selected?: chat.Conversation) {
-    drawer.current?.close();
+    onSelectDone?.();
     const signal = begin();
     setLoading(true);
     setDraft("");
@@ -96,31 +117,34 @@ export function Chat(props: AccountProps) {
   }
 
   useEffect(() => {
+    if (!enabled || initialized.current) return;
+    initialized.current = true;
     void open();
-    return () => current.current?.abort();
-  }, [user.id]);
+  }, [enabled, user.id]);
+
+  useEffect(() => () => current.current?.abort(), [user.id]);
 
   useEffect(() => {
-    const log = transcript.current;
+    const log = transcriptRef.current;
     if (log) log.scrollTop = log.scrollHeight;
   }, [lines, progress]);
 
   useEffect(() => {
-    const field = input.current;
+    const field = inputRef.current;
     if (!field || typeof CSS === "undefined" || CSS.supports("field-sizing", "content")) return;
     field.style.height = "auto";
     field.style.height = field.scrollHeight + "px";
   }, [draft]);
 
   function startNew() {
-    drawer.current?.close();
+    onSelectDone?.(inputRef.current);
     current.current?.abort();
     retry.current = null;
     setIssue(undefined);
     select();
     setLines([]);
     setDraft("");
-    input.current?.focus();
+    inputRef.current?.focus();
   }
 
   async function submit(event: SubmitEvent<HTMLFormElement>) {
@@ -177,7 +201,7 @@ export function Chat(props: AccountProps) {
       if (!signal.aborted) {
         setProgress("");
         setSending(false);
-        input.current?.focus();
+        inputRef.current?.focus();
       }
     }
   }
@@ -185,102 +209,200 @@ export function Chat(props: AccountProps) {
   const busy = loading || sending;
   const blocked = Boolean(issue?.blocking);
   const empty = !loading && !lines.length && !blocked;
-  const sidebar = <nav aria-label="Hội thoại">
-    <div className="chat-brand">
-      <img src="/ctu.png" alt="" />
-      <div>CTU AI Assistant<small>Đại học Cần Thơ</small></div>
-      <button className="icon drawer-close" aria-label="Đóng danh sách" onClick={() => drawer.current?.close()}><X /></button>
-    </div>
-    <button className="new-chat" disabled={busy} onClick={startNew}><PencilLine />Hội thoại mới</button>
-    <h2>Gần đây</h2>
-    <div className="recents">
-      {!list.length && !loading && <p>Chưa có hội thoại nào.</p>}
-      {list.map(item => <button key={item.conversation_id} disabled={busy}
-        aria-current={active?.conversation_id === item.conversation_id ? "page" : undefined}
-        onClick={() => open(item)}>
-        <MessageCircle /><span>{item.title || "Hội thoại trống"}</span>
-      </button>)}
-    </div>
-    <button className="profile" aria-label="Hồ sơ cá nhân" onClick={() => {
-      drawer.current?.close();
-      setShowAccount(true);
-      account.current?.showModal();
-    }}>
-      <span className="avatar">{user.email[0].toUpperCase()}</span>
-      <span className="identity"><span>{user.email}</span><small>{roles[user.role]}</small></span>
-      <ChevronRight />
-    </button>
-  </nav>;
 
-  return <main className="workspace">
-    {!collapsed && <aside>{sidebar}</aside>}
-    <dialog className="drawer" ref={drawer} aria-label="Danh sách hội thoại" onClose={() => setShowDrawer(false)}
-      onClick={e => { if (e.target === e.currentTarget) drawer.current?.close(); }}>
-      {showDrawer && sidebar}
-    </dialog>
-    <dialog className="settings panel" ref={account} aria-label="Tài khoản" onClose={() => setShowAccount(false)}>
-      <button className="icon dismiss" onClick={() => account.current?.close()} aria-label="Đóng hồ sơ"><X /></button>
-      {showAccount && <Account {...props} />}
-    </dialog>
-    <section className="conversation">
-      <header className="chat-top">
-        <button className="icon collapse" aria-label={collapsed ? "Mở thanh bên" : "Thu gọn thanh bên"}
-          onClick={() => setCollapsed(!collapsed)}>{collapsed ? <PanelLeftOpen /> : <PanelLeftClose />}</button>
-        <button className="icon menu" aria-label="Danh sách hội thoại" onClick={() => {
-          setShowDrawer(true);
-          drawer.current?.showModal();
-        }}><Menu /></button>
-        <h1>{active?.title || "Hội thoại mới"}</h1>
+  return {
+    list,
+    active,
+    lines,
+    draft,
+    setDraft,
+    progress,
+    loading,
+    sending,
+    busy,
+    blocked,
+    empty,
+    issue,
+    inputRef,
+    transcriptRef,
+    open,
+    startNew,
+    submit,
+  };
+}
+
+export function ChatRecents({
+  controller,
+  collapsed,
+}: {
+  controller: ChatController;
+  collapsed: boolean;
+}) {
+  const { list, active, loading, busy, open, startNew } = controller;
+  return (
+    <div className={collapsed ? "chat-recents-wrap compact" : "chat-recents-wrap"}>
+      <button
+        type="button"
+        className="new-chat"
+        disabled={busy}
+        onClick={startNew}
+        aria-label={collapsed ? "Hội thoại mới" : undefined}
+        title={collapsed ? "Hội thoại mới" : undefined}
+      >
+        <PencilLine />
+        {!collapsed && <span>Hội thoại mới</span>}
+      </button>
+      {!collapsed && (
+        <>
+          <p className="nav-group-label">Gần đây</p>
+          <div className="recents">
+            {!list.length && !loading && <p>Chưa có hội thoại nào.</p>}
+            {list.map(item => (
+              <button
+                type="button"
+                key={item.conversation_id}
+                disabled={busy}
+                aria-current={active?.conversation_id === item.conversation_id ? "true" : undefined}
+                onClick={() => void open(item)}
+              >
+                <MessageCircle />
+                <span>{item.title || "Hội thoại trống"}</span>
+              </button>
+            ))}
+          </div>
+        </>
+      )}
+    </div>
+  );
+}
+
+export function ChatMain({ controller }: { controller: ChatController }) {
+  const {
+    active,
+    lines,
+    draft,
+    setDraft,
+    progress,
+    loading,
+    sending,
+    busy,
+    blocked,
+    empty,
+    issue,
+    inputRef,
+    transcriptRef,
+    open,
+    submit,
+  } = controller;
+
+  return (
+    <div className="chat-shell">
+      <div className="chat-source-mobile">
         <span className="source"><span />Chưa kết nối nguồn văn bản</span>
-        <img className="mobile-ctu" src="/ctu.png" alt="Đại học Cần Thơ" />
-      </header>
+      </div>
       <div className={empty ? "chat-body welcome" : "chat-body"}>
-        {loading ? <p className="pending" role="status"><LoaderCircle className="spin" />Đang tải hội thoại…</p>
-          : empty ? <div className="greeting">
+        {loading ? (
+          <div className="chat-state-slot">
+            <StateView kind="loading" title="Đang tải hội thoại…" compact />
+          </div>
+        ) : blocked && issue ? (
+          <div className="chat-state-slot">
+            <StateView
+              kind="error"
+              title="Không thể tải hội thoại"
+              description={issue.text}
+              compact
+              actions={issue.reload && (
+                <button type="button" className="btn-secondary" onClick={() => void open(active)}>
+                  <RefreshCw />Tải lại hội thoại
+                </button>
+              )}
+            />
+          </div>
+        ) : empty ? (
+          <div className="greeting">
             <Stars />
             <h2>Xin chào Anh/Chị!</h2>
             <p>Trợ lý có thể giúp gì hôm nay?</p>
-          </div> : <div className="transcript" ref={transcript} role="log" aria-label="Tin nhắn">
+          </div>
+        ) : (
+          <div className="transcript" ref={transcriptRef} role="log" aria-label="Tin nhắn">
             <div className="measure">
-              {lines.map(line => <article className={line.role} key={line.id}>
-                {line.role === "assistant" && <div className="author"><Stars />CTU AI Assistant</div>}
-                <p>{line.text}</p>
-                {line.status === "ABSTAINED" && line.role === "assistant" && <small>Ngoài phạm vi hỗ trợ</small>}
-                {line.status === "UNAVAILABLE" && line.role === "assistant" && <small>Nguồn hoặc mô hình chưa sẵn sàng</small>}
-                {line.execution === "failed" && <small>Không thể hoàn tất lượt hỏi này.</small>}
-              </article>)}
+              {lines.map(line => (
+                <article className={line.role} key={line.id}>
+                  {line.role === "assistant" && <div className="author"><Stars />CTU AI Assistant</div>}
+                  <p>{line.text}</p>
+                  {line.status === "ABSTAINED" && line.role === "assistant" && <small>Ngoài phạm vi hỗ trợ</small>}
+                  {line.status === "UNAVAILABLE" && line.role === "assistant" && <small>Nguồn hoặc mô hình chưa sẵn sàng</small>}
+                  {line.execution === "failed" && <small>Không thể hoàn tất lượt hỏi này.</small>}
+                </article>
+              ))}
               {progress && <p className="pending" role="status"><LoaderCircle className="spin" />{progress}</p>}
             </div>
-          </div>}
+          </div>
+        )}
         <div className="measure composer">
-          {issue && <div role="alert"><CircleAlert /><span>{issue.text}</span>
-            {issue.reload && <button onClick={() => open(active)}><RefreshCw />Tải lại hội thoại</button>}
-          </div>}
+          {issue && !issue.blocking && (
+            <div role="alert">
+              <CircleAlert />
+              <span>{issue.text}</span>
+              {issue.reload && (
+                <button type="button" onClick={() => void open(active)}>
+                  <RefreshCw />Tải lại hội thoại
+                </button>
+              )}
+            </div>
+          )}
           <form onSubmit={submit}>
-            <textarea ref={input} rows={1} aria-label="Câu hỏi" placeholder="Nhập câu hỏi của Anh/Chị…"
-              readOnly={busy || blocked} value={draft} maxLength={chat.maxQuestion}
-              onChange={e => setDraft(e.target.value)} onKeyDown={e => {
+            <textarea
+              ref={inputRef}
+              rows={1}
+              aria-label="Câu hỏi"
+              placeholder="Nhập câu hỏi của Anh/Chị…"
+              readOnly={busy || blocked}
+              value={draft}
+              maxLength={chat.maxQuestion}
+              onChange={e => setDraft(e.target.value)}
+              onKeyDown={e => {
                 if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
                   e.preventDefault();
                   e.currentTarget.form?.requestSubmit();
                 }
-              }} />
+              }}
+            />
             <div className="send-row">
-              <span>{draft.length > chat.maxQuestion * .9 ? draft.length + " / " + chat.maxQuestion
-                : <span className="hint">Enter để gửi · Shift + Enter để xuống dòng</span>}</span>
+              <span>
+                {draft.length > chat.maxQuestion * 0.9
+                  ? `${draft.length} / ${chat.maxQuestion}`
+                  : <span className="hint">Enter để gửi · Shift + Enter để xuống dòng</span>}
+              </span>
               <button className="send" aria-label="Gửi câu hỏi" disabled={busy || !draft.trim() || blocked}>
                 {sending ? <LoaderCircle className="spin" /> : <ArrowUp />}
               </button>
             </div>
           </form>
-          {empty ? <div className="prompts">
-            {["Trợ lý làm được gì?", "Nguồn văn bản đã sẵn sàng chưa?"].map((label, index) =>
-              <button key={label} disabled={busy} onClick={() => { setDraft(label); input.current?.focus(); }}>
-                {index === 0 ? <Sparkles /> : <BookOpen />}{label}
-              </button>)}
-          </div> : <p className="disclaimer">Thông tin từ Trợ lý chỉ mang tính tham khảo.</p>}
+          {empty ? (
+            <div className="prompts">
+              {["Trợ lý làm được gì?", "Nguồn văn bản đã sẵn sàng chưa?"].map((label, index) => (
+                <button
+                  type="button"
+                  key={label}
+                  disabled={busy}
+                  onClick={() => {
+                    setDraft(label);
+                    inputRef.current?.focus();
+                  }}
+                >
+                  {index === 0 ? <Sparkles /> : <BookOpen />}
+                  {label}
+                </button>
+              ))}
+            </div>
+          ) : (
+            <p className="disclaimer">Thông tin từ Trợ lý chỉ mang tính tham khảo.</p>
+          )}
         </div>
       </div>
-    </section>
-  </main>;
+    </div>
+  );
 }

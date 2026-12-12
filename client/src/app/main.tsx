@@ -8,9 +8,13 @@ import { LoaderCircle } from "lucide-react";
 import { createRoot } from "react-dom/client";
 import { Account } from "../account/Account";
 import { Login } from "../account/Login";
-import { Chat } from "../chat/Chat";
+import { AppShell } from "./AppShell";
 import { Stars } from "./Stars";
 import { ProfileUnavailable, restore, Unauthorized, watchSession, type UserProfile } from "../transport/session";
+
+function resetLocationState() {
+  history.replaceState(null, "", window.location.pathname);
+}
 
 function App() {
   const [user, setUser] = useState<UserProfile | ProfileUnavailable | null>();
@@ -26,7 +30,7 @@ function App() {
   }
   useEffect(() => {
     const unsubscribe = watchSession(signedIn => {
-      history.replaceState(null, "");
+      resetLocationState();
       if (signedIn) resume();
       else {
         setMessage(undefined);
@@ -37,12 +41,12 @@ function App() {
     return unsubscribe;
   }, []);
   function exit(text: string, success = false) {
-    history.replaceState(null, "");
+    resetLocationState();
     setMessage(text ? { text, success } : undefined);
     setUser(null);
   }
   if (user && !(user instanceof ProfileUnavailable) && user.terms_accepted_at) {
-    return <Chat key={user.id} user={user} onChange={setUser} onExit={exit} />;
+    return <AppShell key={user.id} user={user} onChange={setUser} onExit={exit} />;
   }
   return (
     <main className="page">
@@ -64,7 +68,7 @@ function App() {
               <button className="primary" onClick={() => resume(user)}>Thử tải lại hồ sơ</button>
             </>
           : user ? <Account key={user.id} user={user} onChange={setUser} onExit={exit} />
-          : <Login onLogin={next => { history.replaceState(null, ""); setUser(next); }} message={message} />}
+          : <Login onLogin={next => { resetLocationState(); setUser(next); }} message={message} />}
       </section>
     </main>
   );
