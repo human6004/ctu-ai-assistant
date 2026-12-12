@@ -41,7 +41,11 @@ services:
       IP_LIMIT: ${IP_LIMIT:-120}
       ACCOUNT_LIMIT: ${ACCOUNT_LIMIT:-60}
       WINDOW_SECONDS: ${WINDOW_SECONDS:-60}
-    secrets: [api_password]
+      SSE_KEEP_SECONDS: ${SSE_KEEP_SECONDS:-30}
+      SSE_HEARTBEAT_SECONDS: ${SSE_HEARTBEAT_SECONDS:-5}
+      MODEL_TIMEOUT_SECONDS: ${MODEL_TIMEOUT_SECONDS:-30}
+      APP_TIMEZONE: ${APP_TIMEZONE:-Asia/Ho_Chi_Minh}
+    secrets: [api_password, message_key]
     networks: [edge, database]
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/openapi.json', timeout=2)"]
@@ -86,3 +90,5 @@ secrets:
     file: ${CTU_SECRET_DIR:-../.secrets}/api_password
   admin_password:
     file: ${CTU_SECRET_DIR:-../.secrets}/admin_password
+  message_key:
+    file: ${CTU_SECRET_DIR:-../.secrets}/message_key

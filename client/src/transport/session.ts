@@ -24,9 +24,12 @@ client.setConfig({
   headers: { "X-CTU-Client": "web" },
 });
 
-client.interceptors.error.use((error, response) => {
+export function requestError(error: unknown, response?: Response) {
   if (response?.status === 401) {
-    return new Unauthorized((error as api.LoginError).detail);
+    const detail = typeof error === "object" && error && "detail" in error
+      ? String(error.detail)
+      : "Phiên đăng nhập không hợp lệ hoặc đã hết hạn.";
+    return new Unauthorized(detail);
   }
   if (response?.status === 429) {
     const wait = response.headers.get("Retry-After");
@@ -36,7 +39,9 @@ client.interceptors.error.use((error, response) => {
     return new Error(String(error.detail));
   }
   return new Error("Không thể kết nối đến hệ thống. Vui lòng thử lại.");
-});
+}
+
+client.interceptors.error.use(requestError);
 
 export class Unauthorized extends Error {}
 type ExpectedUser = Pick<api.UserProfile, "id"> | Pick<api.UserProfile, "email">;
@@ -86,7 +91,7 @@ export function restore(expected?: ExpectedUser) {
   return withSessionLock(() => refresh(expected));
 }
 
-function authorized<T>(owner: string, send: (auth: string) => Promise<T>) {
+export function authorized<T>(owner: string, send: (auth: string) => Promise<T>) {
   return withSessionLock(async () => {
     if (session?.owner !== owner) throw new Unauthorized("Vui lòng xác minh lại phiên đăng nhập.");
     try {

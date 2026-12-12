@@ -1,12 +1,17 @@
+import asyncio
 import json
 import logging
 import os
+from base64 import b64decode
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from http import HTTPStatus
 from pathlib import Path
+from typing import Any
 from uuid import uuid4
+from zoneinfo import ZoneInfo
 
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from fastapi import FastAPI, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
@@ -14,25 +19,19 @@ from psycopg import Error
 from psycopg.conninfo import make_conninfo
 from psycopg.rows import dict_row
 from psycopg_pool import ConnectionPool
-from pydantic import BaseModel
 from starlette.concurrency import run_in_threadpool
 from starlette.exceptions import HTTPException
 from starlette.middleware.base import RequestResponseEndpoint
 
-from ctu_assistant.backend import identity
+from ctu_assistant.ai.runtime import DEFAULT_MODEL_TIMEOUT, Runtime
+from ctu_assistant.backend import conversations, identity
+from ctu_assistant.backend.events import DEFAULT_HEARTBEAT_SECONDS, Problem
 from ctu_assistant.backend.limits import Limits
+from ctu_assistant.models import ChatModelPort
 
 logger = logging.getLogger("ctu.requests")
 API_PREFIX = "/api/v1"
 AUDITED = {API_PREFIX + path: name for path, name in identity.AUDITED.items()}
-
-
-class Problem(BaseModel):
-    type: str = "about:blank"
-    title: str
-    status: int
-    detail: str
-    request_id: str
 
 
 async def problem(request: Request, exc: Exception) -> Response:
@@ -57,14 +56,42 @@ async def problem(request: Request, exc: Exception) -> Response:
     )
 
 
-def create_app(dsn: str, *, origin: str = "https://localhost:8443", **limits: int) -> FastAPI:
+def create_app(
+    dsn: str,
+    *,
+    message_key: bytes,
+    origin: str = "https://localhost:8443",
+    model: ChatModelPort | None = None,
+    event_ttl: int = 30,
+    heartbeat_seconds: float = DEFAULT_HEARTBEAT_SECONDS,
+    model_timeout: float = DEFAULT_MODEL_TIMEOUT,
+    timezone: str = conversations.DEFAULT_TIMEZONE,
+    limits: Limits | None = None,
+) -> FastAPI:
+    if event_ttl <= 0:
+        raise ValueError("Thời gian giữ sự kiện phải lớn hơn 0.")
+    if heartbeat_seconds <= 0:
+        raise ValueError("Chu kỳ heartbeat phải lớn hơn 0.")
+    if model_timeout <= 0:
+        raise ValueError("Thời gian chờ mô hình phải lớn hơn 0.")
+    tz = ZoneInfo(timezone)
+
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
-        with ConnectionPool(
+        with ConnectionPool[identity.DB](
             dsn, min_size=1, max_size=6, kwargs={"row_factory": dict_row}, open=False
         ) as pool:
             app.state.pool = pool
-            yield
+            async with asyncio.TaskGroup() as tasks:
+                app.state.runs = conversations.Runs(
+                    pool,
+                    app.state.cipher,
+                    Runtime(model, model_timeout=model_timeout),
+                    tasks,
+                    event_ttl,
+                    heartbeat_seconds,
+                )
+                yield
 
     app = FastAPI(
         title="CTU AI Assistant",
@@ -74,7 +101,9 @@ def create_app(dsn: str, *, origin: str = "https://localhost:8443", **limits: in
         exception_handlers={HTTPException: problem, RequestValidationError: problem},
     )
 
-    app.state.limits = Limits(**limits)
+    app.state.limits = limits or Limits()
+    app.state.cipher = AESGCM(message_key)
+    app.state.timezone = tz
 
     @app.middleware("http")
     async def trace(request: Request, call_next: RequestResponseEndpoint) -> Response:
@@ -102,18 +131,19 @@ def create_app(dsn: str, *, origin: str = "https://localhost:8443", **limits: in
         return response
 
     errors = {"content": {"application/problem+json": {"schema": Problem.model_json_schema()}}}
-    app.include_router(
-        identity.router,
-        prefix=API_PREFIX,
-        responses={
-            401: errors,
-            403: errors,
-            422: errors,
-            429: {**errors, "headers": {"Retry-After": {"schema": {"type": "integer"}}}},
-            500: errors,
-            503: errors,
-        },
-    )
+    responses: dict[int | str, dict[str, Any]] = {
+        401: errors,
+        403: errors,
+        404: errors,
+        409: errors,
+        410: errors,
+        422: errors,
+        429: {**errors, "headers": {"Retry-After": {"schema": {"type": "integer"}}}},
+        500: errors,
+        503: errors,
+    }
+    for router in (identity.router, conversations.router):
+        app.include_router(router, prefix=API_PREFIX, responses=responses)
     return app
 
 
@@ -124,9 +154,18 @@ def from_env() -> FastAPI:
     return create_app(
         make_conninfo(host="postgres", dbname="ctu", user="ctu_api", password=password),
         origin=os.environ["WEB_ORIGIN"],
-        **{
-            name: int(os.environ[name.upper()])
-            for name in Limits.model_fields
-            if name.upper() in os.environ
-        },
+        event_ttl=int(os.environ.get("SSE_KEEP_SECONDS", "30")),
+        heartbeat_seconds=float(
+            os.environ.get("SSE_HEARTBEAT_SECONDS", str(DEFAULT_HEARTBEAT_SECONDS))
+        ),
+        model_timeout=float(os.environ.get("MODEL_TIMEOUT_SECONDS", str(DEFAULT_MODEL_TIMEOUT))),
+        timezone=os.environ.get("APP_TIMEZONE", conversations.DEFAULT_TIMEZONE),
+        message_key=b64decode(Path("/run/secrets/message_key").read_text().strip(), validate=True),
+        limits=Limits(
+            **{
+                name: int(os.environ[name.upper()])
+                for name in Limits.model_fields
+                if name.upper() in os.environ
+            }
+        ),
     )

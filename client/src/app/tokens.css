@@ -13,6 +13,9 @@
   --line-hover: #6084ac;
   --divider: #e4ecf3;
   --surface: #fff;
+  --rail: #f3f8fe;
+  --avatar-bg: #dbeaff;
+  --backdrop: #112f5444;
   --sky: #eff8ff;
   --error: #a32c2c;
   --success: #126349;
@@ -38,6 +41,7 @@
   --radius-panel-compact: 20px;
   --radius-lg: 24px;
   --shadow-panel: 0 20px 64px #123d771c, 0 3px 10px #123d7709;
+  --shadow-composer: 0 6px 26px #10396e10;
   --shadow-button: 0 5px 12px #144e9c22;
   --shadow-button-hover: 0 6px 16px #144e9c38;
   --focus: 0 0 0 4px #1f5ca920;

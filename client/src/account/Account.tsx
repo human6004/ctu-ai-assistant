@@ -3,15 +3,15 @@ import { useState, type SubmitEvent } from "react";
 import { accept, changePassword, signOut, Unauthorized, ProfileUnavailable, type UserProfile } from "../transport/session";
 import { PasswordField } from "./Login";
 
-const roles = { ADMIN: "Quản trị viên", USER: "Cán bộ, giảng viên", LEGAL_OFFICER: "Cán bộ pháp chế" };
+export const roles = { ADMIN: "Quản trị viên", USER: "Cán bộ, giảng viên", LEGAL_OFFICER: "Cán bộ pháp chế" };
 
-type Props = {
+export type AccountProps = {
   user: UserProfile;
   onChange: (user: UserProfile | ProfileUnavailable) => void;
   onExit: (notice: string, success?: boolean) => void;
 };
 
-export function Account({ user, onChange, onExit }: Props) {
+export function Account({ user, onChange, onExit }: AccountProps) {
   const [pending, setPending] = useState(false);
   const [error, setError] = useState("");
   const [editing, setEditing] = useState(false);

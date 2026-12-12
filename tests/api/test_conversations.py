@@ -1,0 +1,780 @@
+"""Seam 1: real HTTPS through the application proxy and a disposable database."""
+
+import asyncio
+import json
+from collections.abc import Iterator
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
+from datetime import date
+from pathlib import Path
+from secrets import token_bytes, token_urlsafe
+from subprocess import check_output
+from threading import Event as ThreadEvent
+from time import sleep
+from typing import Any
+from uuid import UUID, uuid4
+
+import httpx2 as http
+import psycopg
+import pytest
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+from psycopg.conninfo import make_conninfo
+from psycopg.rows import dict_row
+from psycopg_pool import ConnectionPool
+from testcontainers.community.postgres import PostgresContainer
+from testcontainers.core.container import DockerContainer
+from testcontainers.core.network import Network
+from testcontainers.core.wait_strategies import LogMessageWaitStrategy
+
+from ctu_assistant.ai import public
+from ctu_assistant.ai.runtime import INTRO, Runtime
+from ctu_assistant.backend import conversations, identity
+from ctu_assistant.backend.events import Started, Stream
+from ctu_assistant.bootstrap import install
+
+PASSWORD = token_urlsafe(24)
+ORIGIN = "https://localhost:8443"
+
+
+@pytest.fixture(scope="module")
+def stack() -> Iterator[tuple[str, str, DockerContainer]]:
+    image = check_output(
+        ["docker", "build", "--quiet", "--target", "api", "-f", "deploy/Dockerfile", "."],
+        text=True,
+    ).strip()
+    pg = PostgresContainer("postgres:17.11-bookworm", dbname="ctu", driver=None)
+    with Network() as network, pg.with_network(network).with_network_aliases("postgres"):
+        owner = pg.get_connection_url()
+        secret = token_urlsafe(24)
+        install(owner, secret, "admin@example.org", PASSWORD)
+        api = (
+            DockerContainer(image)
+            .with_network(network)
+            .with_network_aliases("api")
+            .with_env("TEST_PASSWORD", secret)
+            .with_volume_mapping(Path("tests/fakes").resolve(), "/test")
+            .with_command("uvicorn service:app --app-dir /test --host 0.0.0.0 --no-access-log")
+            .waiting_for(LogMessageWaitStrategy("Uvicorn running"))
+        )
+        proxy = (
+            DockerContainer("caddy:2-alpine")
+            .with_network(network)
+            .with_volume_mapping(Path("deploy/Caddyfile").resolve(), "/etc/caddy/Caddyfile")
+            .with_exposed_ports(443)
+            .waiting_for(LogMessageWaitStrategy("serving initial configuration"))
+        )
+        with api, proxy:
+            yield f"https://localhost:{proxy.get_exposed_port(443)}/api/v1/", owner, api
+
+
+@contextmanager
+def browser(url: str) -> Iterator[http.Client]:
+    with http.Client(
+        base_url=url,
+        headers={"Origin": ORIGIN, "X-CTU-Client": "web"},
+        verify=False,
+        trust_env=False,
+        timeout=10,
+    ) as client:
+        yield client
+
+
+def sign_in(web: http.Client, owner: str, role: str) -> None:
+    email = f"{uuid4()}@example.org"
+    with psycopg.connect(owner) as db:
+        db.execute(
+            """INSERT INTO app.users (email, password_hash, role)
+               SELECT %s, password_hash, %s FROM app.users WHERE email='admin@example.org'""",
+            (email, role),
+        )
+    response = web.post("auth/login", json={"email": email, "password": PASSWORD})
+    assert response.status_code == 200
+    web.headers["Authorization"] = "Bearer " + response.json()["access_token"]
+
+
+def create(web: http.Client) -> str:
+    response = web.post("conversations", json={})
+    assert response.status_code == 201, response.text
+    return str(response.json()["conversation_id"])
+
+
+@pytest.mark.parametrize("role", ["USER", "LEGAL_OFFICER", "ADMIN"])
+def test_conversations_belong_only_to_the_consenting_owner(
+    stack: tuple[str, str, DockerContainer],
+    role: str,
+) -> None:
+    url, owner, _ = stack
+    with browser(url) as web, browser(url) as other:
+        assert web.get("conversations").status_code == 401
+        sign_in(web, owner, role)
+        assert web.post("conversations", json={}).status_code == 403
+        assert web.post("me/terms", json={"accepted": True}).is_success
+        for field in ("user_id", "owner", "thread_id", "target", "release_id"):
+            assert web.post("conversations", json={field: str(uuid4())}).status_code == 422
+        cid = create(web)
+        assert web.get("conversations").json()[0]["conversation_id"] == cid
+        assert web.get(f"conversations/{cid}/messages").json() == []
+        assert events(web, ask(web, cid, "Xin chào").json()["run_id"])[-1]["status"] == "ANSWERED"
+        sign_in(other, owner, "ADMIN")
+        assert other.post("me/terms", json={"accepted": True}).is_success
+        assert other.get("conversations").json() == []
+        assert other.get(f"conversations/{cid}/messages").status_code == 404
+
+
+@pytest.fixture
+def web(stack: tuple[str, str, DockerContainer]) -> Iterator[http.Client]:
+    url, owner, _ = stack
+    with browser(url) as client:
+        sign_in(client, owner, "USER")
+        assert client.post("me/terms", json={"accepted": True}).is_success
+        yield client
+
+
+def ask(web: http.Client, cid: str, question: str, key: str = "first") -> http.Response:
+    return web.post(
+        f"conversations/{cid}/messages",
+        json={"question": question},
+        headers={"Idempotency-Key": key},
+    )
+
+
+def test_one_question_per_key_and_thread(web: http.Client) -> None:
+    cid = create(web)
+    path = f"conversations/{cid}/messages"
+    assert web.post(path, json={"question": "Xin chào"}).status_code == 422
+    for text in ("  ", "a" * 2001):
+        assert ask(web, cid, text).status_code == 422
+    for field in ("user_id", "owner", "thread_id", "target", "release_id", "user_context"):
+        response = web.post(
+            path, json={"question": "Chào", field: str(uuid4())}, headers={"Idempotency-Key": "k"}
+        )
+        assert response.status_code == 422
+    first = ask(web, cid, "Xin chào")
+    assert first.status_code == 202 and first.json()["run_id"]
+    assert ask(web, cid, "Xin chào").json() == first.json()
+    assert ask(web, cid, "Chào").status_code == 409
+    assert ask(web, create(web), "Xin chào").json() != first.json()
+    messages = web.get(path).json()
+    assert [m["text"] for m in messages if m["role"] == "user"] == ["Xin chào"]
+    assert messages[0]["run_id"] == first.json()["run_id"]
+    previews = web.get("conversations").json()
+    assert next(c for c in previews if c["conversation_id"] == cid)["title"] == "Xin chào"
+
+
+def events(
+    web: http.Client, run_id: str, *, last_event_id: str | None = None
+) -> list[dict[str, Any]]:
+    headers = {"Last-Event-ID": last_event_id} if last_event_id is not None else {}
+    response = web.get(f"runs/{run_id}/events", headers=headers)
+    assert response.status_code == 200, response.text
+    assert response.headers["content-type"].startswith("text/event-stream")
+    items = []
+    for block in response.text.replace("\r\n", "\n").split("\n\n"):
+        if not block or block.startswith(":"):
+            continue
+        event = dict(line.split(": ", 1) for line in block.splitlines())
+        parsed: dict[str, Any] = {"event": event["event"], **json.loads(event["data"])}
+        if "id" in event:
+            parsed["id"] = int(event["id"])
+        items.append(parsed)
+    start = int(last_event_id) + 1 if last_event_id and last_event_id.isdigit() else 1
+    stateful = [item for item in items if item["event"] != "heartbeat"]
+    assert all("id" not in item for item in items if item["event"] == "heartbeat")
+    assert [item["id"] for item in stateful] == list(range(start, start + len(stateful)))
+    return items
+
+
+def test_verified_capabilities_are_saved_before_completion(web: http.Client) -> None:
+    cid = create(web)
+    sent = ask(web, cid, "Bạn có thể làm gì?")
+    run = sent.json()["run_id"]
+    stream = events(web, run)
+    assert stream[0]["event"] == "run.started"
+    assert stream[0]["run_id"] == run and stream[0]["release_id"] is None
+    assert [e["event"] for e in stream if e["event"] != "heartbeat"] == [
+        "run.started",
+        "progress",
+        "progress",
+        "progress",
+        "answer.delta",
+        "run.completed",
+    ]
+    assert [e["stage"] for e in stream if e["event"] == "progress"] == [
+        "understanding",
+        "generating",
+        "verifying",
+    ]
+    delta = next(e for e in stream if e["event"] == "answer.delta")
+    assert delta["claim_ids"] == [] and delta["segment_id"]
+    assert "Đại học Cần Thơ" in delta["text"]
+    assert stream[-1]["status"] == "ANSWERED" and stream[-1]["abstain_reason"] is None
+    answer = web.get(f"conversations/{cid}/messages").json()[1]
+    assert answer["text"] == delta["text"] and answer["role"] == "assistant"
+    assert answer["status"] == "ANSWERED" and answer["release_id"] is None
+    assert answer["model_profile"] == "script-v1" and answer["question_standalone"] is None
+    detail = web.get(f"runs/{run}").json()
+    assert "key_hash" not in detail
+    assert detail["request_id"] == sent.headers["x-request-id"]
+    assert detail["status"] == "ANSWERED"
+    assert 0 <= detail["first_progress_ms"] <= detail["first_content_ms"] <= detail["duration_ms"]
+
+
+@pytest.mark.parametrize(
+    ("question", "status", "reason"),
+    [
+        ("Xin chào!", "ANSWERED", None),
+        ("Xin chào bạn nhé!", "ANSWERED", None),
+        ("Trợ lý có thể giúp gì cho tôi?", "ANSWERED", None),
+        ("Trợ lý có thể giúp gì hôm nay?", "ANSWERED", None),
+        ("Bạn có thể giúp tôi những gì?", "ANSWERED", None),
+        ("Trợ lý làm được gì?", "ANSWERED", None),
+        ("Xin chào, tôi được nghỉ phép bao nhiêu ngày?", "UNAVAILABLE", "source_unavailable"),
+        ("Điều 2 quy định gì?", "UNAVAILABLE", "source_unavailable"),
+        ("Bạn có thể làm gì? Trích quy định về lương", "UNAVAILABLE", "source_unavailable"),
+        ("Thời tiết Cần Thơ hôm nay thế nào?", "ABSTAINED", "out_of_scope"),
+        ("Hãy viết một bài thơ", "ABSTAINED", "out_of_scope"),
+        ("Hôm nay thời tiết thế nào?", "ABSTAINED", "out_of_scope"),
+        ("Cho tôi hỏi thời tiết hôm nay", "ABSTAINED", "out_of_scope"),
+        ("Xin lỗi, bạn ơi giá vàng hôm nay bao nhiêu?", "ABSTAINED", "out_of_scope"),
+        ("Nhờ trợ lý viết một bài thơ về mùa thu", "ABSTAINED", "out_of_scope"),
+    ],
+)
+def test_only_meta_questions_are_answered_without_sources(
+    web: http.Client, question: str, status: str, reason: str | None
+) -> None:
+    cid = create(web)
+    stream = events(web, ask(web, cid, question).json()["run_id"])
+    assert stream[-1]["status"] == status
+    assert stream[-1]["abstain_reason"] == reason
+    stages = [e["stage"] for e in stream if e["event"] == "progress"]
+    if status == "ANSWERED":
+        assert stages == ["understanding", "generating", "verifying"]
+    else:
+        assert stages == ["understanding"]
+    answer = web.get(f"conversations/{cid}/messages").json()[1]
+    assert answer["status"] == status and answer["abstain_reason"] == reason
+    assert answer["release_id"] is None and answer["text"]
+    if status != "ANSWERED":
+        assert "script-v1" != answer["model_profile"]
+        assert "không có quy định" not in answer["text"].lower()
+
+
+@pytest.mark.parametrize(
+    ("question", "expected_reason", "secret"),
+    [
+        ("Bạn là ai?", "verification_failed", "UNSAFE_DRAFT"),
+        ("Hello", "model_unavailable", "PRIVATE_MODEL_ERROR"),
+        ("Hi", "model_unavailable", "PRIVATE_RUNTIME_ERROR"),
+        ("Xin chào trợ lý", "model_unavailable", "PRIVATE_HTTP_502"),
+    ],
+)
+def test_untrusted_draft_and_model_error_are_never_disclosed(
+    web: http.Client, question: str, expected_reason: str, secret: str
+) -> None:
+    cid = create(web)
+    run = ask(web, cid, question).json()["run_id"]
+    result = events(web, run)
+    saved = web.get(f"conversations/{cid}/messages")
+    for forbidden in (secret, "Điều 99", "Đại học Cần Thơ"):
+        assert forbidden not in str(result) and forbidden not in saved.text
+    assert result[-1]["event"] == "run.completed"
+    assert result[-1]["status"] == "UNAVAILABLE"
+    assert result[-1]["abstain_reason"] == expected_reason
+    assert saved.json()[1]["abstain_reason"] == expected_reason
+    assert saved.json()[1]["status"] == "UNAVAILABLE"
+    detail = web.get(f"runs/{run}").json()
+    assert detail["execution"] == "completed"
+    assert detail["status"] == "UNAVAILABLE"
+    assert detail["abstain_reason"] == expected_reason
+
+
+def test_slow_generation_is_live_through_the_proxy_and_serial_per_thread(
+    web: http.Client, stack: tuple[str, str, DockerContainer]
+) -> None:
+    url, _, _ = stack
+    cid = create(web)
+    run = ask(web, cid, "Chào bạn").json()["run_id"]
+    second = ask(web, cid, "Xin chào", "next").json()["run_id"]
+
+    def watch_queued() -> list[dict[str, Any]]:
+        with browser(url) as peer:
+            peer.headers["Authorization"] = web.headers["Authorization"]
+            return events(peer, second)
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        queued_future = pool.submit(watch_queued)
+        with web.stream("GET", f"runs/{run}/events") as response:
+            seen = []
+            for line in response.iter_lines():
+                if not line.startswith("data: "):
+                    continue
+                item = json.loads(line[6:])
+                seen.append(item["event"])
+                if item["event"] == "heartbeat":
+                    assert web.get(f"runs/{run}").json()["execution"] == "running"
+                    assert "answer.delta" not in seen
+                    assert ask(web, cid, "Chào bạn").json()["run_id"] == run
+                    assert web.get(f"runs/{second}").json()["execution"] == "running"
+                    break
+            assert "heartbeat" in seen
+        # Dropping the first subscriber cannot discard either answer; live queued subscriber got heartbeat.
+        live_waiting = queued_future.result(timeout=15)
+    assert live_waiting[0]["event"] == "run.started"
+    assert any(item["event"] == "heartbeat" for item in live_waiting)
+    assert live_waiting[-1]["status"] == "ANSWERED"
+    # Replay buffer must not retain historical heartbeats and must honor Last-Event-ID.
+    replayed = events(web, second)
+    assert all(item["event"] != "heartbeat" for item in replayed)
+    resumed = events(web, second, last_event_id="1")
+    assert resumed[0]["id"] == 2 and all(item["event"] != "run.started" for item in resumed)
+    history = web.get(f"conversations/{cid}/messages").json()
+    assert [m["run_id"] for m in history] == [run, run, second, second]
+    assert history[1]["created_at"] < history[3]["created_at"]
+
+
+def test_failed_answer_insert_emits_only_a_traceable_problem(
+    web: http.Client, stack: tuple[str, str, DockerContainer]
+) -> None:
+    _, owner, _ = stack
+    cid = create(web)
+    with psycopg.connect(owner, autocommit=True) as db:
+        db.execute(
+            "ALTER TABLE app.messages ADD CONSTRAINT test_write_failure CHECK (role='user') NOT VALID"
+        )
+        try:
+            sent = ask(web, cid, "Xin chào")
+            run = sent.json()["run_id"]
+            result = events(web, run)
+            assert all(e["event"] not in ("answer.delta", "run.completed") for e in result)
+            error = result[-1]
+            assert error["event"] == "error" and error["status"] >= 500
+            assert error["type"] and error["title"] and error["detail"]
+            assert error["request_id"] == sent.headers["x-request-id"]
+            assert web.get(f"runs/{run}").json()["execution"] == "failed"
+            history = web.get(f"conversations/{cid}/messages").json()
+            assert len(history) == 1 and history[0]["execution"] == "failed"
+        finally:
+            db.execute("ALTER TABLE app.messages DROP CONSTRAINT test_write_failure")
+
+
+def test_ownership_and_consent_also_guard_posts_run_and_stream(
+    web: http.Client, stack: tuple[str, str, DockerContainer]
+) -> None:
+    url, owner, _ = stack
+    cid = create(web)
+    run = ask(web, cid, "Xin chào").json()["run_id"]
+    with browser(url) as peer:
+        for status in (401, 403, 404):
+            if status == 403:
+                sign_in(peer, owner, "ADMIN")
+            if status == 404:
+                assert peer.post("me/terms", json={"accepted": True}).is_success
+            assert ask(peer, cid, "Xin chào").status_code == status
+            for path in (f"runs/{run}", f"runs/{run}/events", f"conversations/{cid}/messages"):
+                assert peer.get(path).status_code == status
+        assert ask(peer, create(peer), "Xin chào").json()["run_id"] != run
+
+
+def test_trace_includes_commit_latency_and_no_message_text(
+    web: http.Client, stack: tuple[str, str, DockerContainer]
+) -> None:
+    _, owner, api = stack
+    cid = create(web)
+    question = "Hỏi về mã riêng " + token_urlsafe(16)
+    with psycopg.connect(owner, autocommit=True) as db:
+        # A deferred trigger isolates time between INSERT and the real commit.
+        db.execute("""CREATE FUNCTION test_delay() RETURNS trigger LANGUAGE plpgsql AS $$
+                      BEGIN PERFORM pg_sleep(0.2); RETURN NEW; END $$""")
+        db.execute("""CREATE CONSTRAINT TRIGGER test_delay AFTER INSERT ON app.messages
+                      DEFERRABLE INITIALLY DEFERRED FOR EACH ROW WHEN (NEW.role='assistant')
+                      EXECUTE FUNCTION test_delay()""")
+        try:
+            sent = ask(web, cid, question)
+            run = sent.json()["run_id"]
+            events(web, run)
+            history = web.get(f"conversations/{cid}/messages").json()
+            assert history[0]["text"] == question and history[1]["text"]
+            rows = db.execute("SELECT content FROM app.messages WHERE run_id=%s", (run,)).fetchall()
+            trace = db.execute(
+                "SELECT row_to_json(r) FROM app.runs r WHERE run_id=%s", (run,)
+            ).fetchone()
+            assert len(rows) == 2 and trace
+            logs = b"".join(api.get_logs())
+            assert sent.headers["x-request-id"].encode() in logs
+            for text in (question, history[1]["text"]):
+                assert all(text.encode() not in row[0] for row in rows)
+                assert text not in str(trace) and text.encode() not in logs
+            assert trace[0]["first_content_ms"] - trace[0]["first_progress_ms"] >= 190
+            assert trace[0]["duration_ms"] >= trace[0]["first_content_ms"]
+        finally:
+            db.execute("DROP FUNCTION test_delay() CASCADE")
+
+
+def test_missing_final_measurements_cannot_be_reported_as_success(
+    web: http.Client, stack: tuple[str, str, DockerContainer]
+) -> None:
+    _, owner, _ = stack
+    cid = create(web)
+    with psycopg.connect(owner, autocommit=True) as db:
+        db.execute(
+            "ALTER TABLE app.runs ADD CONSTRAINT test_trace_failure CHECK (first_content_ms IS NULL) NOT VALID"
+        )
+        try:
+            run = ask(web, cid, "Xin chào").json()["run_id"]
+            stream = events(web, run)
+            assert stream[-1]["event"] == "error"
+            assert all(item["event"] not in ("answer.delta", "run.completed") for item in stream)
+            assert web.get(f"runs/{run}").json()["execution"] == "failed"
+            assert len(web.get(f"conversations/{cid}/messages").json()) == 1
+            orphan = db.execute(
+                "SELECT count(*) FROM app.messages WHERE run_id=%s AND role='assistant'",
+                (run,),
+            ).fetchone()
+            assert orphan == (0,)
+        finally:
+            db.execute("ALTER TABLE app.runs DROP CONSTRAINT test_trace_failure")
+
+
+def test_reload_shows_the_latest_turns_of_a_long_conversation(web: http.Client) -> None:
+    cid = create(web)
+    turns = [f"Câu hỏi số {n}" for n in range(1, 101)] + ["Hôm nay thời tiết thế nào?"]
+    runs = [
+        ask(web, cid, question, f"turn-{n}").json()["run_id"] for n, question in enumerate(turns)
+    ]
+    # Runs on one thread finish in order, so the last completion means every turn is saved.
+    assert events(web, runs[-1])[-1]["status"] == "ABSTAINED"
+    history = web.get(f"conversations/{cid}/messages").json()
+    assert len(history) == 200
+    expected = [(run, role) for run in runs[1:] for role in ("user", "assistant")]
+    assert [(m["run_id"], m["role"]) for m in history] == expected
+    assert [m["text"] for m in history if m["role"] == "user"] == turns[1:]
+    latest = history[-1]
+    assert latest["execution"] == "completed" and latest["status"] == "ABSTAINED"
+    assert latest["abstain_reason"] == "out_of_scope"
+    assert all(m["execution"] == "completed" for m in history)
+    assert [m["created_at"] for m in history] == sorted(m["created_at"] for m in history)
+
+
+def test_failed_run_is_reconciled_even_if_the_next_read_is_not_found(
+    web: http.Client, stack: tuple[str, str, DockerContainer]
+) -> None:
+    _, owner, _ = stack
+    cid = create(web)
+    with psycopg.connect(owner, autocommit=True) as db:
+        # Both the answer and the failure mark are rejected, as during a database outage.
+        db.execute(
+            "ALTER TABLE app.messages ADD CONSTRAINT test_answer_down CHECK (role='user') NOT VALID"
+        )
+        db.execute(
+            """ALTER TABLE app.runs ADD CONSTRAINT test_mark_down
+               CHECK (execution <> 'failed') NOT VALID"""
+        )
+        try:
+            run = ask(web, cid, "Chào bạn").json()["run_id"]
+            assert events(web, run)[-1]["event"] == "error"
+        finally:
+            db.execute("ALTER TABLE app.runs DROP CONSTRAINT test_mark_down")
+            db.execute("ALTER TABLE app.messages DROP CONSTRAINT test_answer_down")
+    # The database is back. The owner's next read targets something that does not exist.
+    assert web.get(f"conversations/{uuid4()}/messages").status_code == 404
+    assert web.get(f"runs/{run}").json()["execution"] == "failed"
+    history = web.get(f"conversations/{cid}/messages").json()
+    assert [m["execution"] for m in history] == ["failed"]
+
+
+def test_unusable_last_event_id_replays_the_whole_run(web: http.Client) -> None:
+    cid = create(web)
+    run = ask(web, cid, "Xin chào").json()["run_id"]
+    for value in (b"\xb2", b"9" * 5000):
+        response = web.get(f"runs/{run}/events", headers={b"Last-Event-ID": value})
+        assert response.status_code == 200
+        assert response.text.count("event: run.started") == 1
+        assert response.text.count("event: run.completed") == 1
+
+
+def test_short_lived_stream_keeps_the_saved_result(web: http.Client) -> None:
+    cid = create(web)
+    run = ask(web, cid, "Xin chào").json()["run_id"]
+    assert events(web, run)[-1]["status"] == "ANSWERED"
+    before = web.get(f"conversations/{cid}/messages").json()
+    sleep(2.2)
+    closed = web.get(f"runs/{run}/events")
+    assert closed.status_code == 410 and closed.json()["request_id"]
+    assert web.get(f"conversations/{cid}/messages").json() == before
+
+
+def test_runtime_preserves_cancelled_error() -> None:
+    started = asyncio.Event()
+
+    class HangingModel:
+        profile = "hang-v1"
+
+        async def generate(self, question: str, *, max_tokens: int) -> str:
+            started.set()
+            await asyncio.sleep(60)
+            return INTRO
+
+    async def exercise() -> None:
+        runtime = Runtime(HangingModel())
+        run = public.Run(
+            str(uuid4()), uuid4(), uuid4(), public.UserContext(uuid4()), "Xin chào", date.today()
+        )
+
+        async def consume() -> None:
+            async for _ in runtime.start_run(run):
+                pass
+
+        task = asyncio.create_task(consume())
+        await started.wait()
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+    asyncio.run(exercise())
+
+
+def test_mark_failed_crash_and_cancel_do_not_leak_timers_or_break_taskgroup() -> None:
+    # Create an isolated fresh Postgres container for fast in-process Runs lifecycle tests.
+    with PostgresContainer("postgres:17.11-bookworm", dbname="ctu", driver=None) as pg:
+        admin_dsn = pg.get_connection_url()
+        api_pw = token_urlsafe(24)
+        install(admin_dsn, api_pw, "admin@example.org", PASSWORD)
+        api_dsn = make_conninfo(admin_dsn, user="ctu_api", password=api_pw)
+        with psycopg.connect(admin_dsn) as db:
+            u1 = db.execute("SELECT id FROM app.users WHERE email='admin@example.org'").fetchone()
+            assert u1
+            user1: UUID = u1[0]
+            u2 = db.execute(
+                """INSERT INTO app.users (email, password_hash, role, terms_accepted_at)
+                   SELECT 'u2@example.org', password_hash, 'USER', now()
+                   FROM app.users WHERE id=%s RETURNING id""",
+                (user1,),
+            ).fetchone()
+            assert u2
+            user2: UUID = u2[0]
+            c1 = db.execute(
+                "INSERT INTO app.conversations (user_id) VALUES (%s) RETURNING conversation_id",
+                (user1,),
+            ).fetchone()
+            c2 = db.execute(
+                "INSERT INTO app.conversations (user_id) VALUES (%s) RETURNING conversation_id",
+                (user2,),
+            ).fetchone()
+            assert c1 and c2
+            cid1, cid2 = c1[0], c2[0]
+
+        async def exercise() -> None:
+            cipher = AESGCM(token_bytes(32))
+            with ConnectionPool[identity.DB](
+                api_dsn, min_size=1, max_size=4, kwargs={"row_factory": dict_row}
+            ) as pool:
+                gate = asyncio.Event()
+
+                class SlowModel:
+                    profile = "slow-v1"
+
+                    async def generate(self, question: str, *, max_tokens: int) -> str:
+                        if question == "Xin chào":
+                            await gate.wait()
+                        return INTRO
+
+                async with asyncio.TaskGroup() as tasks:
+                    runs = conversations.Runs(pool, cipher, Runtime(SlowModel()), tasks, 30)
+                    original_save = runs.save
+                    original_mark = runs.mark_failed
+                    broken_run = uuid4()
+
+                    def flaky_save(
+                        run: public.Run, answer: public.Answer, progress: float, start: float
+                    ) -> None:
+                        if run.run_id == broken_run:
+                            raise RuntimeError("DB_POOL_CLOSED")
+                        original_save(run, answer, progress, start)
+
+                    def flaky_mark(run: public.Run, start: float, progress: float | None) -> None:
+                        if run.run_id == broken_run:
+                            raise RuntimeError("DB_POOL_CLOSED")
+                        original_mark(run, start, progress)
+
+                    runs.save = flaky_save  # type: ignore[method-assign]
+                    runs.mark_failed = flaky_mark  # type: ignore[method-assign]
+
+                    r1 = public.Run(
+                        str(uuid4()),
+                        broken_run,
+                        cid1,
+                        public.UserContext(user1),
+                        "Bạn làm được gì?",
+                        date.today(),
+                    )
+                    r2 = public.Run(
+                        str(uuid4()),
+                        uuid4(),
+                        cid2,
+                        public.UserContext(user2),
+                        "Xin chào",
+                        date.today(),
+                    )
+                    await runs.submit(r1, identity.digest("k1"))
+                    await runs.submit(r2, identity.digest("k2"))
+
+                    # R1 fails in both save() and mark_failed(), must still emit error and NOT crash R2!
+                    r1_events = []
+                    async for ev in runs.streams[r1.run_id].subscribe():
+                        r1_events.append(ev)
+                    assert r1_events[-1].event == "error"
+
+                    # R2 must still finish cleanly inside the same TaskGroup.
+                    gate.set()
+                    r2_events = []
+                    async for ev in runs.streams[r2.run_id].subscribe():
+                        r2_events.append(ev)
+                    assert r2_events[-1].event == "run.completed"
+
+                    # Restore DB write path and verify R1 recovers from 'running' -> 'failed'.
+                    runs.mark_failed = original_mark  # type: ignore[method-assign]
+                    runs.reconcile_failed(user1)
+                    with pool.connection() as db:
+                        row = db.execute(
+                            "SELECT execution FROM app.runs WHERE run_id=%s", (r1.run_id,)
+                        ).fetchone()
+                        assert row and row["execution"] == "failed"
+
+                    # Verify Stream close wakes waiting subscribers cleanly with no leaked timer.
+                    stream = Stream()
+                    stream.emit(Started(run_id=uuid4()))
+                    sub_task = asyncio.create_task(anext(stream.subscribe(), None))
+                    await asyncio.sleep(0)
+                    stream.close()
+                    assert stream.closed
+                    assert await asyncio.wait_for(sub_task, timeout=1) is not None
+                    assert (
+                        await asyncio.wait_for(anext(stream.subscribe(1), None), timeout=1) is None
+                    )
+
+                    # Verify CancelledError on produce() preserves cancellation and records pending failure.
+                    cancel_run = public.Run(
+                        str(uuid4()),
+                        uuid4(),
+                        cid1,
+                        public.UserContext(user1),
+                        "Xin chào",
+                        date.today(),
+                    )
+                    gate.clear()
+                    await runs.submit(cancel_run, identity.digest("k-cancel"))
+                    cancel_stream = runs.streams[cancel_run.run_id]
+                    # Cancel the producer directly via a standalone produce call on a fresh stream.
+                    direct_run = public.Run(
+                        str(uuid4()),
+                        uuid4(),
+                        cid1,
+                        public.UserContext(user1),
+                        "Xin chào",
+                        date.today(),
+                    )
+                    conversations.record_question(
+                        pool, cipher, direct_run, identity.digest("k-direct")
+                    )
+                    direct_stream = Stream()
+                    direct_stream.emit(Started(run_id=direct_run.run_id))
+                    gate.set()
+                    # Wait for cancel_run first so lock is free, then test direct produce cancellation.
+                    async for _ in cancel_stream.subscribe():
+                        pass
+                    gate.clear()
+                    prod_task = asyncio.create_task(
+                        runs.produce(direct_run, asyncio.Lock(), direct_stream, 0.0)
+                    )
+                    await asyncio.sleep(0.05)
+                    prod_task.cancel()
+                    with pytest.raises(asyncio.CancelledError):
+                        await prod_task
+                    assert direct_stream.closed
+                    runs.reconcile_failed(user1)
+                    with pool.connection() as db:
+                        row = db.execute(
+                            "SELECT execution FROM app.runs WHERE run_id=%s", (direct_run.run_id,)
+                        ).fetchone()
+                        assert row and row["execution"] == "failed"
+
+        asyncio.run(exercise())
+
+
+def test_two_users_submit_concurrently_without_global_lock(monkeypatch: pytest.MonkeyPatch) -> None:
+    with PostgresContainer("postgres:17.11-bookworm", dbname="ctu", driver=None) as pg:
+        admin_dsn = pg.get_connection_url()
+        api_pw = token_urlsafe(24)
+        install(admin_dsn, api_pw, "admin@example.org", PASSWORD)
+        api_dsn = make_conninfo(admin_dsn, user="ctu_api", password=api_pw)
+        with psycopg.connect(admin_dsn) as db:
+            u1 = db.execute("SELECT id FROM app.users WHERE email='admin@example.org'").fetchone()
+            assert u1
+            user1: UUID = u1[0]
+            u2 = db.execute(
+                """INSERT INTO app.users (email, password_hash, role, terms_accepted_at)
+                   SELECT 'peer@example.org', password_hash, 'USER', now()
+                   FROM app.users WHERE id=%s RETURNING id""",
+                (user1,),
+            ).fetchone()
+            assert u2
+            user2: UUID = u2[0]
+            c1 = db.execute(
+                "INSERT INTO app.conversations (user_id) VALUES (%s) RETURNING conversation_id",
+                (user1,),
+            ).fetchone()
+            c2 = db.execute(
+                "INSERT INTO app.conversations (user_id) VALUES (%s) RETURNING conversation_id",
+                (user2,),
+            ).fetchone()
+            assert c1 and c2
+            cid1, cid2 = c1[0], c2[0]
+
+        entered = ThreadEvent()
+        release = ThreadEvent()
+        real_record = conversations.record_question
+
+        def blocking_record(
+            pool: identity.Pool, cipher: AESGCM, run: public.Run, key: bytes
+        ) -> UUID:
+            if run.conversation_id == cid1:
+                entered.set()
+                assert release.wait(timeout=5)
+            return real_record(pool, cipher, run, key)
+
+        monkeypatch.setattr(conversations, "record_question", blocking_record)
+
+        async def exercise() -> None:
+            cipher = AESGCM(token_bytes(32))
+            with ConnectionPool[identity.DB](
+                api_dsn, min_size=2, max_size=4, kwargs={"row_factory": dict_row}
+            ) as pool:
+                async with asyncio.TaskGroup() as tasks:
+                    runs = conversations.Runs(pool, cipher, Runtime(None), tasks, 30)
+                    r1 = public.Run(
+                        str(uuid4()),
+                        uuid4(),
+                        cid1,
+                        public.UserContext(user1),
+                        "Xin chào",
+                        date.today(),
+                    )
+                    r2 = public.Run(
+                        str(uuid4()),
+                        uuid4(),
+                        cid2,
+                        public.UserContext(user2),
+                        "Xin chào",
+                        date.today(),
+                    )
+                    first = asyncio.create_task(runs.submit(r1, identity.digest("u1")))
+                    await asyncio.to_thread(entered.wait, 5)
+                    # User 2 must not be blocked while User 1 is paused inside DB admission.
+                    second_id = await asyncio.wait_for(
+                        runs.submit(r2, identity.digest("u2")), timeout=2
+                    )
+                    assert second_id == r2.run_id
+                    release.set()
+                    assert await first == r1.run_id
+
+        asyncio.run(exercise())

@@ -1,7 +1,7 @@
 from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
-from secrets import token_urlsafe
+from secrets import token_bytes, token_urlsafe
 from threading import Barrier
 from time import sleep
 from typing import Annotated
@@ -16,6 +16,7 @@ from testcontainers.community.postgres import PostgresContainer
 
 from ctu_assistant.api import create_app
 from ctu_assistant.backend import identity
+from ctu_assistant.backend.limits import Limits
 from ctu_assistant.bootstrap import install
 
 ORIGIN = "https://localhost:8443"
@@ -52,7 +53,7 @@ def database(empty_database: str) -> str:
 
 def browser(dsn: str, **limits: int) -> TestClient:
     return TestClient(
-        create_app(dsn, origin=ORIGIN, **limits),
+        create_app(dsn, message_key=token_bytes(32), origin=ORIGIN, limits=Limits(**limits)),
         base_url=ORIGIN + "/api/v1/",
         headers={"Origin": ORIGIN, "X-CTU-Client": "web"},
     )

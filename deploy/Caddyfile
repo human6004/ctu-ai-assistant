@@ -9,7 +9,8 @@
 
 https://localhost {
     tls internal
-    encode zstd gzip
+    @regular not path /api/v1/runs/*/events
+    encode @regular zstd gzip
     header {
         Content-Security-Policy "default-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'; object-src 'none'"
         X-Content-Type-Options nosniff
@@ -20,6 +21,10 @@ https://localhost {
     handle /api/* {
         request_body {
             max_size 16KB
+        }
+        @events path /api/v1/runs/*/events
+        reverse_proxy @events api:8000 {
+            flush_interval -1
         }
         reverse_proxy api:8000
     }
