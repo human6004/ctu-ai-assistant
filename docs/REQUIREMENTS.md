@@ -9,7 +9,7 @@ Tài liệu này là danh mục yêu cầu. Chi tiết thiết kế đáp ứng 
 | ID | Ràng buộc | Trạng thái |
 |---|---|---|
 | C-01 | Local model là chế độ chạy chính, gồm cả khi triển khai tại trường ([ADR-0001](adr/0001-hai-che-do-mo-hinh.md)). | CONFIRMED |
-| C-02 | API model (cloud) chỉ dùng để test luồng; chọn bằng cấu hình. Khi test, không giới hạn dữ liệu gửi đi bằng cơ chế kỹ thuật. | CONFIRMED (sửa 11/12/2026) |
+| C-02 | API model (cloud) chỉ dùng để test luồng bằng cấu hình riêng với dữ liệu thử nghiệm được phép gửi ra ngoài. Không thêm module quản lý quyền. | CONFIRMED (12/12/2026) |
 | C-03 | Không tự động fallback sang Cloud API khi local model lỗi. | CONFIRMED |
 | C-04 | Không phụ thuộc dịch vụ AI bên ngoài khi chạy chính. | CONFIRMED |
 | C-05 | Không sử dụng Jev Decision Layer. | CONFIRMED |
@@ -86,7 +86,7 @@ Tài liệu này là danh mục yêu cầu. Chi tiết thiết kế đáp ứng 
 | FR-AD-05 | Quản lý cấu hình mô hình AI: local model (chạy chính) và API model (chỉ test luồng, [ADR-0001](adr/0001-hai-che-do-mo-hinh.md)). | CONFIRMED |
 | FR-AD-06 | Quản lý Knowledge Graph Release (xem, kiểm tra, kích hoạt, rollback). | CONFIRMED |
 | FR-AD-07 | Giám sát hoạt động hệ thống. | CONFIRMED |
-| FR-AD-08 | Sao lưu và khôi phục. | CONFIRMED |
+| FR-AD-08 | Sao lưu và khôi phục bằng script, tôn trọng các yêu cầu xóa dữ liệu của người dùng. | CONFIRMED |
 | FR-AD-09 | Quyền quản trị không mặc định cho phép đọc dữ liệu cá nhân hoặc hội thoại của người dùng khi không có chính sách kiểm soát. | CONFIRMED |
 | FR-AD-10 | `ADMIN` có đầy đủ chức năng của hệ thống, gồm toàn bộ chức năng nghiệp vụ pháp chế (FR-LO-01 đến FR-LO-08) và chức năng quản trị. | CONFIRMED |
 
@@ -104,7 +104,7 @@ Quyền sử dụng chức năng, quyền phê duyệt nghiệp vụ và quyền
 | NFR-SC-04 | Bảo mật | Bảo mật hội thoại và memory, cách ly giữa tài khoản. | CONFIRMED | [MEMORY](MEMORY.md), [SECURITY](SECURITY.md) |
 | NFR-PR-01 | Quyền riêng tư | Tuân thủ Luật Bảo vệ dữ liệu cá nhân 91/2025/QH15 và văn bản hướng dẫn ở mức hệ thống: thông báo/đồng ý cần thiết, mã hóa, cách ly tài khoản, che log, thời hạn lưu, xem/xuất/xóa, không ADMIN đọc nội dung mặc định, kiểm soát Cloud API. | CONFIRMED hướng (12/12/2026, G-01) | [SECURITY §8](SECURITY.md#8-dữ-liệu-cá-nhân) |
 | NFR-MT-01 | Bảo trì | Module hóa; thay mô hình và inference engine không sửa toàn hệ thống. | CONFIRMED | [MODEL_SERVING](MODEL_SERVING.md) |
-| NFR-OP-01 | Vận hành | Logging, monitoring, health check, backup, restore, rollback. Sao lưu: script `pg_dump` hằng ngày, giữ 7 bản, mã hóa, không WAL, không giao diện riêng. | CONFIRMED (J-03) | [DEPLOYMENT §4](DEPLOYMENT.md#4-sao-lưu-và-khôi-phục) |
+| NFR-OP-01 | Vận hành | Logging, monitoring, health check, backup, restore, rollback. Sao lưu: script `pg_dump` hằng ngày, giữ 7 bản, mã hóa, không WAL, không giao diện riêng. Trước khi mở lại hệ thống, phải loại dữ liệu người dùng đã yêu cầu xóa kể cả khi khôi phục bản cũ. | CONFIRMED (J-03) | [DEPLOYMENT §4](DEPLOYMENT.md#4-sao-lưu-và-khôi-phục) |
 | NFR-OP-02 | Vận hành | Triển khai trong mạng nội bộ CTU. | CONFIRMED (áp dụng ở giai đoạn triển khai tại trường, sau luận văn — [SCOPE §5](SCOPE.md#5-giai-đoạn-dự-án-và-triển-khai)) | [DEPLOYMENT](DEPLOYMENT.md) |
 | NFR-DT-01 | Dữ liệu | Không xóa lịch sử văn bản cũ khi cập nhật văn bản mới. | CONFIRMED | [KNOWLEDGE_GRAPH](KNOWLEDGE_GRAPH.md), [DATABASE_DESIGN](DATABASE_DESIGN.md) |
 | NFR-DT-02 | Dữ liệu | Mọi tri thức pháp lý quan trọng truy nguyên được về nguồn. | CONFIRMED | [KNOWLEDGE_GRAPH §7](KNOWLEDGE_GRAPH.md#7-truy-nguyên-nguồn-provenance) |

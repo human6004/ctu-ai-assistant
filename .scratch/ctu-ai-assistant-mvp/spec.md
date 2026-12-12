@@ -31,7 +31,7 @@ Từ phía người dùng:
 - Thiếu dữ kiện thì hỏi lại đúng dữ kiện đó; thiếu căn cứ thì trả lời một phần hoặc không kết luận, kèm hướng dẫn liên hệ đơn vị có thẩm quyền (CONFIRMED, G4).
 - Hệ thống nhớ ngữ cảnh trong hội thoại và tự ghi một số loại thông tin được phép giữa các hội thoại; người dùng xem, xuất, xóa dữ liệu của mình trong Cài đặt tài khoản (CONFIRMED, G-01, G-03).
 - LEGAL_OFFICER và ADMIN quản lý văn bản, kiểm tra dữ liệu, chạy Builder, xác nhận nội dung Graph Release; ADMIN kích hoạt và rollback release, quản lý tài khoản, cấu hình mô hình, giám sát (CONFIRMED, C-01, C-06).
-- Chạy chính bằng local model; API model chỉ để test luồng; không tự động fallback sang cloud (CONFIRMED, ADR-0001).
+- Chạy chính bằng local model; API model chỉ để test luồng trên bộ dữ liệu thử nghiệm riêng được phép gửi ra ngoài, không tự động fallback sang cloud (CONFIRMED, ADR-0001).
 
 ## User Stories
 
@@ -158,7 +158,7 @@ Từ phía người dùng:
 98. Là ADMIN, tôi muốn trang giám sát cơ bản: sức khỏe dịch vụ, độ trễ p50/p95 từ vết run, GPU và KV cache khi model server đang bật, hàng đợi.
 99. Là ADMIN, tôi muốn xem tác vụ Builder và embedding với tiến độ và log.
 100. Là ADMIN, tôi muốn tra cứu audit log.
-101. Là ADMIN, tôi muốn sao lưu và khôi phục bằng script, bản sao lưu được mã hóa và lưu ngoài volume đang chạy.
+101. Là ADMIN, tôi muốn sao lưu và khôi phục bằng script, bản sao lưu được mã hóa và lưu ngoài volume đang chạy. Khi khôi phục bản cũ, dữ liệu người dùng đã yêu cầu xóa vẫn phải được loại bỏ trước khi mở lại hệ thống.
 102. Là ADMIN, tôi muốn job dọn dữ liệu hết hạn và bản lưu snapshot không còn hội thoại tham chiếu chạy tự động.
 103. Là ADMIN, tôi muốn chỉ thấy số liệu tổng hợp, log kỹ thuật đã che và lượt người dùng chủ động gửi kèm phản hồi, không thấy nội dung hội thoại hay memory khác của người khác.
 104. Là ADMIN, tôi muốn thông báo trong ứng dụng khi có release mới (số văn bản mới, được sửa đổi, lấy từ diff release; C-10, Could-have).
@@ -176,7 +176,7 @@ Từ phía người dùng:
 113. Là tác giả, tôi muốn mỗi run ghi vết đủ cho benchmark sau (độ trễ từng bước, số token, số lần gọi model, model id và phiên bản, `release_id`, cấu hình xử lý, trạng thái và mã lý do, kết quả Decision Policy) mà không chứa nội dung hội thoại.
 114. Là tác giả, tôi muốn hệ thống có sẵn interface để sau này gắn công cụ đánh giá offline (chạy một bộ câu hỏi trên release và cấu hình cố định), còn công cụ và benchmark để DEFERRED.
 115. Là tác giả, tôi muốn bật hoặc tắt bằng cấu hình những thành phần EXPERIMENTAL đã triển khai (reranker, Evidence Judge, LLM Planner, H3, biến thể full-text), để so sánh mà không sửa mã; không bắt buộc triển khai tất cả ngay.
-116. Là tác giả, tôi muốn phát triển hằng ngày bằng API model và chỉ bật Colab khi đánh giá hoặc demo, chuyển giữa hai chế độ chỉ bằng cấu hình.
+116. Là tác giả, tôi muốn phát triển hằng ngày bằng API model với bộ thử riêng được phép gửi ra ngoài và chỉ bật Colab khi đánh giá hoặc demo, chuyển giữa hai chế độ chỉ bằng cấu hình.
 117. Là tác giả, tôi muốn chạy toàn bộ hệ thống trừ LLM trên laptop Windows bằng Docker Compose, với endpoint LLM cấu hình được vì đổi theo phiên Colab.
 118. Là tác giả, tôi muốn mở tunnel HTTPS tạm thời cho cán bộ dùng thử từ xa, chỉ lộ reverse proxy, bắt buộc đăng nhập và có rate limit.
 119. Là tác giả, tôi muốn CI chạy lint, kiểm kiểu, test, kiểm build image và quét dependency khi push và mở pull request, không tải LLM lớn.
@@ -246,7 +246,7 @@ Từ phía người dùng:
 ### Model Provider Abstraction
 
 - Ports: `ChatModelPort` (generate, stream, structured), `EmbeddingPort`, `RerankerPort`. Model Registry giữ model profile (engine, endpoint, model id, quantization, context window, khả năng tool calling, JSON Schema output, streaming, tham số sinh) và model assignment theo vai trò. Adapters: OpenAI-compatible (vLLM, Ollama, llama.cpp server), embedding/rerank, API model chỉ để test luồng (PROPOSED cơ chế; CONFIRMED yêu cầu NFR-MT-01).
-- Local model là chế độ chính; API model chỉ test luồng, không giới hạn dữ liệu bằng cơ chế kỹ thuật; không tự fallback (CONFIRMED, ADR-0001).
+- Local model chạy chính. Chỉ test Cloud API với bộ dữ liệu thử nghiệm riêng được phép gửi ra ngoài, gồm cả câu hỏi, ngữ cảnh và căn cứ truy xuất. Tách cấu hình và kho thử khỏi dữ liệu đang phục vụ. Không dùng hội thoại hoặc memory thật, không tự fallback, không xây module quản lý quyền mới (CONFIRMED, ADR-0001, A-06, K-17).
 - Mỗi run ghi provider, profile, model id và phiên bản. Model id cụ thể DEFERRED (F-02).
 - Structured output luôn validate bằng Pydantic. Không phụ thuộc tính năng riêng của một engine trong logic nghiệp vụ.
 - Giai đoạn luận văn: vLLM trên Colab Pro qua tunnel, Ollama dự phòng; cache trọng số trên Drive (CONFIRMED, H-01, H-05). Embedding chạy CPU trên laptop trong một container, API và Builder dùng chung (CONFIRMED). Đổi model embedding kéo theo release mới.
@@ -256,7 +256,7 @@ Từ phía người dùng:
 - Do dự án tự xây dựng (CONFIRMED định hướng): Schema Manager, Input Validator, Mapping, Entity Resolution, Identity Manager, GraphPlan, Embedding, Native Writer, Verification & Readback, Graph Release. Chỉ dùng Neo4j Python Driver và Model Provider Abstraction.
 - Luồng: validate input theo hợp đồng → mapping → entity resolution và cấp định danh ổn định → GraphPlan có hash → embedding (ghi model id, dimension vào plan) → preflight (đích staging, phạm vi, GraphLock) → ghi node theo lô (giao dịch, idempotent, `MERGE` theo định danh) → readback barrier → ghi quan hệ → xác minh → release descriptor. Cypher luôn có tham số; một writer trên một đích.
 - **Hợp đồng tiếp nhận mức khái niệm** (PROPOSED; định dạng TBD theo B-01): manifest, thông tin văn bản, cây đơn vị pháp luật có nguyên văn và định vị nguồn, phiên bản nếu có, tác động, quan hệ khác, nhãn tổ chức/đối tượng/quy trình nếu có, liên hệ đơn vị, provenance, quyền sử dụng. Adapter tách dataset khỏi hợp đồng nội bộ; dataset đổi định dạng thì chỉ adapter đổi.
-- **Quyền sử dụng** (CONFIRMED, K-19): ở bước validate, loại khỏi release và vector index mọi tài liệu bị hạn chế hoặc chưa xác định quyền; metadata được phép công bố thì giữ metadata, không nguyên văn, không chunk; không thì bỏ hẳn. Quyền phổ biến nội bộ và quyền gửi Cloud API là hai thông tin riêng; cách khai báo TBD.
+- **Quyền sử dụng** (CONFIRMED, K-19): ở bước validate, loại khỏi release và vector index mọi tài liệu bị hạn chế hoặc chưa xác định quyền; metadata được phép công bố thì giữ metadata, không nguyên văn, không chunk; không thì bỏ hẳn. Quyền phổ biến nội bộ không tự cấp quyền gửi Cloud API. Dùng bộ thử riêng theo ADR-0001. Cách khai báo quyền phổ biến vẫn TBD.
 - **Ánh xạ quan hệ danh mục** (CONFIRMED, E-04): Căn cứ → `BASED_ON`; Dẫn chiếu → `CITES`; Hướng dẫn thi hành → `GUIDES`; Hợp nhất → `CONSOLIDATES` (không tạo tác động hiệu lực); Văn bản gốc của biểu mẫu → `ATTACHED_TO` hoặc `ISSUES_FORM`; Biểu mẫu sử dụng → `USES_FORM` (chỉ `REQUIRES_FORM` khi có căn cứ bắt buộc); Ban hành quy trình → `Procedure` `SOURCED_FROM`; Chuyển tiếp → `TransitionRule`; Sửa đổi bổ sung → `LegalEffect` AMEND/SUPPLEMENT; Thay thế, Bãi bỏ (toàn bộ, một phần) → REPLACE, REPEAL với `scope` DOCUMENT/UNIT; vị trí chữ tự do không khớp cấu trúc → `scope` UNDETERMINED. Chưa ánh xạ được thì giữ `source_label`, đánh dấu cần xác minh, không suy luận.
 - Entity Resolution bằng quy tắc xác định; LLM chỉ gợi ý, người xác nhận (EXPERIMENTAL). Local LLM được đề xuất đối tượng và điều kiện khi build; phải xác minh trước khi dùng để kết luận (CONFIRMED, B-07).
 - **Xác minh**: đếm node và quan hệ so GraphPlan; kiểm mẫu; không có hai phiên bản chồng lấn của cùng đơn vị (trừ khi được giải thích); mọi node pháp lý có provenance; index ONLINE; chạy câu hỏi năng lực (KNOWLEDGE_GRAPH §9). Builder chỉ báo lỗi, không tự sửa nội dung pháp lý.
@@ -310,6 +310,7 @@ Từ phía người dùng:
 ### Sao lưu, vận hành, quan sát
 
 - Sao lưu (CONFIRMED, J-03): `pg_dump -Fc` mỗi ngày, giữ 7 bản; Neo4j không dump, dựng lại từ snapshot; bản lưu snapshot dài hạn tách khỏi vòng 7 bản; mã hóa bằng `age`, ghi ngoài volume đang chạy; khóa riêng không cùng dữ liệu, không commit, có bản sao; script `backup`/`restore` dùng chung; không WAL; không màn hình; tần suất và số bản cấu hình được.
+- **Giữ hiệu lực yêu cầu xóa (CONFIRMED, J-03).** Dùng script `backup` và `restore`, không thêm module. Đề xuất ghi ngay dấu xóa tối thiểu ngoài bản dump, độc lập với vòng 7 bản. Phục hồi cô lập, áp dụng lại nhật ký hiện hành cho hội thoại và dữ liệu phụ thuộc, một hoặc toàn bộ mục memory theo chủ sở hữu và mốc xóa. Giữ mục được tạo lại sau mốc đó. Chỉ mở truy cập sau khi đối soát thành công. Thiếu nhật ký hoặc có lỗi thì dừng. Xem [DEPLOYMENT §4](../../docs/DEPLOYMENT.md#4-sao-lưu-và-khôi-phục).
 - Health check mọi service; `api` báo trạng thái model server, embedding, Neo4j active. Cảnh báo khi model server không phản hồi, hàng đợi đầy, tỷ lệ `UNAVAILABLE` tăng, đĩa gần đầy, build thất bại (PROPOSED).
 - Vết run trong PostgreSQL, không thêm container quan sát ở giai đoạn luận văn (CONFIRMED). Trang giám sát đọc từ vết run và endpoint `/metrics` của vLLM khi Colab bật.
 - **Điểm tích hợp đánh giá offline** (CONFIRMED, spec MVP): công cụ đánh giá và benchmark DEFERRED. MVP chỉ chuẩn bị interface và thông tin kỹ thuật: chạy một lượt hỏi với `release_id`, `as_of` và cấu hình xử lý được chỉ định từ bên ngoài luồng hội thoại người dùng; vết run đủ trường để so sánh cấu hình. Không dùng hội thoại phát sinh trên hệ thống (G-05).
@@ -333,14 +334,15 @@ Từ phía người dùng:
 ### Thế nào là test tốt
 
 - Test kiểm hành vi nhìn thấy từ bên ngoài qua một seam, không kiểm chi tiết bên trong (tên node LangGraph, cấu trúc bảng, thứ tự gọi hàm).
-- Test chạy xác định: CI không tải LLM lớn (J-04), nên mọi test gọi mô hình đi qua adapter giả đặt sau `ChatModelPort`, `EmbeddingPort`, `RerankerPort`, trả kết quả kịch bản hóa. Đây là seam đã có sẵn trong thiết kế (Model Provider Abstraction), không tạo seam mới.
+- Test chạy xác định: CI không tải LLM lớn (J-04), nên mọi test gọi mô hình trong CI thường đi qua adapter giả đặt sau `ChatModelPort`, `EmbeddingPort`, `RerankerPort`, trả kết quả kịch bản hóa. Đây là seam đã có sẵn trong thiết kế (Model Provider Abstraction), không tạo seam mới.
 - PostgreSQL và Neo4j chạy thật bằng testcontainers (TECH_STACK §8), không mock.
-- Fixture (CONFIRMED, spec MVP; SCOPE "Dataset là phụ thuộc bên ngoài"): ưu tiên fixture cấu trúc giả lập ("Văn bản A", "Điều 5", "Phòng Y") để kiểm thử logic mà không phụ thuộc dataset. Kiểm thử tích hợp có thể dùng văn bản thật được phép sử dụng trong tập thử. Fixture giả lập chỉ nằm trong bộ test, không vào snapshot, Graph Release hay luồng hỏi đáp.
+- **Fixture giả lập (CONFIRMED).** Cho phép kiểm thử đầu-cuối trong môi trường test cô lập. Dựng snapshot thử, chạy Builder, ghi Knowledge Graph, xác minh và kích hoạt Graph Release thử nghiệm, hỏi qua REST + SSE để chạy Retrieval, Planner, Decision Policy và Answer Verifier. Dùng PostgreSQL, Neo4j, registry và File Storage riêng, hủy sau test. Không đưa fixture vào dataset chính thức, Graph Release phục vụ người dùng hoặc bản sao lưu vận hành. Văn bản thật được phép vẫn dùng cho tích hợp thật theo B-12.
 - Test với fixture giả lập chỉ khẳng định cấu trúc và hành vi (chọn đúng phiên bản tại `as_of`, đúng trạng thái, trích dẫn trỏ đúng evidence), không khẳng định nội dung pháp luật.
+- Ca đầu-cuối dùng câu nhiều vế để đi qua Template Planner. Giữ một Claim đúng làm đối chứng. Thử riêng một Claim sai số liệu và một Claim đúng số nhưng sai nghĩa để kiểm cả hai bước xác minh. Kiểm qua SSE rằng chỉ phần đã xác minh được phát, Citation trỏ đúng phiên bản. Kiểm release thử không xuất hiện ngoài môi trường test. Cấu hình Cloud API khi thử riêng không được dùng nguồn hoặc lịch sử đang phục vụ. CI thường không gọi Cloud API.
 
-### Seam đề xuất
+### Ba seam kiểm thử đã chốt
 
-Đề xuất hai seam chính, cộng một seam phụ cho phần quy tắc xác định.
+Hai seam chính và một seam phụ cho phần quy tắc xác định (CONFIRMED).
 
 1. **Public API của tiến trình API (REST + SSE)**, seam cao nhất. Gần như mọi hành vi của module backend và module AI được kiểm qua đây:
    - Ma trận quyền chức năng ba vai trò; chế độ USER của ADMIN không đổi quyền; LEGAL_OFFICER không kích hoạt, rollback được.
@@ -369,7 +371,7 @@ Client Web và Mobile: dùng API client sinh từ OpenAPI nên hợp đồng đ�
 - Module backend, module AI: qua seam 1 (và seam 3 cho Decision Policy, Legal Rules).
 - Builder: qua seam 2.
 - Kiểm thử prompt injection trực tiếp và gián tiếp (PROPOSED); kiểm thử tải với k6 hoặc Locust (TBD) theo các kịch bản ở PERFORMANCE §5, dùng câu hỏi tự soạn.
-- Script backup/restore: một lần chạy khôi phục từ bản đã mã hóa.
+- Script `backup`/`restore` dùng bản mã hóa tạo trước khi xóa. Kiểm tra hội thoại, checkpoint, phản hồi liên quan và memory đã xóa không trở lại. Chạy lại bước dọn vẫn an toàn, giữ dữ liệu khác và mục được tạo lại sau mốc xóa. Thiếu nhật ký thì không mở hệ thống.
 - Kiểm tra import giữa module chạy trong CI (ADR-0004).
 
 ### Prior art
@@ -381,7 +383,7 @@ Repo chưa có mã nguồn nên chưa có test mẫu. Công cụ đã chọn tro
 - Ra quyết định pháp lý thay phòng pháp chế; ghi vào hệ thống nghiệp vụ khác của trường (CONFIRMED, PROPOSED theo SCOPE §4).
 - API model làm chế độ chạy chính; tự động fallback sang cloud (CONFIRMED).
 - Jev Decision Layer (CONFIRMED).
-- Thiết kế, thu thập, OCR, parsing, chuẩn hóa hoặc sửa dataset; tạo dữ liệu pháp luật giả; tạo benchmark dataset hoặc số liệu thực nghiệm ở giai đoạn này (CONFIRMED).
+- Thiết kế, thu thập, OCR, parsing, chuẩn hóa hoặc sửa dataset; đưa fixture giả lập vào dataset chính thức hoặc Graph Release phục vụ người dùng; tạo benchmark dataset hoặc số liệu thực nghiệm ở giai đoạn này (CONFIRMED).
 - Phân quyền xem theo từng văn bản; tài liệu bị hạn chế hoặc chưa xác định quyền sử dụng (CONFIRMED, ADR-0002).
 - Văn bản mật; hồ sơ cá nhân của cán bộ làm nguồn trả lời (PROPOSED).
 - Fine-tune mô hình bằng văn bản pháp luật (PROPOSED).
@@ -409,7 +411,7 @@ Repo chưa có mã nguồn nên chưa có test mẫu. Công cụ đã chọn tro
 | EXPERIMENTAL | Evidence Judge; phương pháp Answer Verifier; Local Reranker; LLM Planner và so sánh ba Planner; năm biến thể full-text; mã hóa `ApplicabilityCondition`; H3; quantization; thinking mode; Entity Resolution có LLM gợi ý; prefix caching; LoRA cho hành vi |
 | PROPOSED | Knowledge Gap Detection (không bắt buộc MVP); phần lớn cơ chế chi tiết đánh dấu ở trên |
 
-Rủi ro đường găng: K-18 (dataset mới là danh mục, chưa tải tệp, chưa OCR; khoảng một nửa số trang PDF là ảnh quét) chặn P2 trở đi. P1 và P5 làm trước được. K-20: Colab không phải máy chủ, chỉ bật khi đánh giá và demo.
+Rủi ro đường găng: K-18 (dataset mới là danh mục, chưa tải tệp, chưa OCR; khoảng một nửa số trang PDF là ảnh quét) chặn phần tích hợp và nghiệm thu trên dữ liệu thật. Có thể kiểm thử đầu-cuối bằng fixture cô lập. K-20: Colab không phải máy chủ, chỉ bật khi đánh giá và demo.
 
 ### Xác nhận của tác giả khi lập spec (CONFIRMED)
 
@@ -418,10 +420,14 @@ Rủi ro đường găng: K-18 (dataset mới là danh mục, chưa tải tệp,
 1. **Sự kiện SSE** chỉ lưu tạm để kết nối lại; mất kết nối không chạy lại run; kết quả đã hoàn thành lấy từ dữ liệu đã lưu (API_DESIGN §4.2, MEMORY §10).
 2. **Công cụ đánh giá offline và benchmark** DEFERRED; MVP chỉ chuẩn bị interface và thông tin kỹ thuật để tích hợp sau (EVALUATION, FUNCTIONAL_DESIGN §4.2, ROADMAP P6).
 3. **Graph Release** chưa dùng benchmark làm điều kiện chặn; kiểm tra hợp lệ, toàn vẹn, nhất quán của đồ thị vẫn bắt buộc (EVALUATION §7, DEPLOYMENT §2).
-4. **Fixture kiểm thử**: cho phép và ưu tiên fixture cấu trúc giả lập cho kiểm thử logic; kiểm thử tích hợp có thể dùng văn bản thật được phép sử dụng (SCOPE, ROADMAP).
+4. **Fixture kiểm thử** được dùng xuyên suốt luồng đầu-cuối trong môi trường test cô lập, gồm cả Graph Release thử nghiệm (SCOPE, ROADMAP).
 5. **Thành phần EXPERIMENTAL** đã triển khai bật/tắt được bằng cấu hình; không bắt buộc triển khai tất cả ngay (AI_PIPELINE §11).
 
 Ba seam kiểm thử ở "Testing Decisions" đã được tác giả đồng ý.
+
+### Cập nhật trước `to-tickets` (CONFIRMED, 12/12/2026)
+
+Áp dụng giới hạn Cloud API ở ADR-0001, phạm vi fixture tại Testing Decisions và yêu cầu phục hồi J-03 ở trên. Theo [quy ước issue](../../docs/agents/issue-tracker.md), giữ năm trạng thái triage, bổ sung `in-progress` và `done` cho ticket triển khai. Spec vẫn `ready-for-agent`.
 
 ### Rà soát nhất quán giữa tài liệu
 
@@ -459,7 +465,7 @@ Ghi chú về tên mã: quyết định của Decision Policy là `ANSWER`/`ABST
 
 `ready-for-agent`: không còn mâu thuẫn tài liệu và không còn điểm diễn giải chờ xác nhận. Các điểm còn mở dưới đây không chặn việc tách ticket và làm P1 (khung chạy đầu-cuối, không phụ thuộc dataset):
 
-- Phần phụ thuộc dataset (B-01 đến B-11, nhất là B-01 định dạng snapshot và B-06 đường đi của văn bản tải lên) chặn adapter tiếp nhận và endpoint upload ở P2, không chặn P1, P5 hay logic Builder kiểm bằng fixture giả lập.
+- Phần phụ thuộc dataset (B-01 đến B-11, nhất là B-01 định dạng snapshot và B-06 đường đi của văn bản tải lên) chặn adapter tiếp nhận và endpoint upload ở P2, không chặn P1, P5 hay kiểm thử đầu-cuối bằng fixture giả lập trong môi trường test cô lập.
 - Giá trị TBD (Budget, khoảng giữ tạm sự kiện SSE, cấu hình index, quy ước `effective_to`) là tham số cấu hình, chọn khi viết mã.
 - AGENTS.md hiện ghi "giai đoạn chỉ có tài liệu, chưa viết source code". Agent chỉ bắt đầu viết mã khi tác giả cập nhật quy ước này.
 

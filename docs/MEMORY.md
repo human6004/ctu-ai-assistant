@@ -124,7 +124,7 @@ Không có màn hình Memory Control riêng. Người dùng quản lý qua **Cà
 | Cách ly tài khoản | Mọi truy vấn hội thoại/memory lọc theo `user_id` của phiên; kiểm thử tự động chống đọc chéo | CONFIRMED |
 | Che trong log và trace | Middleware log: không ghi nguyên văn câu hỏi/câu trả lời; nếu có trường văn bản thì che mẫu CCCD, điện thoại, email, số tài khoản bằng regex trước khi ghi | CONFIRMED hướng (G-01) |
 | Vết run | Tự động thu chỉ số vận hành: độ trễ từng bước, lỗi, trạng thái câu trả lời và mã lý do, số lần gọi model và token, model id và phiên bản, `release_id`, cấu hình xử lý, chỉ số truy xuất. Không lưu nội dung hội thoại. Chi tiết: [PERFORMANCE §6](PERFORMANCE.md#6-đo-lường) | CONFIRMED (G-05) |
-| Cloud API | Chỉ gửi dữ liệu được phép gửi ra ngoài hoặc dữ liệu thử nghiệm (K-19, ADR-0001) | CONFIRMED |
+| Cloud API | Chỉ dùng bộ dữ liệu thử nghiệm riêng được phép gửi ra ngoài. Không gửi lịch sử hoặc memory của người dùng thật (ADR-0001) | CONFIRMED |
 | Đánh giá và huấn luyện | Không dùng hội thoại phát sinh trên hệ thống và Memory cá nhân làm dữ liệu đánh giá hoặc huấn luyện model; không có quy trình xuất, ẩn danh hội thoại cho mục đích này | CONFIRMED (12/12/2026, G-05) |
 
 Che bằng mẫu không bắt hết thông tin nhạy cảm dạng tự do. Biện pháp chính vẫn là giới hạn phạm vi LTM, cách ly tài khoản và không cho ADMIN đọc nội dung mặc định.
@@ -159,3 +159,5 @@ CONFIRMED hướng (12/12/2026, G-02): thời hạn do backend quản lý qua c�
 | Sự kiện SSE | Không lưu dài hạn. Chỉ lưu tạm trong vòng đời run và một khoảng ngắn sau khi run kết thúc, để client kết nối lại bằng `Last-Event-ID` (CONFIRMED, spec MVP; [API_DESIGN §4.2](API_DESIGN.md#42-vòng-đời-một-lượt-hỏi)) | Xóa. Mất kết nối không chạy lại run; kết quả đã hoàn thành lấy từ tin nhắn đã lưu |
 
 Người dùng xóa hội thoại hoặc memory thì xóa ngay, không chờ hết hạn.
+
+**Khôi phục (CONFIRMED, J-03).** Yêu cầu xóa vẫn có hiệu lực sau khi phục hồi bản sao cũ. Đề xuất dùng cùng thao tác xóa cho luồng trực tiếp và script `restore`, theo [DEPLOYMENT §4](DEPLOYMENT.md#4-sao-lưu-và-khôi-phục). Xóa hội thoại bao gồm tin nhắn, trích dẫn đã lưu, tóm tắt, checkpoint và nội dung lượt trong hàng đợi phản hồi. Xóa Long-term Memory áp dụng cho mục đã chọn hoặc toàn bộ mục của tài khoản tới mốc xóa. Hai phạm vi độc lập. Không dùng lại bản sao `memory_context` cũ trong checkpoint khi tiếp tục lượt, phải nạp lại các mục hiện còn.

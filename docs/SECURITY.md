@@ -92,7 +92,7 @@ PROPOSED (theo [ADR-0004](adr/0004-hai-tien-trinh-ung-dung.md), module AI chạy
 | PostgreSQL | Mỗi tiến trình một role (API, Builder); trong tiến trình API, module backend và module AI tách schema (`app`, `ai`) và chỉ truy cập qua repository của mình | PROPOSED |
 | Neo4j | Neo4j Community không có phân quyền theo vai trò chi tiết (tính năng của Enterprise). AI Service chỉ chạy truy vấn trong giao dịch đọc (read transaction), chỉ dùng mẫu truy vấn đã đăng ký; với chiến lược release R1' ([ADR-0005](adr/0005-release-hai-instance-neo4j.md)), AI chỉ kết nối tới instance đang active, Builder ghi vào instance staging | PROPOSED |
 | Mã hóa lúc lưu | Mã hóa ổ đĩa hoặc volume (PROPOSED); nội dung tin nhắn, giá trị memory và checkpoint mã hóa ở mức ứng dụng ([MEMORY §7](MEMORY.md#7-thông-tin-nhạy-cảm-và-mã-hóa)) | PROPOSED (volume), CONFIRMED hướng (mức ứng dụng, G-01) |
-| Sao lưu | Bản sao lưu mã hóa bằng `age`, lưu ngoài volume đang chạy; khóa riêng không nằm cùng dữ liệu và không commit (J-03) | CONFIRMED |
+| Sao lưu | Bản sao lưu mã hóa bằng `age`, lưu ngoài volume đang chạy; khóa riêng không nằm cùng dữ liệu và không commit (J-03). Áp dụng lại yêu cầu xóa trước khi mở truy cập theo [DEPLOYMENT §4](DEPLOYMENT.md#4-sao-lưu-và-khôi-phục) | CONFIRMED |
 
 ## 6. An toàn LLM và agent
 
@@ -143,14 +143,14 @@ CONFIRMED (12/12/2026, G-01): ưu tiên tự động hóa; tận dụng thư vi�
 | Che log/trace | Tự động che mẫu nhạy cảm; vết run không chứa nội dung hội thoại | CONFIRMED hướng |
 | Audit | Audit log ở backend cho hành động tài khoản và quản trị; không chứa nội dung hội thoại | CONFIRMED |
 | ADMIN | Không mặc định đọc nội dung hội thoại/memory | CONFIRMED |
-| Cloud API | Kiểm soát dữ liệu gửi ra ngoài (K-19, ADR-0001) | CONFIRMED |
+| Cloud API | Chỉ dùng bộ dữ liệu thử nghiệm riêng được phép gửi ra ngoài (A-06, K-17, K-19) | CONFIRMED |
 | Không đưa vào KG | Hội thoại, memory, dữ liệu cá nhân không vào Knowledge Graph | CONFIRMED |
 | Không dùng cho đánh giá, huấn luyện | Hội thoại phát sinh trên hệ thống và Memory cá nhân không vào tập đánh giá hay dữ liệu huấn luyện; chỉ thu chỉ số vận hành không chứa nội dung ([MEMORY §7](MEMORY.md#7-thông-tin-nhạy-cảm-và-mã-hóa)) | CONFIRMED (G-05) |
 | Xử lý tại chỗ | Chạy chính bằng mô hình local | CONFIRMED (local-first) |
 
 ## 9. Bảo mật trong phát triển
 
-- API model chỉ dùng để test luồng; không giới hạn dữ liệu bằng cơ chế kỹ thuật. Tác giả tự chọn dữ liệu khi test ([ADR-0001](adr/0001-hai-che-do-mo-hinh.md)) (CONFIRMED). Quy tắc chọn: chỉ dùng dữ liệu được phép gửi ra ngoài hoặc dữ liệu thử nghiệm phù hợp; quyền sử dụng nội bộ không đồng nghĩa được gửi tới Cloud API (CONFIRMED 11/12/2026, K-19).
+- Chỉ test Cloud API với bộ dữ liệu thử nghiệm riêng được phép gửi ra ngoài, gồm cả nội dung lấy từ retrieval và ngữ cảnh. Không nối cấu hình này với nguồn đang phục vụ, dữ liệu tài khoản, hội thoại hay memory thật. Không suy quyền gửi từ quyền phổ biến nội bộ. Dùng cấu hình và kho thử riêng, không thêm module phân quyền ([ADR-0001](adr/0001-hai-che-do-mo-hinh.md), CONFIRMED).
 - Không commit secret; dùng file mẫu cấu hình.
 - Quét dependency trong GitHub Actions bằng Dependabot, `pip-audit` và `npm audit`. Workflow mặc định kiểm tra image build được, không chạy LLM lớn (J-04).
 

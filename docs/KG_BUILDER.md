@@ -57,9 +57,9 @@ PROPOSED. Đây là **những thông tin Builder cần**, không phải định 
 | Tổ chức, đối tượng, quy trình | Nhãn hoặc liên kết tới đơn vị, đối tượng, quy trình | Tùy dataset (TBD) |
 | Thông tin liên hệ đơn vị | Điện thoại, email, địa chỉ của đơn vị (C-11) | Nên có; thiếu thì chỉ nêu tên đơn vị |
 | Provenance | Tệp nguồn, trang, vị trí, phương pháp trích xuất | Có |
-| Quyền sử dụng | Được phép phổ biến cho toàn bộ người dùng hệ thống hay không; metadata có được công bố không; được phép gửi tới Cloud API hay không | Có |
+| Quyền sử dụng | Quyền phổ biến cho toàn bộ người dùng và quyền công bố metadata. Bộ thử Cloud API được chọn riêng theo ADR-0001. | Có |
 
-Kiểm tra quyền sử dụng (CONFIRMED 11/12/2026, K-19): ở bước 1, Builder loại khỏi Graph Release và vector index mọi tài liệu bị hạn chế hoặc **chưa xác định** quyền sử dụng. Nếu metadata được phép công bố, Builder chỉ giữ metadata (không có nguyên văn, không tạo chunk); nếu không, bỏ hẳn. Quyền sử dụng nội bộ và quyền gửi tới Cloud API là hai thông tin riêng. Thông tin quyền có thể lấy từ dataset hoặc do tác giả khai báo kèm snapshot; cách khai báo cụ thể là TBD, không thay đổi dataset.
+Kiểm tra quyền sử dụng (CONFIRMED 11/12/2026, K-19): ở bước 1, Builder loại khỏi Graph Release và vector index mọi tài liệu bị hạn chế hoặc **chưa xác định** quyền sử dụng. Nếu metadata được phép công bố, Builder chỉ giữ metadata (không có nguyên văn, không tạo chunk); nếu không, bỏ hẳn. Quyền sử dụng nội bộ không cho phép suy ra quyền gửi tới Cloud API. Kiểm soát Cloud API bằng bộ thử riêng, không yêu cầu thêm trường cho dataset. Thông tin quyền có thể lấy từ dataset hoặc do tác giả khai báo kèm snapshot; cách khai báo cụ thể là TBD, không thay đổi dataset.
 
 ### 3.1. Hiện trạng dataset sơ bộ (quan sát ngày 11/12/2026)
 
@@ -180,5 +180,7 @@ Ghi gia tăng trực tiếp lên release đang phục vụ không được phép
 - Mọi lần chạy, phê duyệt, kích hoạt, rollback được ghi audit.
 
 ## 10. Phụ thuộc dataset
+
+Trong môi trường test cô lập, adapter test được cấp fixture giả lập để dựng snapshot, ghi và xác minh Knowledge Graph, tạo Graph Release thử nghiệm cho luồng hỏi đáp đầu-cuối. Giữ nguyên các bước kiểm tra và phê duyệt. Không chuyển dữ liệu hay release thử sang hệ thống phục vụ người dùng. Xem [SCOPE](SCOPE.md#dataset-là-phụ-thuộc-bên-ngoài).
 
 TBD: định dạng snapshot; cách nhận diện phiên bản; mức chi tiết tác động; nguồn của cơ cấu tổ chức; có hay không nhãn đối tượng, điều kiện, quy trình. Danh sách đầy đủ ở [OPEN_QUESTIONS.md](OPEN_QUESTIONS.md#b-dataset-và-tiếp-nhận-dữ-liệu).

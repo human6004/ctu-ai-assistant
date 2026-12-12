@@ -52,7 +52,7 @@ Danh sách đầy đủ và phân loại MoSCoW nằm ở [FUNCTIONAL_DESIGN.md]
 | Nội dung | Lý do | Trạng thái |
 |---|---|---|
 | Ra quyết định pháp lý thay phòng pháp chế | Hệ thống chỉ hỗ trợ tra cứu | CONFIRMED |
-| API model (cloud) để chạy chính; tự động fallback sang cloud | API model chỉ để test luồng ([ADR-0001](adr/0001-hai-che-do-mo-hinh.md)) | CONFIRMED |
+| API model (cloud) để chạy chính; tự động fallback sang cloud | API model chỉ để test luồng với bộ dữ liệu thử nghiệm riêng được phép gửi ra ngoài ([ADR-0001](adr/0001-hai-che-do-mo-hinh.md)) | CONFIRMED |
 | Jev Decision Layer | Đã loại khỏi thiết kế | CONFIRMED |
 | Thiết kế, thu thập, OCR, parsing, chuẩn hóa dataset trong giai đoạn này | Dataset được phát triển riêng | CONFIRMED |
 | Tạo benchmark dataset hoặc số liệu thực nghiệm ở giai đoạn này | Chỉ nghiên cứu phương pháp | CONFIRMED |
@@ -81,8 +81,8 @@ Các nguyên tắc vẫn áp dụng ngay cho nguyên mẫu vì khó bổ sung sa
 **CONFIRMED.** Dataset văn bản đang được tác giả thiết kế và xây dựng riêng. Trong giai đoạn hiện tại, tài liệu thiết kế:
 
 - Không thiết kế lại dataset, không thu thập, không OCR, không parsing, không chuẩn hóa dữ liệu.
-- Không tạo dữ liệu pháp luật giả, không tạo `DATASET.md`, không chỉnh sửa file dataset hiện có.
-- Ngoại lệ cho kiểm thử (CONFIRMED, spec MVP): được dùng fixture cấu trúc giả lập (ví dụ "Văn bản A", "Điều 5") và ưu tiên loại fixture này để kiểm thử logic mà không phụ thuộc dataset. Kiểm thử tích hợp có thể dùng văn bản thật được phép sử dụng. Fixture giả lập chỉ nằm trong bộ test, không vào snapshot, Graph Release hay luồng hỏi đáp.
+- Không đưa dữ liệu giả vào dataset chính thức hoặc Graph Release phục vụ người dùng. Không tạo `DATASET.md`, không chỉnh sửa file dataset hiện có.
+- **Fixture giả lập (CONFIRMED, 12/12/2026).** Được dùng trong toàn bộ kiểm thử đầu-cuối ở môi trường test cô lập, gồm snapshot thử, Builder, Knowledge Graph, Graph Release thử nghiệm, Retrieval, Planner, Decision Policy và Answer Verifier. Chỉ kích hoạt release thử trong môi trường đó. Không chuyển sang dataset chính thức, môi trường phục vụ người dùng hay bản sao lưu của môi trường đó. Fixture chứng minh hành vi kỹ thuật. Việc xác minh nội dung và schema trên tập thử thật được phép vẫn theo B-12. Nếu dùng Cloud API, bộ thử riêng còn phải được phép gửi ra ngoài theo [ADR-0001](adr/0001-hai-che-do-mo-hinh.md).
 - Không tự quyết định định dạng, schema hoặc cấu trúc dataset cuối cùng.
 
 Hệ thống chỉ định nghĩa **hợp đồng tiếp nhận ở mức khái niệm** (Builder cần những thông tin gì) trong [KG_BUILDER.md](KG_BUILDER.md#3-hợp-đồng-tiếp-nhận-dữ-liệu-mức-khái-niệm). Mọi quyết định phụ thuộc dataset thực tế được đánh dấu `TBD` và tổng hợp ở [OPEN_QUESTIONS.md](OPEN_QUESTIONS.md#b-dataset-và-tiếp-nhận-dữ-liệu).

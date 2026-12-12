@@ -32,5 +32,5 @@ Tiền đề của quyết định là **mọi tài liệu trong hệ thống đ
 - Được dùng tài liệu nội bộ nếu tài liệu đó được phép phổ biến cho toàn bộ đối tượng sử dụng hệ thống.
 - Quyền sử dụng được kiểm tra ở bước tiếp nhận của Builder ([KG_BUILDER §3](../KG_BUILDER.md#3-hợp-đồng-tiếp-nhận-dữ-liệu-mức-khái-niệm)), không thay đổi dataset.
 - Tài liệu bị hạn chế hoặc chưa xác định quyền sử dụng không được đưa vào Graph Release, vector index hay luồng hỏi đáp. Metadata của tài liệu đó chỉ được hiển thị nếu bản thân metadata được phép công bố.
-- Quyền sử dụng nội bộ khác quyền gửi dữ liệu tới Cloud API. Khi test bằng API model, chỉ dùng dữ liệu được phép gửi ra ngoài hoặc dữ liệu thử nghiệm phù hợp ([ADR-0001](0001-hai-che-do-mo-hinh.md)).
+- Quyền phổ biến nội bộ không cấp quyền gửi Cloud API. Chỉ dùng bộ dữ liệu thử nghiệm riêng được phép gửi ra ngoài theo [ADR-0001 cập nhật 12/12/2026](0001-hai-che-do-mo-hinh.md). Không thêm ACL văn bản.
 - ADR này giữ nguyên trong phạm vi MVP.

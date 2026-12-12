@@ -27,7 +27,7 @@ flowchart LR
     P0["P0<br/>Đặc tả và chốt<br/>quyết định"] --> P1["P1<br/>Khung chạy<br/>đầu-cuối"]
     P0 --> DS{{"Dataset sẵn sàng<br/>(bên ngoài)"}}
     P1 --> P2["P2<br/>KG tối thiểu và<br/>hỏi đáp trực tiếp"]
-    DS --> P2
+    DS -->|Tích hợp dữ liệu thật| P2
     P2 --> P3["P3<br/>Hiệu lực, áp dụng,<br/>kiểm chứng, hỏi lại"]
     P3 --> P4["P4<br/>Hội thoại nhiều lượt,<br/>memory, quy trình"]
     P1 --> P5["P5<br/>Web và Mobile"]
@@ -55,13 +55,13 @@ Ghi chú:
 - Triển khai cho trường nằm ngoài P0–P7, chỉ thực hiện sau khi hệ thống chạy ổn định (CONFIRMED, [SCOPE §5](SCOPE.md#5-giai-đoạn-dự-án-và-triển-khai)).
 - P1 không phụ thuộc dataset nên có thể làm trước.
 - Cơ chế Long-term Memory đã chốt (G-03, G-07): tự động theo danh sách loại được phép.
-- P2 trở đi cần dữ liệu thật. Dữ liệu cho phát triển: dựng schema trên tập thử gồm một số văn bản thật trong danh mục, sau đó mở rộng toàn bộ (CONFIRMED, B-12). **Không tạo dữ liệu pháp luật giả** làm dữ liệu của hệ thống (CONFIRMED). Kiểm thử logic được dùng fixture cấu trúc giả lập ([SCOPE](SCOPE.md#dataset-là-phụ-thuộc-bên-ngoài)).
+- Có thể phát triển và kiểm thử đầu-cuối P2–P6 bằng fixture giả lập trong môi trường test cô lập theo [SCOPE](SCOPE.md#dataset-là-phụ-thuộc-bên-ngoài). Không đưa fixture vào dataset chính thức hoặc release phục vụ người dùng. Adapter tiếp nhận thật, upload, xác minh schema và nghiệm thu trên tập thử thật vẫn phụ thuộc nhóm B. Giữ B-12 và mốc C-08.
 - Reranker, LLM judge và các điểm EXPERIMENTAL khác chỉ đưa vào khi có số đo cho thấy lợi ích.
 
 ## 3. Rủi ro tiến độ
 
 | Rủi ro | Ảnh hưởng | Giảm thiểu |
 |---|---|---|
-| Dataset chậm | P2–P6 bị chặn | Làm P1, P5 trước; làm trên tập thử trước, thu hẹp tập văn bản cho MVP (B-12, K-18); logic kiểm thử bằng fixture cấu trúc giả lập |
-| Chưa có phần cứng GPU | Không đo được hiệu năng local thật | Dùng chế độ API model hoặc mô hình local nhỏ; giữ model abstraction |
+| Dataset chậm | Chặn tích hợp và nghiệm thu trên dữ liệu thật | Kiểm thử đầu-cuối bằng fixture cô lập, sau đó kiểm lại trên tập thử thật được phép (B-12, K-18) |
+| Chưa có phần cứng GPU | Không đo được hiệu năng local thật | Dùng adapter giả, mô hình local nhỏ hoặc API model với bộ thử riêng được phép gửi ra ngoài |
 | Phạm vi quá rộng so với thời gian luận văn (hạn tháng 3/2027) | Không hoàn thành phần đánh giá | Must chỉ ở mức tối thiểu ([FUNCTIONAL_DESIGN.md §4](FUNCTIONAL_DESIGN.md#4-phân-loại-chức-năng-moscow)); giải pháp nâng cao dời sang P7 |

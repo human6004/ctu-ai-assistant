@@ -1,6 +1,6 @@
 # CTU AI Assistant
 
-Trợ lý AI hỏi đáp văn bản pháp luật, quy định, quy chế và quy trình nghiệp vụ dành cho cán bộ, giảng viên Trường Đại học Cần Thơ (CTU). Hệ thống được định hướng xây dựng trên **Agentic Knowledge Graph** kết hợp **mô hình ngôn ngữ lớn chạy cục bộ (local LLM)**; API model chỉ dùng để test luồng.
+Trợ lý AI hỏi đáp văn bản pháp luật, quy định, quy chế và quy trình nghiệp vụ dành cho cán bộ, giảng viên Trường Đại học Cần Thơ (CTU). Hệ thống được định hướng xây dựng trên **Agentic Knowledge Graph** kết hợp **mô hình ngôn ngữ lớn chạy cục bộ (local LLM)**. API model chỉ dùng để test luồng với bộ dữ liệu thử nghiệm riêng được phép gửi ra ngoài.
 
 > Hệ thống chỉ hỗ trợ tra cứu và giải đáp. Hệ thống không thay thế thẩm quyền quyết định chính thức của phòng pháp chế hoặc của người có thẩm quyền.
 

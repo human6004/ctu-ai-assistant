@@ -9,13 +9,14 @@ Trạng thái: **DRAFT** · Nhãn trạng thái theo [README](../README.md#quy-�
 | Quy tắc | Trạng thái |
 |---|---|
 | Local model là chế độ chạy chính, gồm cả khi triển khai tại trường ([ADR-0001](adr/0001-hai-che-do-mo-hinh.md)) | CONFIRMED |
-| API model (cloud) chỉ để test luồng; không giới hạn dữ liệu gửi đi khi test | CONFIRMED |
+| API model (cloud) chỉ để test luồng trên bộ dữ liệu thử nghiệm riêng được phép gửi ra ngoài, kể cả ngữ cảnh và căn cứ truy xuất | CONFIRMED |
 | Không tự động fallback sang cloud khi local lỗi | CONFIRMED |
 | API nội bộ giữa các dịch vụ dùng bình thường | CONFIRMED |
 
 Cơ chế (PROPOSED):
 
 - Chế độ được chọn trong model assignment theo vai trò (`router`, `generator`, `embedding`…); cả hai chế độ đi qua cùng `ChatModelPort` và `EmbeddingPort`.
+- Chỉ cấu hình thử nghiệm cô lập mới cho chọn API model. Khi thiếu bộ thử được phép gửi, dùng local hoặc adapter giả trong test. Không gắn bộ lọc quyền cloud vào retrieval.
 - Kết quả mỗi lượt ghi lại provider và profile đã dùng.
 - Khi triển khai tại trường: cấu hình chỉ chấp nhận endpoint nội bộ; container `api` và Builder không ra Internet (chặn egress).
 

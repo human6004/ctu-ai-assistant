@@ -9,7 +9,7 @@ Tài liệu chỉ mô tả kiến trúc, công nghệ và thành phần của h�
 | ID | Nguyên tắc | Trạng thái |
 |---|---|---|
 | P1 | **Hai luồng tách biệt.** Luồng hỏi đáp chỉ đọc tri thức đã phát hành; luồng xây dựng đồ thị ghi vào đích staging và phát hành release. Hai luồng chỉ gặp nhau ở Graph Release đã xác minh. | PROPOSED |
-| P2 | **Local-first.** Local model là chế độ chạy chính; API model chỉ để test luồng, chọn bằng cấu hình ([ADR-0001](adr/0001-hai-che-do-mo-hinh.md)). Không tự động fallback sang cloud. | CONFIRMED |
+| P2 | **Local-first.** Local model là chế độ chạy chính; API model chỉ để test luồng với bộ dữ liệu thử nghiệm riêng được phép gửi ra ngoài, chọn bằng cấu hình ([ADR-0001](adr/0001-hai-che-do-mo-hinh.md)). Không tự động fallback sang cloud. | CONFIRMED |
 | P3 | **Modular monolith trước, tách dịch vụ khi có lý do.** Chỉ tách thành tiến trình riêng khi khác ngôn ngữ, khác đặc tính tài nguyên hoặc khác ranh giới bảo mật. | PROPOSED |
 | P4 | **LLM không là nguồn sự thật.** Kết luận pháp lý phải ánh xạ về căn cứ đã đọc lại nguyên văn; điều kiện xác định được kiểm bằng quy tắc. | PROPOSED |
 | P5 | **Agent chỉ đọc.** Agent và công cụ hỏi đáp không có quyền ghi đồ thị, không sinh Cypher tự do. | PROPOSED |

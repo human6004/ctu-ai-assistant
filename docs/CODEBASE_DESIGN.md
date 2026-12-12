@@ -203,7 +203,7 @@ Theo [MEMORY §§3–10](MEMORY.md), dùng `AsyncPostgresSaver` với `thread_id
 
 - Nạp số lượt gần nhất vừa context window, tóm tắt lượt cũ bằng Local LLM khi cần. Giữ chủ đề, dữ kiện, văn bản đã nhắc và câu hỏi còn mở. Ưu tiên đối tượng nêu trong câu hỏi, kể cả hỏi thay. Hồ sơ và memory chỉ là giả định. Không dùng kết luận cũ làm căn cứ.
 - Sau lượt hoàn tất, Local LLM đề xuất mục có cấu trúc. Kiểm schema, danh sách cho phép và mẫu nhạy cảm trước khi ghi `PostgresStore`, namespace `user:{user_id}`. Chỉ giữ vai trò công tác, đơn vị khác hồ sơ, sở thích trình bày và chủ đề/văn bản theo dõi. Loại định danh, liên hệ cá nhân, tài chính cá nhân, sức khỏe, kỷ luật, khiếu nại, mật khẩu, OTP và kết luận pháp lý. Ghi nguồn hội thoại, tin nhắn và thời điểm. Trùng khóa lấy lần cập nhật cuối.
-- Xóa hội thoại thì ngừng run đang ghi, xóa ngay lịch sử, tóm tắt, bộ đệm sự kiện và checkpoint qua `delete_thread`. Không báo thành công nếu chỉ xóa được một phần. Dọn lại an toàn khi lỗi. Long-term Memory có vòng đời riêng. Xóa mục hoặc toàn bộ có hiệu lực ngay, kiểm trước khi ghi để tác vụ cũ không tái tạo mục vừa xóa. Không có công tắc ghi nhớ hay màn hình Consent Management.
+- Xóa hội thoại thì ngừng run đang ghi, xóa ngay lịch sử, tóm tắt, nội dung lượt trong hàng đợi phản hồi, bộ đệm sự kiện và checkpoint qua `delete_thread`. Không báo thành công nếu chỉ xóa được một phần. Dọn lại an toàn khi lỗi. Long-term Memory có vòng đời riêng. Xóa mục hoặc toàn bộ có hiệu lực ngay, kiểm trước khi ghi để tác vụ cũ không tái tạo mục vừa xóa. Không có công tắc ghi nhớ hay màn hình Consent Management. Ghi dấu xóa theo §9 để việc khôi phục không đảo ngược yêu cầu xóa. Khi resume, nạp lại memory hiện hành.
 
 ### Model Provider Abstraction
 
@@ -215,7 +215,7 @@ Theo [ADR-0001](adr/0001-hai-che-do-mo-hinh.md) và [MODEL_SERVING](MODEL_SERVIN
 | `EmbeddingPort` | Lô nội dung → vector theo thứ tự và số chiều đã khai báo | Lệch cấu hình hoặc lỗi thì dừng build hoặc trả `UNAVAILABLE` khi cần truy xuất. Đổi model cần release mới. |
 | `RerankerPort` | Truy vấn và ứng viên → thứ tự đề xuất | `EXPERIMENTAL`. Tắt hoặc lỗi thì giữ RRF. Không buộc có server reranker trong MVP. |
 
-Dùng adapter tương thích OpenAI cho vLLM trên Colab Pro, Ollama dự phòng qua cấu hình. Một container embedding CPU trên laptop dùng chung cho API và Builder. Local là chế độ chính. API model chỉ test luồng khi chọn rõ, không tự chuyển khi local lỗi. Quyền phổ biến nội bộ và quyền gửi cloud là hai thông tin riêng. Người vận hành chỉ chọn dữ liệu được phép gửi, không thêm cơ chế lọc retrieval theo chế độ. Adapter giả chỉ lắp trong test (§8).
+Dùng adapter tương thích OpenAI cho vLLM trên Colab Pro, Ollama dự phòng qua cấu hình. Một container embedding CPU trên laptop dùng chung cho API và Builder. Local là chế độ chính. API model chỉ test luồng khi chọn rõ, không tự chuyển khi local lỗi. Chỉ dùng Cloud API với bộ dữ liệu thử nghiệm riêng được phép gửi ra ngoài, gồm cả ngữ cảnh và căn cứ. Cấu hình thử không nối với dataset chính thức, release phục vụ người dùng, hội thoại hoặc memory thật. Không thêm module quản lý quyền hay bộ lọc retrieval theo chế độ. Adapter giả chỉ lắp trong test (§8).
 
 ## 6. Builder và Graph Release
 
@@ -274,15 +274,16 @@ Dùng adapter tương thích OpenAI cho vLLM trên Colab Pro, Ollama dự phòng
 | Seam | Cách kích thích | Quan sát và tiêu chí |
 |---|---|---|
 | 1. Public API REST + SSE | `tests/api` gọi ứng dụng FastAPI qua HTTP, đọc stream thật cho reconnect/hủy. Đổi tài khoản, vai trò, cấu hình, ngắt mạng hoặc dừng phụ thuộc. | Ma trận quyền, cách ly, thông báo lần đầu, vòng đời phiên, lịch sử, memory, xóa checkpoint qua hành vi resume, phản hồi chỉ một lượt, job dọn, trạng thái release. Hai client thấy cùng run. Không gọi thêm model khi gửi trùng hoặc nối lại. |
-| 1. Hành vi AI qua cùng Public API | Kịch bản adapter khớp, thiếu hoặc sai căn cứ, sai số, lỗi bắt buộc, hết hạn mức, cờ tắt. Với ca cần căn cứ, dùng release từ văn bản thật được phép. | Thứ tự SSE, không lộ bản nháp, Citation đúng phiên bản, resume đúng lần, hết hạn chờ nhả đích, từ chối resume cũ, mọi nhánh/mã lý do ở §5, không fallback cloud. Đổi active giữa run vẫn giữ release cũ. Không cần endpoint test. |
+| 1. Hành vi AI qua cùng Public API | Kịch bản adapter khớp, thiếu hoặc sai căn cứ, sai số, lỗi bắt buộc, hết hạn mức, cờ tắt. Dùng Graph Release thử từ fixture cô lập hoặc tập thử thật được phép. | Thứ tự SSE, không lộ bản nháp, Citation đúng phiên bản, resume đúng lần, hết hạn chờ nhả đích, từ chối resume cũ, mọi nhánh/mã lý do ở §5, không fallback cloud. Đổi active giữa run vẫn giữ release cũ. Không cần endpoint test. |
 | 2. Job Builder | `tests/builder` đưa việc qua bảng job, chạy worker, đọc registry, báo cáo và kết quả staging. | Hỏng đầu vào, loại theo quyền, E-04, giữ nhãn gốc và phạm vi chưa xác định, plan hash và định danh ổn định khi chạy lại cùng đầu vào/cấu hình, tái dùng embedding, báo cáo từng câu hỏi năng lực, lỗi không ảnh hưởng active. |
 | 3. Decision Policy và Legal Rules | `tests/rules` truyền bảng tín hiệu có version, dữ kiện và căn cứ cấu trúc. Không cần DB, LLM hoặc LangGraph. | So đầu ra, lý do và dữ kiện thiếu. Bao phủ ưu tiên chồng nhau, thời gian, chuyển tiếp, `UNKNOWN`, xung đột, số/ngày. Không nhân toàn bộ ma trận qua HTTP. |
 
 **Cách dựng môi trường.** Dùng `pytest` và testcontainers với PostgreSQL và Neo4j thật, hai instance cho ca chuyển đích. Không mock DB. Dùng filesystem tạm cho File Storage. Chỉ thay phụ thuộc thực sự biến đổi tại nơi ghép.
 
 - `tests/fakes` cung cấp adapter theo kịch bản cho `ChatModelPort`, `EmbeddingPort`, `RerankerPort`. Trả structured output hợp lệ hoặc sai, vector ổn định, thứ tự, lỗi, chờ và hủy có kiểm soát. Có thể đếm lần gọi để phát hiện chạy lại. Không thay Decision Policy, Verifier hay toàn bộ AI bằng mock. Không thêm chế độ chạy thứ ba.
-- `tests/fixtures` chỉ chứa dữ liệu cấu trúc như “Văn bản A”, “Điều 5”, “Phòng Y”. Tại seam 2, adapter đầu vào của test cấp trực tiếp giá trị khái niệm cho job trong môi trường cô lập. Đối soát kết quả tạm ở staging test rồi hủy môi trường. Không đóng gói thành snapshot, không phát hành Graph Release, không cấp cho luồng hỏi đáp. Không đưa fixture vào image chạy thật.
-- Khi thiếu dữ liệu thật, kiểm hợp đồng SSE phi pháp lý, lỗi nguồn, quyền, logic job và bảng quyết định. Để riêng các ca cần snapshot thật, phát hành, truy xuất và trích dẫn đầu cuối. Báo rõ ca chưa chạy và phụ thuộc còn thiếu. Không suy ra độ đúng pháp lý từ fixture hay chất lượng model từ adapter giả.
+- `tests/fixtures` cung cấp dữ liệu giả lập cho toàn bộ luồng kiểm thử đầu-cuối (CONFIRMED). Adapter test tạo đầu vào thử theo khái niệm, không quyết định hợp đồng dataset thật. Dùng riêng PostgreSQL, Neo4j, registry, File Storage và cấu hình test. Không dùng chung volume hay thông tin kết nối với môi trường phục vụ người dùng.
+- Tại seam 2, chạy job Builder với snapshot thử, kiểm Knowledge Graph và báo cáo. Qua seam 1, dùng đúng vai trò phê duyệt và kích hoạt Graph Release thử. Gửi câu nhiều vế để Template Planner lập kế hoạch, Retrieval lấy căn cứ, Decision Policy xử lý và Answer Verifier kiểm từng Claim. Dùng adapter giả tạo lỗi số liệu và lỗi ngữ nghĩa, quan sát SSE, Citation và kết quả lưu. Giữ seam 3 cho bảng quyết định.
+- Hủy môi trường sau test. Không đưa fixture, index, snapshot hoặc release thử vào dataset chính thức, image chạy thật, bản sao lưu vận hành hoặc Graph Release phục vụ người dùng. Không suy ra độ đúng pháp lý hay chất lượng model từ fixture. Tách riêng ca nghiệm thu dùng tập thử thật theo B-12. Không mặc định fixture được phép gửi lên Cloud API.
 - Kiểm tra import, build, phục hồi và thử tải là kiểm tra kỹ thuật bổ trợ. Kiểm thử giao diện J1–J7 là `PROPOSED`, công cụ `TBD`. Hợp đồng client vẫn kiểm tại seam 1.
 
 ## 9. Vận hành và CI
@@ -295,6 +296,7 @@ Theo [TECH_STACK](TECH_STACK.md), [DEPLOYMENT](DEPLOYMENT.md), [PERFORMANCE](PER
 - **Tích hợp offline.** `ai.offline` nhận một câu hỏi độc lập, `release_id`, `as_of` và cấu hình cố định, trả kết quả cùng vết kỹ thuật. Gọi chung runtime, không qua tài khoản, hội thoại hay memory cá nhân, không có endpoint public. Chỉ chạy trên đích phục vụ đã chuẩn bị đúng release. Nếu không khớp, báo không khả dụng, không tự đổi release hay đọc staging. MVP dừng ở interface này.
 - **Dọn dữ liệu.** Tác vụ định kỳ trong backend, dùng lại thao tác xóa ở §5. Mặc định hội thoại và checkpoint 180 ngày từ hoạt động cuối, Long-term Memory 365 ngày từ cập nhật cuối, vết run 90 ngày, audit 365 ngày. Cấu hình được. Xóa theo yêu cầu có hiệu lực ngay. Sự kiện SSE có vòng đời riêng ở §4.
 - **Phục hồi.** Script `backup` và `restore` dùng `pg_dump -Fc` hằng ngày, giữ 7 bản theo cấu hình và dùng `pg_restore` sau giải mã. Mã hóa bằng `age`, lưu ngoài volume chạy, khóa riêng có bản sao tách biệt. Mặc định giữ nóng snapshot hai release gần nhất. Nén và mã hóa riêng snapshot cũ cùng tệp nguồn ngoài vòng 7 bản. Kiểm mở được trước khi xóa bản nóng. Dọn bản lưu khi hết tham chiếu hội thoại và ngoài nhóm giữ nóng. Không dump Neo4j, dựng lại từ snapshot. Thử khôi phục một lần với bản mã hóa, đối chiếu hash, descriptor, khả năng giải mã và đọc lại. Không WAL hay màn hình sao lưu.
+- **Sau yêu cầu xóa (J-03).** Dùng luồng xóa và script hiện có trong thiết kế. Đề xuất backend ghi bền vững dấu xóa tối thiểu ngoài dump trước khi báo thành công. `backup` giữ nhật ký độc lập. `restore` phục hồi cô lập, áp dụng lại dấu đúng chủ sở hữu, phạm vi và mốc xóa, dọn hết hạn và đối soát. Khi thiếu nhật ký hoặc kiểm tra lỗi, giữ hệ thống đóng. Dùng ca phục hồi hai tài khoản ở [DEPLOYMENT §4](DEPLOYMENT.md#4-sao-lưu-và-khôi-phục).
 - **CI.** GitHub Actions khi push/PR. Dùng `ruff`, `mypy`, ESLint, kiểm sinh client từ OpenAPI, `pytest`, `docker build` không push, `pip-audit`, `npm audit` và cấu hình Dependabot. Dùng [Import Linter](https://import-linter.readthedocs.io/en/stable/contract_types/) để cấm phụ thuộc ngược, bảo vệ module nội bộ theo §2 và phát hiện vòng import. Kiểm quyền truy cập dữ liệu bằng hành vi ở §8. CI thường không tải LLM lớn, kiểm model thật qua workflow riêng khi cần. Không CD.
 - **Kiểm tra P6.** Thử prompt injection trực tiếp và gián tiếp theo SECURITY §6. Tải theo PERFORMANCE §5 với câu tự soạn, gồm một người, tăng dần, đột biến, hỏi trong lúc build và đổi release giữa run. Công cụ k6 hoặc Locust còn `TBD`. Tải demo 1–5 người đồng thời. Không lấy 5/30 giây làm tiêu chí đạt.
 
@@ -302,15 +304,17 @@ Theo [TECH_STACK](TECH_STACK.md), [DEPLOYMENT](DEPLOYMENT.md), [PERFORMANCE](PER
 
 Đọc [quy ước issue](agents/issue-tracker.md), [ROADMAP](ROADMAP.md) và [spec](../.scratch/ctu-ai-assistant-mvp/spec.md). Mỗi ticket sau này là một lát hành vi có đầu ra quan sát được, ghi story, module chủ trì, interface, điều kiện trước, seam, ca đạt và ca lỗi. Khi có cả logic độc lập lẫn tích hợp đang chờ, tách hai phần. Không gán `ready-for-agent` cho phần còn phải đoán dữ liệu. Không tạo ticket riêng cho từng tệp.
 
+Giữ năm trạng thái triage. Khi bắt đầu ticket chuyển `Status:` sang `in-progress`, khi đạt tiêu chí và ghi kết quả kiểm tra thì chuyển `done`. Ticket kiểm thử fixture có thể hoàn tất trong lúc ticket tích hợp thật còn chờ. Không đổi trạng thái spec.
+
 ### Phụ thuộc và điều kiện hoàn thành đề xuất
 
 | Mốc | Điều kiện trước | Kết quả để nghiệm thu |
 |---|---|---|
 | P1 | Được phép viết mã. Không phụ thuộc dataset. | Compose, CI, tài khoản và phiên, khung client, AI tối giản, model port, SSE đầu cuối. Kiểm bằng adapter giả trước, xác nhận bằng model local nhỏ riêng. |
-| P2 | P1 và tập thử thật cho phần tích hợp | Từ job tới staging, kiểm tra, phê duyệt, R1', tra trực tiếp Exact/Vector và Citation đúng nguồn. Không phát kết luận chưa kiểm chứng để đạt mốc. |
-| P3 | P2 cho nghiệm thu đầu cuối. Bảng quy tắc kiểm sớm được. | Bốn kênh, RRF, thời gian, phạm vi, xung đột, làm rõ, H1 và liên hệ. J1, J3. |
+| P2 | P1 cho kiểm thử đầu-cuối cô lập. Tập thử thật cho tích hợp và nghiệm thu. | Từ job tới staging, kiểm tra, phê duyệt, R1', tra trực tiếp Exact/Vector và Citation đúng nguồn. Không phát kết luận chưa kiểm chứng để đạt mốc. |
+| P3 | P2 với release thử cho test, release thật cho nghiệm thu. Bảng quy tắc kiểm sớm được. | Bốn kênh, RRF, thời gian, phạm vi, xung đột, làm rõ, H1 và liên hệ. J1, J3. |
 | P4 | P3 | Nhiều lượt, tóm tắt, Long-term Memory, nhiều vế theo mẫu, quy trình từ căn cứ, xuất/xóa và tìm lại khi báo sai. J2, J5. |
-| P5 | Sau P1, song song P2–P4 | Web và Android chung lịch sử, xem tiếp run, Web pháp chế và quản trị. Kiểm J1–J7 khi đủ phụ thuộc, riêng J4 chờ B-06. |
+| P5 | Sau P1, song song P2–P4 | Web và Android chung lịch sử, xem tiếp run, Web pháp chế và quản trị. Kiểm các luồng với fixture cô lập. J4 hoàn chỉnh chờ B-06 cho upload thật. |
 | P6 | P4 và P5 cho nghiệm thu toàn bộ | Vết run, interface offline, quyền và cách ly, thử tải, kiểm phục hồi. Ghi vết và bảo vệ dữ liệu ngay từ lát phát sinh chúng. |
 
 ### Tra từ user story sang module

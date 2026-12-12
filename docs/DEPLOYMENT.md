@@ -12,7 +12,7 @@ Giai đoạn luận văn chỉ xây dựng nguyên mẫu; triển khai tại tr�
 
 - **Laptop của tác giả** (Windows, Docker Desktop với WSL 2) chạy bằng Docker Compose: reverse proxy, web, `api` (module backend và module AI), `kg-builder`, PostgreSQL, Neo4j, embedding ([ADR-0004](adr/0004-hai-tien-trinh-ung-dung.md)).
 - **Google Colab Pro** chỉ chạy `llm-server` (giao diện tương thích OpenAI), mở ra ngoài qua tunnel (ví dụ cloudflared).
-- Phát triển hằng ngày dùng API model ([ADR-0001](adr/0001-hai-che-do-mo-hinh.md)). Chỉ bật Colab khi chạy đánh giá và demo bằng local model.
+- Khi phát triển, có thể thử luồng bằng API model chỉ với bộ dữ liệu thử nghiệm riêng được phép gửi ra ngoài ([ADR-0001](adr/0001-hai-che-do-mo-hinh.md)). Chỉ bật Colab khi chạy đánh giá và demo bằng local model.
 - Truy cập: mặc định trên laptop hoặc trong LAN khi demo. Khi cần cho cán bộ dùng thử từ xa, mở tunnel HTTPS tạm thời tới reverse proxy rồi đóng sau đợt thử. Điều kiện khi mở: bắt buộc đăng nhập, rate limit ở reverse proxy, chỉ mở reverse proxy, không mở cổng Neo4j, PostgreSQL, embedding ra ngoài.
 - Địa chỉ endpoint LLM nằm trong cấu hình vì đổi sau mỗi phiên Colab. Chuyển sang máy chủ trường chỉ cần đổi địa chỉ này.
 
@@ -102,11 +102,13 @@ Hệ quả: chỉ giữ được **một** release trước để rollback nhanh
 
 | Môi trường | Mục đích | Mô hình |
 |---|---|---|
-| `development` | Laptop | API model để test luồng; local model trên Colab khi cần, chọn bằng cấu hình |
+| `development` | Laptop | API model chỉ với bộ thử riêng được phép gửi ra ngoài. Dùng local model trên Colab khi cần, chọn bằng cấu hình |
 | `staging` | Kiểm thử tích hợp, đánh giá, demo | Local model trên Colab Pro qua tunnel |
 | `production` | Vận hành tại trường (sau luận văn) | Chỉ local model, endpoint nội bộ; chặn egress |
 
 Cấu hình qua biến môi trường và file cấu hình theo môi trường; secret không nằm trong repo hoặc image.
+
+Kiểm thử đầu-cuối dùng môi trường tạm với PostgreSQL, Neo4j, registry và File Storage riêng. Không dùng chung volume, con trỏ active, thông tin kết nối hay bản sao lưu với môi trường phục vụ người dùng. Hủy môi trường sau test. CI mặc định dùng adapter mô hình giả, không gọi Cloud API.
 
 Ghi chú cho máy phát triển Windows: chạy container có GPU NVIDIA cần Docker Desktop với backend WSL 2 và driver hỗ trợ ([Docker docs – GPU support](https://docs.docker.com/desktop/features/gpu/)).
 
@@ -116,7 +118,7 @@ CONFIRMED (12/12/2026, J-03). Không dùng WAL. Không có module hay màn hình
 
 | Dữ liệu | Cách sao lưu | Khôi phục |
 |---|---|---|
-| PostgreSQL | `pg_dump -Fc` mỗi ngày, giữ 7 bản gần nhất. Mặc định này đổi được bằng cấu hình | `pg_restore` từ bản đã giải mã |
+| PostgreSQL | `pg_dump -Fc` mỗi ngày, giữ 7 bản gần nhất. Mặc định này đổi được bằng cấu hình | Phục hồi cô lập từ bản đã giải mã, áp dụng lại yêu cầu xóa rồi mới mở truy cập |
 | Snapshot và tệp nguồn của release cũ | Nén, mã hóa, lưu riêng. Không dùng vòng 7 bản hằng ngày. Giữ khi còn hội thoại trỏ tới `release_id`. Xóa khỏi vùng đang chạy chỉ sau khi bản lưu mở được (E-07) | Builder dựng lại Graph Release từ bản lưu |
 | Neo4j | Không dump riêng. Vùng đang chạy giữ hai release gần nhất | Dựng lại từ snapshot |
 | Trọng số mô hình | Giữ bản cục bộ kèm checksum | Không nằm trong lịch dump hằng ngày |
@@ -125,6 +127,19 @@ CONFIRMED (12/12/2026, J-03). Không dùng WAL. Không có module hay màn hình
 - Script `backup` và `restore` dùng chung cho dump PostgreSQL và bản lưu snapshot. Không có màn hình quản lý. Job dọn dữ liệu hết hạn xóa bản lưu snapshot khi không còn hội thoại tham chiếu. Chi tiết lệnh để khi triển khai.
 - Bản sao lưu được mã hóa bằng `age`, ghi ra thư mục hoặc ổ **ngoài** volume dữ liệu đang chạy.
 - Khóa riêng của `age` không nằm trong volume PostgreSQL và không commit. Có một bản sao khóa ở nơi khác để giải mã khi khôi phục.
+
+### Giữ hiệu lực yêu cầu xóa
+
+**CONFIRMED (J-03).** Khôi phục từ bản sao cũ không được làm dữ liệu người dùng đã yêu cầu xóa xuất hiện trở lại. Dùng luồng xóa hiện có và hai script `backup`, `restore`. Không thêm module, tiến trình hay màn hình.
+
+**Cách làm đề xuất (PROPOSED).** Dùng một nhật ký xóa chỉ ghi thêm ở vùng lưu trữ bền vững bên ngoài volume đang chạy và độc lập với các bản dump. Khởi tạo nhật ký rỗng lúc cài đặt, không tự tạo lại khi phục hồi. Giới hạn quyền đọc/ghi, mã hóa bản lưu. Nhật ký không chứa nội dung đã xóa.
+
+1. **Khi xóa**, backend ghi bền vững định danh nội bộ của chủ sở hữu, phạm vi (hội thoại, một mục memory hoặc toàn bộ memory), định danh đích nếu cần và mốc xóa. Dùng ID hội thoại không tái sử dụng hoặc khóa loại memory ổn định trong namespace tài khoản. Ghi mốc xóa và thời điểm cập nhật memory theo cùng đồng hồ PostgreSQL. Xóa ngay theo [MEMORY §10](MEMORY.md#10-thời-hạn-lưu-trữ-và-dọn-dữ-liệu). Chỉ xác nhận thành công khi cả ghi dấu và xóa đều thành công. Thử lại an toàn nếu bị gián đoạn. Không đợi lần sao lưu kế tiếp mới ghi dấu.
+2. **Khi sao lưu**, `backup` kiểm tra nhật ký và giữ nó ngoài vòng thay thế bản dump. Chỉ dọn dấu khi không còn bản sao nào có thể khôi phục dữ liệu tương ứng. Bản sao cũ có thể còn dữ liệu mã hóa cho tới khi hết hạn. Không chỉnh từng tệp dump.
+3. **Khi khôi phục**, dừng API và worker để không có lượt đọc hoặc ghi mới. Dùng [`pg_restore --exit-on-error`](https://www.postgresql.org/docs/current/app-pgrestore.html) vào PostgreSQL cô lập. Không ghi đè nhật ký hiện hành bằng bản cũ. Áp dụng toàn bộ dấu còn giữ bằng thao tác xóa sẵn có, kể cả xóa checkpoint và dữ liệu phụ thuộc. Mục đã vắng thì bỏ qua. Với memory, chỉ xóa đúng chủ sở hữu và phạm vi có lần cập nhật không sau mốc xóa, giữ mục được tạo lại sau đó. Chạy tác vụ dọn dữ liệu hết hạn.
+4. **Trước khi mở lại**, đối soát không còn dữ liệu thuộc phạm vi phải xóa. Thiếu, hỏng hoặc không xác nhận được nhật ký mới nhất, lỗi xóa hay đối soát sai đều phải dừng. Không mở truy cập cho tới khi xử lý xong.
+
+**Ca kiểm tra.** Sao lưu hai tài khoản, xóa một hội thoại và các mục memory của một tài khoản sau lần sao lưu. Phục hồi bản cũ, chạy lại bước dọn hai lần. Kiểm tra không đọc, xuất hoặc resume được dữ liệu đã xóa, dữ liệu còn lại và tài khoản kia nguyên vẹn. Thử cả xóa toàn bộ memory rồi tạo lại cùng khóa trước một bản sao mới. Phục hồi bản mới phải giữ giá trị mới. Bỏ nhật ký phải khiến script dừng trước khi mở truy cập.
 
 ## 5. Vận hành
 
@@ -142,7 +157,7 @@ Workflow mặc định chạy khi push và khi mở pull request:
 | Bước | Công cụ |
 |---|---|
 | Lint và kiểu | `ruff`, `mypy`; ESLint cho web |
-| Test | `pytest` |
+| Test | `pytest`, kể cả fixture đầu-cuối cô lập và adapter mô hình giả |
 | Kiểm tra build | `docker build` các image của hệ thống, không đẩy registry |
 | Quét dependency | Dependabot của GitHub; `pip-audit` và `npm audit` trong workflow |
 
