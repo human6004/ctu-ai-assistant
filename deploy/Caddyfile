@@ -1,0 +1,39 @@
+{
+    auto_https disable_redirects
+    skip_install_trust
+    admin off
+    log {
+        exclude http.log.error
+    }
+}
+
+https://localhost {
+    tls internal
+    encode zstd gzip
+    header {
+        Content-Security-Policy "default-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'; object-src 'none'"
+        X-Content-Type-Options nosniff
+        Referrer-Policy no-referrer
+        -Server
+    }
+
+    handle /api/* {
+        request_body {
+            max_size 16KB
+        }
+        reverse_proxy api:8000
+    }
+    handle_errors {
+        @api path /api/*
+        handle @api {
+            header Content-Type application/problem+json
+            header X-Request-ID {http.request.uuid}
+            header Cache-Control no-store
+            respond `{"type":"about:blank","title":"{err.status_text}","status":{err.status_code},"detail":"Không thể chuyển yêu cầu đến dịch vụ.","request_id":"{http.request.uuid}"}` {err.status_code}
+        }
+    }
+    handle {
+        root * /srv
+        file_server
+    }
+}

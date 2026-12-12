@@ -1,0 +1,98 @@
+import { Check, KeyRound, LogOut } from "lucide-react";
+import { useState, type SubmitEvent } from "react";
+import { accept, changePassword, signOut, Unauthorized, type UserProfile } from "../transport/session";
+import { PasswordField } from "./Login";
+
+const roles = { ADMIN: "Quản trị viên", USER: "Cán bộ, giảng viên", LEGAL_OFFICER: "Cán bộ pháp chế" };
+
+type Props = {
+  user: UserProfile;
+  onChange: (user: UserProfile) => void;
+  onExit: (notice: string, success?: boolean) => void;
+};
+
+export function Account({ user, onChange, onExit }: Props) {
+  const [pending, setPending] = useState(false);
+  const [error, setError] = useState("");
+  const [editing, setEditing] = useState(false);
+
+  async function run(action: () => Promise<void>) {
+    setError("");
+    setPending(true);
+    try {
+      await action();
+    } catch (err) {
+      if (err instanceof Unauthorized) onExit(err.message);
+      else setError((err as Error).message);
+    } finally {
+      setPending(false);
+    }
+  }
+
+  function submit(event: SubmitEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const data = new FormData(event.currentTarget);
+    const current_password = String(data.get("current"));
+    const new_password = String(data.get("replacement"));
+    if (new_password !== data.get("confirmation")) {
+      setError("Mật khẩu xác nhận chưa khớp.");
+      return;
+    }
+    void run(async () => {
+      await changePassword(user.id, { current_password, new_password });
+      onExit("Đã đổi mật khẩu. Vui lòng đăng nhập lại.", true);
+    });
+  }
+
+  if (editing) {
+    return (
+      <form onSubmit={submit} aria-busy={pending}>
+        <h2>Đổi mật khẩu</h2>
+        <p className="intro">Sau khi lưu, bạn cần đăng nhập lại trên tất cả thiết bị.</p>
+        <input type="hidden" autoComplete="username" value={user.email} />
+        <PasswordField name="current" label="Mật khẩu hiện tại" />
+        <PasswordField name="replacement" label="Mật khẩu mới" fresh />
+        <PasswordField name="confirmation" label="Xác nhận mật khẩu mới" fresh />
+        {error && <p role="alert">{error}</p>}
+        <button className="primary" disabled={pending}>{pending ? "Đang lưu…" : "Lưu mật khẩu"}</button>
+        <button type="button" className="secondary" disabled={pending}
+          onClick={() => { setError(""); setEditing(false); }}>Hủy</button>
+      </form>
+    );
+  }
+
+  return (
+    <div aria-busy={pending}>
+      {!user.terms_accepted_at ? <>
+        <h2>Xử lý dữ liệu cá nhân</h2>
+        <div className="privacy">
+          <p><strong>Mục đích.</strong> Trợ lý dùng hồ sơ, câu hỏi và nội dung hội thoại để tra cứu, trả lời theo ngữ cảnh và ghi nhớ thông tin công việc phù hợp.</p>
+          <p><strong>Thời hạn mặc định.</strong> Hội thoại được lưu 180 ngày từ lần hoạt động cuối. Bộ nhớ dài hạn được lưu 365 ngày từ lần cập nhật cuối.</p>
+          <p>Hệ thống lưu dấu vết xử lý trong 90 ngày và nhật ký bảo mật trong 365 ngày để vận hành và bảo vệ tài khoản.</p>
+          <p><strong>Quyền của bạn.</strong> Bạn có quyền xem, xuất và xóa lịch sử hội thoại, xem và xóa thông tin đã ghi nhớ.</p>
+        </div>
+        <button className="primary" disabled={pending}
+          onClick={() => run(async () => onChange(await accept(user.id)))}>
+          <Check /> Tôi đồng ý
+        </button>
+      </> : <>
+        <h2>Hồ sơ cá nhân</h2>
+        <dl>
+          <dt>Email</dt><dd>{user.email}</dd>
+          <dt>Vai trò</dt><dd>{roles[user.role]}</dd>
+          <dt>Đã đồng ý xử lý dữ liệu</dt>
+          <dd>{new Date(user.terms_accepted_at).toLocaleString("vi-VN")}</dd>
+        </dl>
+        <button className="primary" disabled={pending}
+          onClick={() => { setError(""); setEditing(true); }}>
+          <KeyRound /> Đổi mật khẩu
+        </button>
+      </>}
+      {error && <p role="alert">{error}</p>}
+      <button type="button" className="secondary" disabled={pending}
+        onClick={() => run(async () => { await signOut(user.id); onExit(""); })}>
+        <LogOut /> Đăng xuất
+      </button>
+    </div>
+  );
+}

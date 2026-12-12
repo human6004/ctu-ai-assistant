@@ -1,0 +1,30 @@
+{
+  "name": "ctu-ai-assistant",
+  "private": true,
+  "type": "module",
+  "overrides": {
+    "cross-spawn": "7.1.2",
+    "js-yaml": "4.3.3"
+  },
+  "scripts": {
+    "generate": "openapi-ts -i openapi.json -o src/transport/generated",
+    "typecheck": "tsc --noEmit",
+    "build": "npm run typecheck && vite build",
+    "test": "playwright test --workers=1"
+  },
+  "dependencies": {
+    "@fontsource/be-vietnam-pro": "^5.3.1",
+    "lucide-react": "^1.90.0",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1"
+  },
+  "devDependencies": {
+    "@hey-api/openapi-ts": "0.99.0",
+    "@playwright/test": "^1.66.0",
+    "@types/node": "^24.19.5",
+    "@types/react": "^19.3.3",
+    "@types/react-dom": "^19.3.0",
+    "typescript": "6.0.3",
+    "vite": "^8.4.2"
+  }
+}

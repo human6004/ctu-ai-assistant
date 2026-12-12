@@ -1,0 +1,15 @@
+.venv/
+__pycache__/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.env
+.env.*
+.secrets/
+node_modules/
+client/dist/
+client/openapi.json
+client/src/transport/generated/
+client/test-results/
+client/playwright-report/
+.superpowers/

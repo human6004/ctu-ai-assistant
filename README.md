@@ -6,9 +6,51 @@ Trợ lý AI hỏi đáp văn bản pháp luật, quy định, quy chế và quy
 
 ## Trạng thái dự án
 
-- Giai đoạn hiện tại: **nghiên cứu và đặc tả sơ bộ**. Chưa có source code.
-- Toàn bộ tài liệu thiết kế trong `docs/` đang ở trạng thái **DRAFT**. Đây là **bản thiết kế sơ bộ do AI chủ động nghiên cứu và đề xuất**, làm nền tảng cho phân tích chi tiết; không phải thiết kế cuối cùng. Mọi thành phần có thể được thay đổi hoặc thiết kế lại khi tìm được phương án tốt hơn.
+- Dự án đang **lập trình theo [50 ticket MVP](.scratch/ctu-ai-assistant-mvp/README.md)**. [Ticket 01](.scratch/ctu-ai-assistant-mvp/issues/01-dang-nhap-web.md) cung cấp đăng nhập Web, hồ sơ, đồng ý xử lý dữ liệu, đổi mật khẩu và đăng xuất.
+- Các nhãn quyết định trong spec, tài liệu thiết kế và ADR vẫn có hiệu lực. Việc triển khai thử một phương án không làm thay đổi nhãn của phương án đó.
 - Dataset văn bản đang được xây dựng riêng, nằm ngoài phạm vi repo này ở giai đoạn hiện tại (xem [SCOPE.md](docs/SCOPE.md#dataset-là-phụ-thuộc-bên-ngoài)).
+
+## Chạy Web trên Windows
+
+Cần Docker Desktop chạy Linux containers qua WSL 2. Trong PowerShell, tại gốc repo, chạy
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .\deploy\start.ps1
+```
+
+Mở [https://localhost:8443](https://localhost:8443). Caddy phục vụ Web tĩnh và chuyển tiếp API. Chỉ cổng HTTPS trên loopback được công bố. Caddy dùng CA nội bộ cho máy phát triển, trình duyệt có thể cảnh báo. Script không cài CA vào Windows. Có thể xuất chứng chỉ công khai để đối chiếu hoặc cấu hình tin cậy cho môi trường phát triển bằng `docker compose -f deploy/compose.yaml cp proxy:/data/caddy/pki/authorities/local/root.crt .secrets/ctu-local.crt`.
+
+ADMIN mặc định là `admin@example.org`. Có thể đặt `$env:ADMIN_EMAIL` trước lần cài đầu. Mở tệp cục bộ `.secrets/admin_password` để lấy mật khẩu ngẫu nhiên, đổi ngay trong hồ sơ rồi đăng nhập lại. Không chia sẻ các tệp trong `.secrets/`. Chạy lại script giữ nguyên ADMIN và mật khẩu đã đổi. Giữ các tệp kết nối PostgreSQL cùng môi trường tương ứng. Dừng bằng `docker compose -f deploy/compose.yaml down` để giữ volume.
+
+Các giá trị thử nghiệm dưới đây thuộc phương án PROPOSED. Có thể đặt biến môi trường trước khi chạy script.
+
+- `CTU_PORT` mặc định 8443. Đăng nhập bằng đúng tên máy `localhost`.
+- `IP_LIMIT` 120 và `ACCOUNT_LIMIT` 60 trong `WINDOW_SECONDS` 60 giây. `FAILED_LIMIT` 5 lần sai trong `LOCK_SECONDS` 300 giây sẽ khóa tạm 300 giây tính từ lần sai thứ năm.
+- Mật khẩu mới từ 15 đến 256 ký tự. Access token 10 phút trong bộ nhớ, refresh cookie 7 ngày, xoay khi làm mới. Đổi mật khẩu thu hồi mọi phiên của tài khoản. Câu chữ thông báo lần đầu vẫn là TBD. Chức năng thao tác trên lịch sử và bộ nhớ thuộc các ticket sau.
+
+## Kiểm thử ticket 01
+
+Cần Docker, uv với Python 3.12, Node.js 24 và npm. Các lệnh sau chạy từ gốc repo.
+
+```powershell
+uv sync --frozen --python 3.12
+uv run pytest
+uv run ruff check src tests
+uv run mypy src tests
+npm --prefix client ci
+uv run python src/export_openapi.py
+npm --prefix client run generate
+npm --prefix client run build
+$env:PLAYWRIGHT_SKIP_BROWSER_GC = '1'
+npm --prefix client exec -- playwright install chromium --only-shell
+powershell -NoProfile -ExecutionPolicy Bypass -File .\deploy\test-web.ps1
+```
+
+Pytest dùng PostgreSQL testcontainers. Playwright dùng Compose riêng ở cổng 9443 với ADMIN tạm, hủy môi trường thử sau khi chạy. Ảnh nằm trong `client/test-results/`. Build Docker tự sinh SDK từ OpenAPI của FastAPI. Khi sửa API và kiểm tra Web ngoài Docker, chạy lại hai lệnh xuất hợp đồng và sinh SDK trước khi build.
+
+## Nhận diện Web
+
+Logo dùng [PNG gốc của Đại học Cần Thơ](https://www.ctu.edu.vn/images/branding/logo/CTU_logo.png). Màu xanh lấy từ [bộ nhận diện CTU](https://www.ctu.edu.vn/branding). Tranh nền minh họa lấy cảm hứng từ khuôn viên và cầu Cần Thơ. Font Be Vietnam Pro đóng gói nội bộ. [Design token](client/src/app/tokens.css) dùng chung cho giao diện React trên Web và WebView Android sau này.
 
 ## Quy ước trạng thái quyết định
 
@@ -30,7 +72,7 @@ Nội dung trích từ nguồn tham khảo được ghi nguồn. Các đoạn b�
 
 Tác giả luận văn là người trực tiếp trả lời câu hỏi, xác nhận yêu cầu và quyết định thiết kế hệ thống.
 
-1. **Thiết kế sơ bộ (giai đoạn hiện tại):** AI nghiên cứu và đề xuất bộ tài liệu trong `docs/`. Phương án chưa được tác giả xác nhận giữ nhãn `PROPOSED` hoặc `TBD`.
+1. **Thiết kế sơ bộ.** AI nghiên cứu và đề xuất bộ tài liệu trong `docs/`. Phương án chưa được tác giả xác nhận giữ nhãn `PROPOSED` hoặc `TBD`.
 2. **Phân tích chi tiết theo từng chủ đề:** dùng Matt Pocock Skills, chủ yếu là phiên grill-me, lần lượt theo thứ tự ở [ROADMAP.md §1](docs/ROADMAP.md#1-thứ-tự-phân-tích-chi-tiết), đầu vào là [OPEN_QUESTIONS.md](docs/OPEN_QUESTIONS.md). Trong mỗi phiên:
    - Đọc tài liệu hiện có và tài liệu liên quan trước khi đặt câu hỏi; tự nghiên cứu các vấn đề kỹ thuật chưa rõ thay vì hỏi tác giả.
    - Hỏi **từng câu một**; mỗi câu nêu các phương án, ưu nhược điểm và lựa chọn đề xuất.

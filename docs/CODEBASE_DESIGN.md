@@ -1,6 +1,6 @@
 # Thiết kế codebase CTU AI Assistant · MVP P1–P6
 
-**DRAFT · PROPOSED · 12/12/2026** · [Spec MVP](../.scratch/ctu-ai-assistant-mvp/spec.md) đang ở trạng thái `ready-for-agent`. Trạng thái đó áp dụng cho spec. Tài liệu này phục vụ `to-tickets` và Codex. [AGENTS.md](../AGENTS.md) hiện chỉ cho phép làm tài liệu.
+**DRAFT · PROPOSED · 12/12/2026** · [Spec MVP](../.scratch/ctu-ai-assistant-mvp/spec.md) đang ở trạng thái `ready-for-agent`. Trạng thái đó áp dụng cho spec. Tài liệu này phục vụ `to-tickets` và Codex. [AGENTS.md](../AGENTS.md) cho phép lập trình và kiểm thử theo ticket được giao.
 
 **Đọc trước khi tách việc.** Dùng [thuật ngữ](../GLOSSARY.md), [yêu cầu](REQUIREMENTS.md), [mức tối thiểu và quyền](FUNCTIONAL_DESIGN.md), [câu hỏi mở](OPEN_QUESTIONS.md). Khi có khác biệt, ưu tiên ADR và tài liệu chuyên đề theo spec. Mọi tên đường dẫn, interface bổ sung, cách nối module và lựa chọn thư viện dưới đây là đề xuất kỹ thuật. Chúng không đổi [nhãn quyết định](../README.md) hay tạo ADR mới.
 

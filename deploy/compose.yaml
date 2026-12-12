@@ -1,0 +1,88 @@
+name: ctu-ai-assistant
+
+services:
+  postgres:
+    image: postgres:17.11-bookworm
+    environment:
+      POSTGRES_DB: ctu
+      POSTGRES_PASSWORD_FILE: /run/secrets/pg_password
+    secrets: [pg_password]
+    volumes: [pgdata:/var/lib/postgresql/data]
+    networks: [database]
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "postgres", "-d", "ctu"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  setup:
+    image: ${COMPOSE_PROJECT_NAME}-api
+    pull_policy: never
+    command: ["python", "-m", "ctu_assistant.bootstrap"]
+    depends_on:
+      postgres: { condition: service_healthy }
+    environment:
+      ADMIN_EMAIL: ${ADMIN_EMAIL:-admin@example.org}
+    secrets: [pg_password, api_password, admin_password]
+    networks: [database]
+
+  api:
+    image: ${COMPOSE_PROJECT_NAME}-api
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+      target: api
+    depends_on:
+      setup: { condition: service_completed_successfully }
+    environment:
+      WEB_ORIGIN: https://localhost:${CTU_PORT:-8443}
+      FAILED_LIMIT: ${FAILED_LIMIT:-5}
+      LOCK_SECONDS: ${LOCK_SECONDS:-300}
+      IP_LIMIT: ${IP_LIMIT:-120}
+      ACCOUNT_LIMIT: ${ACCOUNT_LIMIT:-60}
+      WINDOW_SECONDS: ${WINDOW_SECONDS:-60}
+    secrets: [api_password]
+    networks: [edge, database]
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/openapi.json', timeout=2)"]
+      interval: 10s
+      start_interval: 2s
+      start_period: 10s
+      timeout: 4s
+      retries: 6
+
+  proxy:
+    image: ${COMPOSE_PROJECT_NAME}-proxy
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+      target: proxy
+    depends_on:
+      api: { condition: service_healthy }
+    ports: ["127.0.0.1:${CTU_PORT:-8443}:443"]
+    networks: [edge]
+    volumes: [certs:/data]
+    healthcheck:
+      test: ["CMD", "wget", "--quiet", "--no-check-certificate", "--spider", "https://localhost/"]
+      interval: 10s
+      start_interval: 2s
+      start_period: 10s
+      timeout: 4s
+      retries: 6
+
+networks:
+  edge:
+  database:
+    internal: true
+
+volumes:
+  pgdata:
+  certs:
+
+secrets:
+  pg_password:
+    file: ${CTU_SECRET_DIR:-../.secrets}/pg_password
+  api_password:
+    file: ${CTU_SECRET_DIR:-../.secrets}/api_password
+  admin_password:
+    file: ${CTU_SECRET_DIR:-../.secrets}/admin_password
