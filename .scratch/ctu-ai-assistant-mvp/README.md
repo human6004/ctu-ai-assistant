@@ -1,39 +1,73 @@
 # CTU AI Assistant · Thứ tự triển khai MVP P1–P6
 
-**50 ticket · 216 tiêu chí nghiệm thu · 95 phụ thuộc trực tiếp.** Khi lập danh sách, 44 ticket có đủ thông tin kỹ thuật và 6 ticket chờ dữ liệu thật. [Spec](spec.md) vẫn giữ trạng thái ban đầu. [Quy ước dự án](../../AGENTS.md) hiện chỉ cho phép làm tài liệu.
+**UI First · 55 ticket** gồm 50 ticket chức năng (01–50, P1–P6) và 5 ticket [UI-only](#ui-only) (51–55). Nhóm chức năng giữ nguyên 216 tiêu chí và 95 phụ thuộc trực tiếp. Nhóm UI thêm 30 tiêu chí và 7 phụ thuộc trực tiếp.
 
 ## Thứ tự ưu tiên
 
-1. Khi được phép viết mã, bắt đầu với [01 đăng nhập](issues/01-dang-nhap-web.md) và [15 bảng quyết định](issues/15-quyet-dinh-khi-thieu-can-cu.md). Hai ticket không chặn nhau. Nếu làm một mình, ưu tiên **01 → 02 → 03** để có lượt hỏi Web → API → model local → SSE có thể trình diễn. Kiểm 02 với adapter giả trước. Không cần đồ thị ở P1.
-2. Sau 01, có thể chạy **06 → 07 → 09** song song với 02. Khi 02 và 09 xong, làm **10 → 11** để có câu trả lời kèm trích dẫn trên fixture. Làm 08 song song 09. Mở rộng quan hệ không chặn lần hỏi trực tiếp đầu tiên. Giữ đầy đủ kiểm tra bắt buộc của release tối thiểu.
-3. Để ưu tiên nghiệm thu P1–P2 thật, mở **12** ngay khi có bản bàn giao sau 06. **13** cần 08 và 12. **14** cần 03, 11 và 13. Ghi riêng việc chạy được hỏi đáp thật và việc đạt đủ tám câu hỏi năng lực trước khi mở rộng dataset. Không phải chờ luồng upload.
-4. Tiếp tục P3 và P4 với release thử. Triển khai P5 theo từng hợp đồng đã có. Mỗi lát lưu dữ liệu phải có ghi vết, kiểm quyền và xử lý yêu cầu xóa phù hợp. Dùng P6 để kiểm liên thông. Các nhánh kết thúc ở **41, 43, 46, 47, 48, 49, 50**. Đạt nhánh fixture vẫn còn phải nghiệm thu các nhánh thật.
+1. [01 · Đăng nhập Web](issues/01-dang-nhap-web.md) và [02 · Hỏi đáp Web](issues/02-hoi-dap-dau-tien.md) **đã hoàn thành trên `master`**. Tái sử dụng phiên, hồ sơ, chat REST/SSE và lịch sử đã có.
+2. **Làm 51 trước.** Khi 51 `done`, có thể làm 52, 53 và 54 song song. Mở 55 khi cả 51 và 52 `done`, không cần chờ 53 hoặc 54. Nếu làm tuần tự, đi theo **51 → 52 → 53 → 54 → 55**.
+3. **Chờ cả 51–55 `done`** rồi mới tiếp tục 03–50, gồm Backend, LLM local và tích hợp dữ liệu thật khi đủ điều kiện. Đây là thứ tự thực hiện của dự án. Giữ nguyên `Blocked by` và tiêu chí nghiệm thu từng ticket chức năng.
+
+### Sơ đồ phụ thuộc UI First
+
+Nét liền biểu diễn `Blocked by`. Nét đứt đánh dấu thời điểm tiếp tục nhóm chức năng khi cả ba nhánh UI đã hoàn tất.
+
+```mermaid
+flowchart LR
+    A["01 · Đăng nhập"] --> B["02 · Hỏi đáp"]
+    A --> C["51 · Khung chung"]
+    B --> C
+    C --> D["52 · USER"]
+    C --> E["53 · LEGAL_OFFICER"]
+    C --> F["54 · ADMIN"]
+    C --> G["55 · Mobile"]
+    D --> G
+    E -.-> H["03–50 · Chức năng"]
+    F -.-> H
+    G -.-> H
+```
+
+## UI-only
+
+| Ticket | Chờ ticket | Kết quả kiểm trên trình duyệt | Ticket chức năng liên quan |
+|---|---|---|---|
+| [51 · Khung ứng dụng và điều hướng](issues/51-khung-ung-dung-va-dieu-huong.md) | 01, 02 | Khung chung responsive, menu theo vai trò, ADMIN chuyển sang chế độ USER và trở lại. | 01, 02, 29, 47 |
+| [52 · Giao diện USER](issues/52-ui-user.md) | 51 | Chat hiện có, lịch sử, tra cứu, chi tiết căn cứ, hồ sơ và cài đặt. | 01, 02, 04, 11, 22, 24, 25, 28, 29, 32 |
+| [53 · Giao diện LEGAL_OFFICER](issues/53-ui-legal-officer.md) | 51 | Tổng quan, văn bản, quan hệ, xác minh, phê duyệt nội dung và phản hồi. | 08, 09, 28, 33–35, 37, 40–41 |
+| [54 · Giao diện ADMIN](issues/54-ui-admin.md) | 51 | Tài khoản, đơn vị, đầu mối, model, phát hành, Audit Log và giám sát. | 10, 29, 31, 35, 36, 38, 42, 47 |
+| [55 · Giao diện Mobile](issues/55-ui-mobile.md) | 51, 52 | Chat, lịch sử, tra cứu và căn cứ trên màn hình nhỏ, bàn phím và safe area. | 02, 22, 30, 32, 39 |
+
+### Quy ước chung cho 51–55
+
+- Dùng React + TypeScript và component sẵn có trong [client](../../client/src/). Giữ [logo CTU](../../client/public/ctu.png), Be Vietnam Pro và bảng màu xanh dương, trắng, cyan, vàng trong [tokens.css](../../client/src/app/tokens.css). Ưu tiên bố cục đơn giản, đồng nhất, dễ bảo trì. Chỉ thêm dependency khi thực sự cần.
+- Giữ các API đã có của 01–02. Màn hình chưa có API dùng fixture riêng ở client trong môi trường phát triển hoặc kiểm thử, ghi rõ **Dữ liệu mẫu**. Tách khỏi dữ liệu người dùng và bản chạy thật. Cho phép lọc, điều hướng, nhập thử và hủy. Ẩn hoặc vô hiệu hóa thao tác chưa nối Backend, giải thích lý do và không báo thành công giả.
+- Không xây Backend, sửa phân quyền phía server, tích hợp LLM local, gọi Cloud API, kết nối Neo4j hay đọc, sửa, chuẩn hóa dataset. Không chốt hợp đồng dữ liệu hoặc thay đổi kiến trúc. Tuân theo [ma trận quyền](../../docs/FUNCTIONAL_DESIGN.md#2-phân-quyền). Chế độ USER của ADMIN chỉ đổi giao diện.
+- Theo [quy ước dự án](../../AGENTS.md), khi triển khai phải kiểm trên trình duyệt và ghi bằng chứng vào `## Comments`. Nêu thao tác, kích thước và kết quả, tách kiểm tra fixture khỏi hồi quy 01–02. **Hoàn thành UI không thay thế bất kỳ tiêu chí nghiệm thu nào của ticket chức năng.** Các seam của [spec](spec.md#testing-decisions) giữ nguyên. APK và kho token native thuộc [30](issues/30-hoi-dap-tren-apk.md).
 
 ## Đường găng và khả năng chạy song song
 
-Chưa có ước lượng công sức hoặc ngày bàn giao dataset. Nếu mỗi ticket chiếm một đơn vị thời gian, có đủ người và đủ đầu vào, các chuỗi dài nhất có **13 ticket**. Đây là độ sâu phụ thuộc, chưa dự báo ngày hoàn thành.
+Sau UI First, ưu tiên **03** để kiểm LLM local. Có thể chạy **06 → 07 → 09** song song, làm 08 cùng 09, rồi **10 → 11** cho trích dẫn trên fixture. Khi có bản bàn giao được phép và 06 đã xong, mở **12**. Ticket **13** chờ 08 và 12. Ticket **14** chờ 03, 11 và 13. Kiểm riêng luồng thật và tám câu hỏi năng lực trước khi mở rộng dataset. Không cần chờ upload.
 
-- Phần chung **01 → 06 → 07 → 09 → 10 → 11 → 17 → 18**.
-- Sau đó **19 và 21** cùng mở đường cho **23 và 24**. Chờ cả 23, 24 và 22 để làm **25**.
-- Ba đoạn cuối đồng hạng là **25 → 44 → 46** (phục hồi), **25 → 39 → 47** (quyền và bảo mật), **25 → 39 → 50** (nghiệm thu thật). Mỗi ticket vẫn phải đợi đủ các phụ thuộc ghi ở `Blocked by`. Giao dữ liệu chậm có thể khiến **12 → 13 → 14 → 50** hoặc **40 → 41** quyết định ngày kết thúc.
+Bảng dưới chỉ xét **48 ticket chức năng còn lại** sau khi 01, 02 và nhóm UI đã xong. Mỗi dòng là đợt sớm nhất theo `Blocked by` khi đủ đầu vào. Không phải đợi cả đợt trước. Cột cuối còn chờ dữ liệu. Nếu mỗi ticket tốn một đơn vị thời gian, độ sâu còn 12 đợt, không dùng để dự báo ngày hoàn tất.
 
-Mỗi dòng dưới là nhóm ticket có thể bắt đầu cùng đợt sớm nhất theo phụ thuộc. Không cần đợi cả dòng trước. Có thể bắt đầu ngay khi đủ đầu vào và tất cả ticket trong `Blocked by` đã `done`. Cột cuối còn có điều kiện bên ngoài.
-
-| Đợt | Không cần dataset thật | Chờ điều kiện dữ liệu |
+| Đợt sau UI | Không cần dataset thật | Chờ điều kiện dữ liệu |
 |---|---|---|
-| 1 | 01, 15 | — |
-| 2 | 02, 06, 29, 33 | — |
-| 3 | 03, 04, 05, 07, 30, 38 | 12, 40 |
-| 4 | 08, 09, 31, 49 | — |
-| 5 | 10, 34 | 13 |
-| 6 | 11, 35 | — |
-| 7 | 16, 17, 22 | 14 |
-| 8 | 18, 32 | — |
-| 9 | 19, 20, 21 | 41 |
-| 10 | 23, 24, 26, 27, 28, 36 | — |
-| 11 | 25, 37, 42, 45 | — |
-| 12 | 39, 43, 44, 48 | — |
-| 13 | 46, 47 | 50 |
+| 1 | 03, 04, 05, 06, 15, 29, 30, 33 | — |
+| 2 | 07, 31, 38, 49 | 12, 40 |
+| 3 | 08, 09 | — |
+| 4 | 10, 34 | 13 |
+| 5 | 11, 35 | — |
+| 6 | 16, 17, 22 | 14 |
+| 7 | 18, 32 | — |
+| 8 | 19, 20, 21 | 41 |
+| 9 | 23, 24, 26, 27, 28, 36 | — |
+| 10 | 25, 37, 42, 45 | — |
+| 11 | 39, 43, 44, 48 | — |
+| 12 | 46, 47 | 50 |
+
+Chuỗi dài nhất còn lại đi qua **06 → 07 → 09 → 10 → 11 → 17 → 18**, rồi 19 và 21 để mở 23 và 24. Chờ cả 22, 23, 24 để làm 25. Ba nhánh cuối đồng hạng là **25 → 44 → 46**, **25 → 39 → 47** và **25 → 39 → 50**. Dữ liệu bàn giao chậm có thể kéo dài các nhánh qua 12–14 hoặc 40–41.
+
+Tiếp tục P3 và P4 với release thử. Triển khai P5 theo từng hợp đồng đã có. Mỗi phần lưu dữ liệu phải ghi vết, kiểm quyền và xử lý yêu cầu xóa phù hợp. Dùng P6 để kiểm liên thông. Các nhánh kết thúc ở **41, 43, 46, 47, 48, 49, 50**.
 
 ## Sáu ticket chờ dữ liệu
 
@@ -45,7 +79,11 @@ Không tự đặt định dạng, trường, cách sinh ID, biên `effective_to
 
 ## Cách đọc ticket
 
-[Tracker cục bộ](../../docs/agents/issue-tracker.md) ghi trạng thái hiện hành trong từng tệp ticket. `ready-for-agent` nghĩa là đủ thông tin. `None` nghĩa là không có ticket chặn. `needs-info` còn thiếu đầu vào dù các ticket phía trước đã hoàn tất. Bắt đầu thì chuyển `in-progress`, chỉ chuyển `done` sau khi đạt tiêu chí và ghi bằng chứng vào `## Comments`. Số story theo [User Stories](spec.md#user-stories). Nhãn thiết kế giữ theo [README](../../README.md), [ADR](../../docs/adr/) và tài liệu chuyên đề. Thứ tự và cách chia dưới đây là PROPOSED.
+Theo [quy ước tracker](../../docs/agents/issue-tracker.md), `ready-for-agent` nghĩa là đã đủ mô tả. Chỉ bắt đầu khi đến lượt theo UI First và mọi ticket trong `Blocked by` đã `done`. `None` nghĩa là không có ticket chặn. `needs-info` còn thiếu đầu vào. Chuyển sang `in-progress` khi bắt đầu, chỉ chuyển `done` sau khi đạt tiêu chí và ghi bằng chứng vào `## Comments`.
+
+Số story theo [User Stories](spec.md#user-stories). Giữ trạng thái [spec](spec.md) và các nhãn CONFIRMED, PROPOSED, TBD, DEFERRED, EXPERIMENTAL theo [README](../../README.md), [ADR](../../docs/adr/) và tài liệu chuyên đề. Cách chia P1–P6 dưới đây vẫn là PROPOSED.
+
+## Ticket chức năng 01–50
 
 ### P1 · Lượt hỏi đầu tiên (5)
 
