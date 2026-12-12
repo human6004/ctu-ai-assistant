@@ -5,7 +5,8 @@ $env:COMPOSE_PROJECT_NAME = "ctu01-$run"
 $env:CTU_PORT = '9443'
 $env:CTU_SECRET_DIR = "../.secrets/$run"
 $env:ADMIN_EMAIL = 'admin@example.org'
-$env:IP_LIMIT = '120'
+# Both browser suites share a single loopback IP. API tests exercise the limits separately.
+$env:IP_LIMIT = '300'
 $env:ACCOUNT_LIMIT = '60'
 $env:WINDOW_SECONDS = '60'
 $env:FAILED_LIMIT = '5'
@@ -19,7 +20,7 @@ try {
     docker compose -f $compose down --volumes
     if ($LASTEXITCODE -ne 0) { throw 'Could not stop the test stack.' }
     $secrets = Join-Path $PSScriptRoot $env:CTU_SECRET_DIR
-    foreach ($name in 'pg_password', 'api_password', 'admin_password') {
+    foreach ($name in 'pg_password', 'api_password', 'admin_password', 'message_key') {
         $file = Join-Path $secrets $name
         if (Test-Path -LiteralPath $file) { Remove-Item -LiteralPath $file }
     }

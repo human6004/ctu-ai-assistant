@@ -13,3 +13,6 @@ client/src/transport/generated/
 client/test-results/
 client/playwright-report/
 .superpowers/
+.kiro/
+.serena/
+skills-lock.json

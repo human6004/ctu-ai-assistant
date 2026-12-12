@@ -1,33 +1,11 @@
-import { expect, test as base, type Page } from "@playwright/test";
-import { execFileSync } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { expect, type Page } from "@playwright/test";
+import { enterAccount, password, provision, signIn, test } from "./browser";
 
-const project = process.env.COMPOSE_PROJECT_NAME ?? "";
-if (!/^ctu01-check-[a-f0-9]{32}$/.test(project) || process.env.CTU_PORT !== "9443") {
-  throw new Error("Chỉ chạy trên Compose thử riêng bằng deploy/test-web.ps1.");
-}
-const password = readFileSync(`../.secrets/${project.replace("ctu01-", "")}/admin_password`, "utf8").trim();
-// The bootstrap account stays untouched. Each test gets fresh consent and credentials.
-function provision() {
-  const email = `test-${crypto.randomUUID().slice(0, 12)}@example.org`;
-  execFileSync("docker", ["compose", "-f", "../deploy/compose.yaml", "-p", project,
-    "exec", "-T", "postgres", "psql", "-U", "postgres", "-d", "ctu", "-v", "ON_ERROR_STOP=1",
-    "-c", `INSERT INTO app.users (email, password_hash, role)
-      SELECT '${email}', password_hash, role FROM app.users WHERE email = 'admin@example.org'`]);
-  return email;
-}
-
-const test = base.extend<{ email: string }>({
-  email: async ({}, use) => use(provision()),
-});
-test.use({ baseURL: "https://localhost:9443", ignoreHTTPSErrors: true });
-
-const signIn = (page: Page) => page.getByRole("button", { name: "Đăng nhập", exact: true });
-
-async function enterAccount(page: Page, email: string, secret = password) {
-  await page.getByLabel("Email", { exact: true }).fill(email);
-  await page.getByLabel("Mật khẩu", { exact: true }).fill(secret);
-  await signIn(page).click();
+async function openProfile(page: Page) {
+  if ((page.viewportSize()?.width ?? 1280) <= 900) {
+    await page.getByRole("button", { name: "Danh sách hội thoại" }).click();
+  }
+  await page.getByRole("button", { name: "Hồ sơ cá nhân" }).click();
 }
 
 test("Đăng nhập trên máy tính, tablet và điện thoại", async ({ page, email }) => {
@@ -80,6 +58,8 @@ test("Chỉ lưu đồng ý sau xác nhận, khôi phục hồ sơ và đăng xu
   await page.reload();
   await expect(page.getByText(email)).toBeVisible();
   await expect(accept).toHaveCount(0);
+  await openProfile(page);
+  await expect(page.getByRole("dialog").getByText(email)).toBeVisible();
   await page.screenshot({ path: "test-results/profile.png", fullPage: true, animations: "disabled" });
   const storage = await page.evaluate(() => [localStorage.length, sessionStorage.length, document.cookie]);
   expect(storage).toEqual([0, 0, ""]);
@@ -101,6 +81,7 @@ test("Đổi mật khẩu, chấm dứt phiên và dùng mật khẩu mới", as
   const other = await page.context().newPage();
   await other.goto("/");
   await expect(other.getByText(email)).toBeVisible();
+  await openProfile(page);
   await change.click();
   await page.screenshot({ path: "test-results/password.png", fullPage: true, animations: "disabled" });
   const current = page.getByLabel("Mật khẩu hiện tại", { exact: true });
@@ -125,6 +106,7 @@ test("Đổi mật khẩu, chấm dứt phiên và dùng mật khẩu mới", as
   await enterAccount(page, email);
   await expect(page.getByRole("alert")).toContainText("Email hoặc mật khẩu không đúng");
   await enterAccount(page, email, replacement);
+  await openProfile(page);
   await expect(change).toBeVisible();
 });
 
@@ -164,12 +146,14 @@ for (const failure of ["offline", "429"]) {
     await other.goto("/");
     await expect(other.getByText(email)).toBeVisible();
     await failOnce(page, "auth/refresh", failure);
+    await openProfile(page);
     await page.getByRole("button", { name: "Đăng xuất" }).click();
     const expected = failure === "offline" ? "Không thể kết nối" : "2 giây";
     await expect(page.getByRole("alert")).toContainText(expected);
     await expect(page.getByText(email)).toHaveCount(0);
     await expect(other.getByText(email)).toBeVisible();
     if (failure === "429") {
+      await openProfile(other);
       await other.getByRole("button", { name: "Đăng xuất" }).click();
       await expect(signIn(page)).toBeVisible();
     } else {
@@ -251,6 +235,7 @@ test("Hai tab cùng tải vẫn khôi phục đúng hồ sơ", async ({ page, co
   });
   await Promise.all([page.reload(), second.goto("/")]);
   for (const tab of [page, second]) await expect(tab.getByText(email)).toBeVisible();
+  await openProfile(page);
   await page.getByRole("button", { name: "Đăng xuất" }).click();
   await expect(signIn(page)).toBeVisible();
   await expect(signIn(second)).toBeVisible();
