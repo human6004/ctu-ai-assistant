@@ -51,6 +51,12 @@ Mọi dữ liệu từ client, từ văn bản và từ output của LLM đều 
 | Mobile | Lưu token trong kho an toàn của hệ điều hành (Keychain, Keystore) | PROPOSED |
 | Web | Refresh token trong cookie `HttpOnly`, `Secure`, `SameSite`; access token chỉ giữ trong bộ nhớ trang; chống CSRF cho endpoint dùng cookie | PROPOSED |
 
+**Web trong Ticket 01 (PROPOSED).** Cookie làm mới dùng một lần. Các tab cùng nguồn dùng Web Locks để tuần tự hóa xác thực, xoay cookie, xác minh `GET /me` và gửi lại thao tác tối đa một lần. Token tạm chỉ dùng để lấy hồ sơ. Khi đăng nhập, Web so khớp email đã chuẩn hóa. Khi khôi phục một thao tác, Web so khớp ID chủ hồ sơ trước khi dùng token cho thao tác đó. Nếu không xác minh được, ẩn hồ sơ cũ và yêu cầu thử lại. Không tự gửi lại thao tác sau lỗi mạng.
+
+BroadcastChannel chỉ gửi `signed-in`, `signed-out` hoặc `password-changed`. Đăng nhập bằng tài khoản khác cũng phát `signed-in`. Mỗi tab xóa phiên trong bộ nhớ và tự lấy hồ sơ mới khi nhận sự kiện đăng nhập. Nếu trình duyệt thiếu một trong hai API, kiểm tra chủ sở hữu và cơ chế từ chối token cũ vẫn áp dụng, nhưng việc phối hợp tức thời giữa các tab có thể bị hạn chế.
+
+**Điều kiện hỏi đáp.** Khi gắn các tuyến REST và SSE của Ticket 02, dùng `Depends(identity.require_consent)` để lấy hồ sơ từ phiên. Thiếu xác thực trả `401`, chưa có `terms_accepted_at` trả `403` cho mọi vai trò trước khi tạo lượt hoặc mở luồng. Điều kiện này không áp dụng cho API hồ sơ, đồng ý, đổi mật khẩu và đăng xuất. Trên Web, lần đầu chỉ hiện thông báo với hai lựa chọn đồng ý hoặc đăng xuất. Ticket 01 kiểm tra điều kiện qua một tuyến chỉ có trong kiểm thử.
+
 ## 3. Phân quyền
 
 **Phân quyền theo vai trò** (RBAC) cho chức năng; không phân quyền theo từng văn bản ([ADR-0002](adr/0002-khong-phan-quyen-van-ban.md)). Quyền sử dụng chức năng, quyền phê duyệt nghiệp vụ và quyền truy cập dữ liệu cá nhân được tách riêng; ma trận đầy đủ ở [FUNCTIONAL_DESIGN.md §2](FUNCTIONAL_DESIGN.md#2-phân-quyền).
@@ -114,6 +120,8 @@ PROPOSED (theo [ADR-0004](adr/0004-hai-tien-trinh-ung-dung.md), module AI chạy
 Bộ kiểm thử prompt injection (trực tiếp và gián tiếp) là một phần của đánh giá (PROPOSED).
 
 ## 7. Audit log
+
+Trong Ticket 01, `actor` là ID đã xác thực hoặc `anonymous`. Khi đăng nhập thất bại, tài khoản được thử chỉ là `target` nếu nhận diện được, nếu không ghi `account`. Khi đổi mật khẩu của chính mình, `actor` và `target` cùng là ID người dùng, kể cả lỗi kiểm tra đầu vào có phiên hợp lệ. Không ghi email, mật khẩu hoặc token vào các trường này.
 
 Ghi bất biến (chỉ thêm) cho các hành động (PROPOSED): đăng nhập, đổi mật khẩu; thay đổi tài khoản và vai trò; thay đổi văn bản và metadata; tạo build, phê duyệt, kích hoạt, rollback release; thay đổi cấu hình hệ thống và model profile. Phiên bản đầu không có truy cập ngoại lệ vào dữ liệu hội thoại (G-04); nếu sau này bổ sung thì mọi lần truy cập phải ghi audit. Mỗi bản ghi gồm: ai, khi nào, hành động, đối tượng, kết quả, `request_id`. Audit log không chứa nội dung hội thoại.
 

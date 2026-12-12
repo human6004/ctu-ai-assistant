@@ -1,13 +1,13 @@
 import { Check, KeyRound, LogOut } from "lucide-react";
 import { useState, type SubmitEvent } from "react";
-import { accept, changePassword, signOut, Unauthorized, type UserProfile } from "../transport/session";
+import { accept, changePassword, signOut, Unauthorized, ProfileUnavailable, type UserProfile } from "../transport/session";
 import { PasswordField } from "./Login";
 
 const roles = { ADMIN: "Quản trị viên", USER: "Cán bộ, giảng viên", LEGAL_OFFICER: "Cán bộ pháp chế" };
 
 type Props = {
   user: UserProfile;
-  onChange: (user: UserProfile) => void;
+  onChange: (user: UserProfile | ProfileUnavailable) => void;
   onExit: (notice: string, success?: boolean) => void;
 };
 
@@ -22,7 +22,8 @@ export function Account({ user, onChange, onExit }: Props) {
     try {
       await action();
     } catch (err) {
-      if (err instanceof Unauthorized) onExit(err.message);
+      if (err instanceof ProfileUnavailable) onChange(err);
+      else if (err instanceof Unauthorized) onExit(err.message);
       else setError((err as Error).message);
     } finally {
       setPending(false);

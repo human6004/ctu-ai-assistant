@@ -13,10 +13,17 @@ def record(
     actor: UUID | None,
     action: str,
     result: Literal["success", "failure"],
+    *,
+    target: UUID | None,
 ) -> None:
-    subject = str(actor) if actor else "anonymous"
     db.execute(
         """INSERT INTO app.audit_log (request_id, actor, action, target, result)
            VALUES (%s, %s, %s, %s, %s)""",
-        (request_id, subject, action, subject if actor else "account", result),
+        (
+            request_id,
+            str(actor) if actor else "anonymous",
+            action,
+            str(target) if target else "account",
+            result,
+        ),
     )

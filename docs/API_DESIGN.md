@@ -35,7 +35,7 @@ Client không bao giờ gọi trực tiếp AI Service, Builder, Neo4j hoặc mo
 | Phân trang | Cursor-based cho danh sách hội thoại, tin nhắn, audit |
 | Idempotency | Header `Idempotency-Key` khi gửi câu hỏi, tránh tạo hai lượt khi mạng chập chờn |
 | Tài liệu | OpenAPI sinh từ FastAPI |
-| Rate limit | Theo người dùng và theo IP; trả `429` kèm `Retry-After` |
+| Rate limit | Theo người dùng và IP. Trả `429` kèm `Retry-After`. Riêng `POST /auth/logout` miễn hạn mức tài khoản để có thể thu hồi phiên, vẫn áp dụng hạn mức IP và kiểm tra CSRF. |
 | Truy vết | `request_id` trả về ở mọi phản hồi, truyền xuống AI Service |
 
 ## 3. Nhóm endpoint của Public API
@@ -43,7 +43,7 @@ Client không bao giờ gọi trực tiếp AI Service, Builder, Neo4j hoặc mo
 | Nhóm | Ví dụ | Vai trò |
 |---|---|---|
 | Xác thực | `POST /auth/login`, `POST /auth/refresh`, `POST /auth/logout` | Tất cả |
-| Tài khoản | `GET /me`, `PATCH /me/preferences`, `POST /me/password` | Tất cả |
+| Tài khoản | `GET /me`, `POST /me/terms`, `PATCH /me/preferences`, `POST /me/password` | Tất cả |
 | Long-term Memory | `GET /me/memories`, `DELETE /me/memories/{id}`, `DELETE /me/memories` | Tất cả (memory của chính mình); không API bật/tắt ghi nhớ |
 | Xuất hội thoại | `GET /me/conversations/export` (hoặc theo `conversation_id`) | Chủ sở hữu |
 | Hội thoại | `GET/POST /conversations`, `PATCH/DELETE /conversations/{id}` | USER, LEGAL_OFFICER, ADMIN (hội thoại của chính mình) |

@@ -1,20 +1,21 @@
 import { ArrowRight, CircleHelp, Eye, EyeOff, LoaderCircle, LockKeyhole, Mail } from "lucide-react";
 import { useState, type SubmitEvent } from "react";
-import { signIn, type UserProfile } from "../transport/session";
+import { passwordRules, ProfileUnavailable, signIn, type UserProfile } from "../transport/session";
 
 export function PasswordField({ label, name, fresh = false }: {
   label: string; name: string; fresh?: boolean;
 }) {
   const [visible, setVisible] = useState(false);
+  const { minLength, maxLength } = fresh ? passwordRules.new_password : passwordRules.current_password;
   return (
     <div className="field">
       <label htmlFor={name}>{label}</label>
       <div className="input">
         <LockKeyhole />
         <input id={name} name={name} type={visible ? "text" : "password"}
-          required minLength={fresh ? 15 : 1} maxLength={256}
+          required minLength={minLength} maxLength={maxLength}
           autoComplete={fresh ? "new-password" : "current-password"}
-          placeholder={name === "confirmation" ? "Nhập lại mật khẩu mới" : fresh ? "Ít nhất 15 ký tự" : "Nhập mật khẩu"} />
+          placeholder={name === "confirmation" ? "Nhập lại mật khẩu mới" : fresh ? `Ít nhất ${minLength} ký tự` : "Nhập mật khẩu"} />
         <button type="button" className="reveal" onClick={() => setVisible(!visible)}
           aria-label={`${visible ? "Ẩn" : "Hiện"} ${label.toLowerCase()}`}>
           {visible ? <EyeOff /> : <Eye />}
@@ -25,7 +26,7 @@ export function PasswordField({ label, name, fresh = false }: {
 }
 
 export function Login({ onLogin, message }: {
-  onLogin: (user: UserProfile) => void;
+  onLogin: (user: UserProfile | ProfileUnavailable) => void;
   message?: { text: string; success: boolean };
 }) {
   const [pending, setPending] = useState(false);
@@ -39,7 +40,8 @@ export function Login({ onLogin, message }: {
     try {
       onLogin(await signIn({ email: String(data.get("email")).trim(), password: String(data.get("password")) }));
     } catch (err) {
-      setError((err as Error).message);
+      if (err instanceof ProfileUnavailable) onLogin(err);
+      else setError((err as Error).message);
     } finally {
       setPending(false);
     }

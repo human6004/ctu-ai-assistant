@@ -39,6 +39,8 @@ async def problem(request: Request, exc: Exception) -> Response:
     if isinstance(exc, HTTPException):
         status, detail, headers = exc.status_code, exc.detail, exc.headers
     elif isinstance(exc, RequestValidationError):
+        if request.url.path == API_PREFIX + identity.LOGIN_PATH and isinstance(exc.body, dict):
+            request.state.login_email = identity.normalized_email(exc.body.get("email"))
         status, detail, headers = 422, "Dữ liệu gửi lên không hợp lệ.", None
     else:
         status, detail, headers = 500, "Hệ thống gặp lỗi. Vui lòng thử lại.", None

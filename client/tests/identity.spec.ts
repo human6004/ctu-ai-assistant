@@ -1,23 +1,36 @@
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test as base, type Page } from "@playwright/test";
+import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 
-const project = process.env.COMPOSE_PROJECT_NAME;
-if (!project?.match(/^ctu01-check-[a-f0-9]+$/) || process.env.CTU_PORT !== "9443") {
+const project = process.env.COMPOSE_PROJECT_NAME ?? "";
+if (!/^ctu01-check-[a-f0-9]{32}$/.test(project) || process.env.CTU_PORT !== "9443") {
   throw new Error("Chỉ chạy trên Compose thử riêng bằng deploy/test-web.ps1.");
 }
-const email = "admin@example.org";
 const password = readFileSync(`../.secrets/${project.replace("ctu01-", "")}/admin_password`, "utf8").trim();
+// The bootstrap account stays untouched. Each test gets fresh consent and credentials.
+function provision() {
+  const email = `test-${crypto.randomUUID().slice(0, 12)}@example.org`;
+  execFileSync("docker", ["compose", "-f", "../deploy/compose.yaml", "-p", project,
+    "exec", "-T", "postgres", "psql", "-U", "postgres", "-d", "ctu", "-v", "ON_ERROR_STOP=1",
+    "-c", `INSERT INTO app.users (email, password_hash, role)
+      SELECT '${email}', password_hash, role FROM app.users WHERE email = 'admin@example.org'`]);
+  return email;
+}
+
+const test = base.extend<{ email: string }>({
+  email: async ({}, use) => use(provision()),
+});
 test.use({ baseURL: "https://localhost:9443", ignoreHTTPSErrors: true });
 
 const signIn = (page: Page) => page.getByRole("button", { name: "Đăng nhập", exact: true });
 
-async function enterAccount(page: Page, secret = password) {
+async function enterAccount(page: Page, email: string, secret = password) {
   await page.getByLabel("Email", { exact: true }).fill(email);
   await page.getByLabel("Mật khẩu", { exact: true }).fill(secret);
   await signIn(page).click();
 }
 
-test("Đăng nhập trên máy tính, tablet và điện thoại", async ({ page }) => {
+test("Đăng nhập trên máy tính, tablet và điện thoại", async ({ page, email }) => {
   await page.goto("/");
   await expect(signIn(page)).toBeVisible();
   await expect(page.getByText("Đăng ký")).toHaveCount(0);
@@ -49,9 +62,9 @@ test("Đăng nhập trên máy tính, tablet và điện thoại", async ({ page
   await page.screenshot({ path: "test-results/login-error.png", fullPage: true });
 });
 
-test("Chỉ lưu đồng ý sau xác nhận, khôi phục hồ sơ và đăng xuất", async ({ page }) => {
+test("Chỉ lưu đồng ý sau xác nhận, khôi phục hồ sơ và đăng xuất", async ({ page, email }) => {
   await page.goto("/");
-  await enterAccount(page);
+  await enterAccount(page, email);
   const accept = page.getByRole("button", { name: "Tôi đồng ý" });
   await expect(accept).toBeVisible();
   await page.reload();
@@ -61,7 +74,7 @@ test("Chỉ lưu đồng ý sau xác nhận, khôi phục hồ sơ và đăng xu
   }
   await page.screenshot({ path: "test-results/notice.png", fullPage: true, animations: "disabled" });
   await page.getByRole("button", { name: "Đăng xuất" }).click();
-  await enterAccount(page);
+  await enterAccount(page, email);
   await accept.click();
   await expect(page.getByText("Quản trị viên", { exact: true })).toBeVisible();
   await page.reload();
@@ -78,17 +91,25 @@ test("Chỉ lưu đồng ý sau xác nhận, khôi phục hồ sơ và đăng xu
   await expect(signIn(page)).toBeVisible();
 });
 
-test("Đổi mật khẩu, chấm dứt phiên và dùng mật khẩu mới", async ({ page }) => {
+test("Đổi mật khẩu, chấm dứt phiên và dùng mật khẩu mới", async ({ page, email }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto("/");
-  await enterAccount(page);
+  await enterAccount(page, email);
   const change = page.getByRole("button", { name: "Đổi mật khẩu", exact: true });
   const accept = page.getByRole("button", { name: "Tôi đồng ý" });
-  await expect(change.or(accept)).toBeVisible();
-  if (await accept.isVisible()) await accept.click();
+  await accept.click();
+  const other = await page.context().newPage();
+  await other.goto("/");
+  await expect(other.getByText(email)).toBeVisible();
   await change.click();
   await page.screenshot({ path: "test-results/password.png", fullPage: true, animations: "disabled" });
   const current = page.getByLabel("Mật khẩu hiện tại", { exact: true });
+  await expect(current).toHaveAttribute("maxlength", "256");
+  for (const label of ["Mật khẩu mới", "Xác nhận mật khẩu mới"]) {
+    const field = page.getByLabel(label, { exact: true });
+    await expect(field).toHaveAttribute("minlength", "15");
+    await expect(field).toHaveAttribute("maxlength", "256");
+  }
   const replacement = crypto.randomUUID();
   await current.fill("incorrect");
   await page.getByLabel("Mật khẩu mới", { exact: true }).fill(replacement);
@@ -98,14 +119,16 @@ test("Đổi mật khẩu, chấm dứt phiên và dùng mật khẩu mới", as
   await current.fill(password);
   await page.getByRole("button", { name: "Lưu mật khẩu" }).click();
   await expect(signIn(page)).toBeVisible();
+  await expect(signIn(other)).toBeVisible();
+  await expect(other.getByText(email)).toHaveCount(0);
   await page.reload();
-  await enterAccount(page);
+  await enterAccount(page, email);
   await expect(page.getByRole("alert")).toContainText("Email hoặc mật khẩu không đúng");
-  await enterAccount(page, replacement);
+  await enterAccount(page, email, replacement);
   await expect(change).toBeVisible();
 });
 
-test("Proxy trả lỗi có mã yêu cầu khi nội dung quá lớn", async ({ request }) => {
+test("Proxy trả lỗi có mã yêu cầu khi nội dung quá lớn", async ({ request, email }) => {
   const response = await request.post("/api/v1/auth/login", {
     headers: { Origin: "https://localhost:9443", "X-CTU-Client": "web" },
     data: { email, password: "x".repeat(17000) },
@@ -124,3 +147,150 @@ test("Lỗi khôi phục phiên được thông báo cho trình đọc màn hìn
   await expect(page.getByRole("alert")).toContainText("Không thể kết nối");
   await expect(signIn(page)).toBeEnabled();
 });
+
+async function failOnce(page: Page, path: string, failure: string) {
+  await page.route(`**/api/v1/${path}`, route => failure === "offline"
+    ? route.abort()
+    : route.fulfill({ status: 429, headers: { "Retry-After": "2" }, json: {} }), { times: 1 });
+}
+
+for (const failure of ["offline", "429"]) {
+  test(`Ẩn hồ sơ cũ khi xác minh lại phiên lỗi ${failure}`, async ({ page, context, email }) => {
+    await page.goto("/");
+    await enterAccount(page, email);
+    await page.getByRole("button", { name: "Tôi đồng ý" }).click();
+    await expect(page.getByText(email)).toBeVisible();
+    const other = await context.newPage();
+    await other.goto("/");
+    await expect(other.getByText(email)).toBeVisible();
+    await failOnce(page, "auth/refresh", failure);
+    await page.getByRole("button", { name: "Đăng xuất" }).click();
+    const expected = failure === "offline" ? "Không thể kết nối" : "2 giây";
+    await expect(page.getByRole("alert")).toContainText(expected);
+    await expect(page.getByText(email)).toHaveCount(0);
+    await expect(other.getByText(email)).toBeVisible();
+    if (failure === "429") {
+      await other.getByRole("button", { name: "Đăng xuất" }).click();
+      await expect(signIn(page)).toBeVisible();
+    } else {
+      await page.getByRole("button", { name: "Thử tải lại hồ sơ" }).click();
+      await expect(page.getByText(email)).toBeVisible();
+    }
+  });
+}
+
+test("Viền ô nhập đủ tương phản và tôn trọng giảm chuyển động", async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await page.goto("/");
+  const input = page.getByLabel("Email", { exact: true });
+  const border = input.locator("..");
+  await expect(input).toBeVisible();
+  for (const state of ["normal", "hover", "focus"]) {
+    if (state === "hover") await input.hover();
+    if (state === "focus") await input.focus();
+    const ratio = await border.evaluate(element => {
+      const rgb = getComputedStyle(element).borderColor.match(/\d+/g)!.map(c => Number(c) / 255);
+      const [r, g, b] = rgb.map(c => c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4);
+      return 1.05 / (0.2126 * r + 0.7152 * g + 0.0722 * b + 0.05);
+    });
+    expect.soft(ratio, state).toBeGreaterThanOrEqual(3);
+  }
+  for (const control of [border, signIn(page)]) {
+    await expect.soft(control).toHaveCSS("transition-duration", "0s", { timeout: 500 });
+  }
+});
+
+test("Đồng bộ đăng nhập và đổi tài khoản mà không truyền dữ liệu riêng", async ({ page, context, email }) => {
+  const second = await context.newPage();
+  await Promise.all([page.goto("/"), second.goto("/")]);
+  await expect(signIn(second)).toBeVisible();
+  const events: string[] = [];
+  await second.exposeFunction("recordEvent", (event: string) => events.push(event));
+  await second.evaluate(() => {
+    const channel = new BroadcastChannel("ctu-session");
+    channel.onmessage = ({ data }) => {
+      const record = (window as Window & { recordEvent?: (value: string) => void }).recordEvent;
+      record?.(["signed-in", "signed-out", "password-changed"].includes(data) ? data : "unexpected");
+    };
+  });
+  await enterAccount(page, email);
+  const consent = second.getByRole("button", { name: "Tôi đồng ý" });
+  await expect(consent).toBeVisible();
+  await consent.click();
+  await expect(second.getByText(email)).toBeVisible();
+  // Simulate another tab opening the login form while its initial restore is offline.
+  await page.route("**/api/v1/auth/refresh", route => route.abort(), { times: 1 });
+  await page.reload();
+  const replacement = provision();
+  await enterAccount(page, replacement);
+  await expect(consent).toBeVisible();
+  await expect(second.getByText(email)).toHaveCount(0);
+  await consent.click();
+  await expect(second.getByText(replacement)).toBeVisible();
+  await page.getByRole("button", { name: "Đăng xuất" }).click();
+  await expect(signIn(second)).toBeVisible();
+  expect(events).toEqual(["signed-in", "signed-in", "signed-out"]);
+});
+
+test("Hai tab cùng tải vẫn khôi phục đúng hồ sơ", async ({ page, context, email }) => {
+  await page.goto("/");
+  await enterAccount(page, email);
+  await page.getByRole("button", { name: "Tôi đồng ý" }).click();
+  await expect(page.getByText(email)).toBeVisible();
+  const second = await context.newPage();
+  // Let overlapping requests reach the proxy together. A serialized request proceeds alone.
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  let first = true;
+  await context.route("**/api/v1/auth/refresh", async route => {
+    if (first) {
+      first = false;
+      await Promise.race([gate, new Promise(resolve => setTimeout(resolve, 500))]);
+    } else release();
+    await route.continue();
+  });
+  await Promise.all([page.reload(), second.goto("/")]);
+  for (const tab of [page, second]) await expect(tab.getByText(email)).toBeVisible();
+  await page.getByRole("button", { name: "Đăng xuất" }).click();
+  await expect(signIn(page)).toBeVisible();
+  await expect(signIn(second)).toBeVisible();
+  await expect(second.getByText(email)).toHaveCount(0);
+  await second.reload();
+  await expect(signIn(second)).toBeVisible();
+});
+
+test("Đã đăng nhập nhưng mất kết nối khi tải hồ sơ thì được thử lại", async ({ page, email }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto("/");
+  await page.route("**/api/v1/me", route => route.abort(), { times: 1 });
+  await enterAccount(page, email);
+  await expect(page.getByRole("alert")).toContainText("Không thể tải hồ sơ");
+  await expect(signIn(page)).toHaveCount(0);
+  await page.screenshot({ path: "test-results/profile-retry.png", fullPage: true, animations: "disabled" });
+  await page.getByRole("button", { name: "Thử tải lại hồ sơ" }).click();
+  await expect(page.getByRole("button", { name: "Tôi đồng ý" })).toBeVisible();
+});
+
+for (const failure of ["offline", "429"]) {
+  test(`Không xác nhận thay tài khoản khác khi tải hồ sơ lỗi ${failure}`, async ({ page, context, email }) => {
+    await page.goto("/");
+    await enterAccount(page, email);
+    const agree = page.getByRole("button", { name: "Tôi đồng ý" });
+    await expect(agree).toBeVisible();
+    // A change of cookie missed by this tab, for example after suspension.
+    const other = await context.request.post("/api/v1/auth/login", {
+      headers: { Origin: "https://localhost:9443", "X-CTU-Client": "web" },
+      data: { email: provision(), password },
+    });
+    expect(other.status()).toBe(200);
+    await failOnce(page, "me", failure);
+    await agree.click();
+    await expect(page.getByRole("alert")).toBeVisible();
+    await expect(agree).toHaveCount(0);
+    await page.getByRole("button", { name: "Thử tải lại hồ sơ" }).click();
+    await expect(page.getByRole("alert")).toContainText("Tài khoản đã thay đổi");
+    await expect(agree).toHaveCount(0);
+    await page.reload();
+    await expect(agree).toBeVisible();
+  });
+}

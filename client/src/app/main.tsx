@@ -1,5 +1,4 @@
 import "@fontsource/be-vietnam-pro/400.css";
-import "@fontsource/be-vietnam-pro/500.css";
 import "@fontsource/be-vietnam-pro/600.css";
 import "@fontsource/be-vietnam-pro/700.css";
 import "./tokens.css";
@@ -9,16 +8,30 @@ import { LoaderCircle } from "lucide-react";
 import { createRoot } from "react-dom/client";
 import { Account } from "../account/Account";
 import { Login } from "../account/Login";
-import { restore, Unauthorized, type UserProfile } from "../transport/session";
+import { ProfileUnavailable, restore, Unauthorized, watchSession, type UserProfile } from "../transport/session";
 
 function App() {
-  const [user, setUser] = useState<UserProfile | null>();
+  const [user, setUser] = useState<UserProfile | ProfileUnavailable | null>();
   const [message, setMessage] = useState<{ text: string; success: boolean }>();
-  useEffect(() => {
-    restore().then(setUser).catch((error: Error) => {
-      if (!(error instanceof Unauthorized)) setMessage({ text: error.message, success: false });
+  function resume(retry?: ProfileUnavailable) {
+    setMessage(undefined);
+    setUser(undefined);
+    restore(retry?.expected).then(setUser).catch((error: Error) => {
+      if (error instanceof ProfileUnavailable) return setUser(error);
+      if (retry || !(error instanceof Unauthorized)) setMessage({ text: error.message, success: false });
       setUser(null);
     });
+  }
+  useEffect(() => {
+    const unsubscribe = watchSession(signedIn => {
+      if (signedIn) resume();
+      else {
+        setMessage(undefined);
+        setUser(null);
+      }
+    });
+    resume();
+    return unsubscribe;
   }, []);
   return (
     <main className="page">
@@ -37,7 +50,12 @@ function App() {
       </div>
       <section className="panel" aria-label="Tài khoản" aria-live="polite">
         {user === undefined ? <p className="loading"><LoaderCircle className="spin" /> Đang kiểm tra phiên…</p>
-          : user ? <Account user={user} onChange={setUser} onExit={(text, success = false) => {
+          : user instanceof ProfileUnavailable ? <>
+              <h2>Hồ sơ chưa sẵn sàng</h2>
+              <p role="alert">{user.message}</p>
+              <button className="primary" onClick={() => resume(user)}>Thử tải lại hồ sơ</button>
+            </>
+          : user ? <Account key={user.id} user={user} onChange={setUser} onExit={(text, success = false) => {
               setMessage(text ? { text, success } : undefined);
               setUser(null);
             }} />

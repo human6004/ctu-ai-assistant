@@ -4,10 +4,10 @@ import os
 from pathlib import Path
 
 import psycopg
-from argon2 import PasswordHasher
 from psycopg import sql
 from psycopg.conninfo import make_conninfo
-from pydantic import EmailStr, TypeAdapter
+
+from ctu_assistant.backend.identity import MAX_PASSWORD, MIN_NEW_PASSWORD, hasher, normalized_email
 
 
 def install(dsn: str, api_password: str, admin_email: str, admin_password: str) -> None:
@@ -18,12 +18,16 @@ def install(dsn: str, api_password: str, admin_email: str, admin_password: str) 
             db.execute(sql.SQL("CREATE ROLE ctu_api LOGIN PASSWORD {}").format(verifier.decode()))
         db.execute(Path("migrations/001_identity.sql").read_text(encoding="utf-8"))
         if not db.execute("SELECT 1 FROM app.users WHERE role = 'ADMIN'").fetchone():
-            email = TypeAdapter(EmailStr).validate_python(admin_email).lower()
-            if not 15 <= len(admin_password) <= 256:
-                raise ValueError("Cần mật khẩu khởi tạo từ 15 đến 256 ký tự.")
+            email = normalized_email(admin_email)
+            if email is None:
+                raise ValueError("Cấu hình ADMIN_EMAIL không hợp lệ.")
+            if not MIN_NEW_PASSWORD <= len(admin_password) <= MAX_PASSWORD:
+                raise ValueError(
+                    f"Cần mật khẩu khởi tạo từ {MIN_NEW_PASSWORD} đến {MAX_PASSWORD} ký tự."
+                )
             db.execute(
                 "INSERT INTO app.users (email, password_hash, role) VALUES (%s, %s, 'ADMIN')",
-                (email, PasswordHasher().hash(admin_password)),
+                (email, hasher.hash(admin_password)),
             )
 
 

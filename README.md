@@ -26,6 +26,8 @@ Các giá trị thử nghiệm dưới đây thuộc phương án PROPOSED. Có 
 
 - `CTU_PORT` mặc định 8443. Đăng nhập bằng đúng tên máy `localhost`.
 - `IP_LIMIT` 120 và `ACCOUNT_LIMIT` 60 trong `WINDOW_SECONDS` 60 giây. `FAILED_LIMIT` 5 lần sai trong `LOCK_SECONDS` 300 giây sẽ khóa tạm 300 giây tính từ lần sai thứ năm.
+- Chỉ `POST /auth/logout` được miễn hạn mức tài khoản. Hạn mức IP và CSRF vẫn áp dụng. Nếu tab cũ phải làm mới phiên và gặp `429`, hãy đăng xuất ở tab đang giữ phiên hợp lệ hoặc chờ hết thời gian giới hạn. Nên dùng trình duyệt hỗ trợ Web Locks và BroadcastChannel để [đồng bộ phiên giữa các tab](docs/SECURITY.md#2-xác-thực).
+- Nếu xác thực thành công nhưng chưa tải được hồ sơ, chọn **Thử tải lại hồ sơ**. Trang chỉ mở lại thao tác sau khi xác minh danh tính. Nếu phát hiện tài khoản đã đổi, tải lại trang để xem phiên hiện tại.
 - Mật khẩu mới từ 15 đến 256 ký tự. Access token 10 phút trong bộ nhớ, refresh cookie 7 ngày, xoay khi làm mới. Đổi mật khẩu thu hồi mọi phiên của tài khoản. Câu chữ thông báo lần đầu vẫn là TBD. Chức năng thao tác trên lịch sử và bộ nhớ thuộc các ticket sau.
 
 ## Kiểm thử ticket 01
@@ -46,7 +48,9 @@ npm --prefix client exec -- playwright install chromium --only-shell
 powershell -NoProfile -ExecutionPolicy Bypass -File .\deploy\test-web.ps1
 ```
 
-Pytest dùng PostgreSQL testcontainers. Playwright dùng Compose riêng ở cổng 9443 với ADMIN tạm, hủy môi trường thử sau khi chạy. Ảnh nằm trong `client/test-results/`. Build Docker tự sinh SDK từ OpenAPI của FastAPI. Khi sửa API và kiểm tra Web ngoài Docker, chạy lại hai lệnh xuất hợp đồng và sinh SDK trước khi build.
+Pytest dùng PostgreSQL testcontainers. Playwright dùng Compose riêng ở cổng 9443, cấp tài khoản mới theo từng ca từ ADMIN tạm, hủy môi trường thử sau khi chạy. Ảnh nằm trong `client/test-results/`. Build Docker tự sinh SDK và schema từ OpenAPI của FastAPI, bao gồm giới hạn độ dài mật khẩu. Khi sửa API và kiểm tra Web ngoài Docker, chạy lại hai lệnh xuất hợp đồng và sinh SDK trước khi build.
+
+Ca `uv run pytest -k integration_security_events` đối soát riêng đầu ra audit của các yêu cầu HTTP theo `X-Request-ID`. Chỉ tài khoản chủ PostgreSQL trong testcontainers đọc nhật ký thử. Kiểm tra này chạy cùng bộ hồi quy, không cần thêm API xem audit vào sản phẩm.
 
 ## Nhận diện Web
 

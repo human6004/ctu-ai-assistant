@@ -1,16 +1,21 @@
 from collections.abc import Iterator
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from secrets import token_urlsafe
+from threading import Barrier
 from time import sleep
+from typing import Annotated
 
 import psycopg
 import pytest
 from argon2 import PasswordHasher
+from fastapi import Depends, FastAPI
 from fastapi.testclient import TestClient
 from psycopg.conninfo import make_conninfo
 from testcontainers.community.postgres import PostgresContainer
 
 from ctu_assistant.api import create_app
+from ctu_assistant.backend import identity
 from ctu_assistant.bootstrap import install
 
 ORIGIN = "https://localhost:8443"
@@ -26,9 +31,15 @@ def owner() -> Iterator[str]:
 
 
 @pytest.fixture
-def database(owner: str) -> str:
+def empty_database(owner: str) -> str:
     with psycopg.connect(owner) as db:
         db.execute("DROP SCHEMA IF EXISTS app CASCADE")
+    return owner
+
+
+@pytest.fixture
+def database(empty_database: str) -> str:
+    owner = empty_database
     install(owner, DB_PASSWORD, ADMIN, PASSWORD)
     with psycopg.connect(owner) as db:
         for role in ("USER", "LEGAL_OFFICER"):
@@ -116,6 +127,14 @@ def test_cross_site_or_unauthenticated_requests_cannot_change_profile(database: 
         assert web.post("me/terms", json=payload).status_code == 401
         login(web)
         for header in ({"Origin": "https://untrusted.invalid"}, {"X-CTU-Client": ""}):
+            assert (
+                web.post(
+                    "auth/login", json={"email": ADMIN, "password": PASSWORD}, headers=header
+                ).status_code
+                == 403
+            )
+            password = {"current_password": PASSWORD, "new_password": token_urlsafe()}
+            assert web.post("me/password", json=password, headers=header).status_code == 403
             assert web.post("me/terms", json=payload, headers=header).status_code == 403
             assert web.post("auth/refresh", headers=header).status_code == 403
             assert web.post("auth/logout", headers=header).status_code == 403
@@ -211,6 +230,10 @@ def test_openapi_describes_the_actual_problem_format(database: str) -> None:
         errors = schema["paths"]["/api/v1/me/password"]["post"]["responses"]
         assert "application/problem+json" in errors["422"]["content"]
         assert "Retry-After" in errors["429"]["headers"]
+        fields = schema["components"]["schemas"]["PasswordChange"]["properties"]
+        assert fields["new_password"]["minLength"] == 15
+        assert fields["new_password"]["maxLength"] == 256
+        assert fields["current_password"]["minLength"] == 1
 
 
 def test_wrong_current_password_is_also_throttled(database: str) -> None:
@@ -239,3 +262,112 @@ def test_stale_tab_cannot_end_another_accounts_session(database: str) -> None:
         assert replay.post("auth/refresh").status_code == 401
         assert web.get("me", headers={"Authorization": latest}).json()["role"] == "USER"
         assert web.post("auth/refresh").status_code == 200
+
+
+def test_concurrent_refresh_only_rotates_once(database: str) -> None:
+    with browser(database) as first, browser(database) as second:
+        login(first)
+        second.cookies.set("__Host-ctu", first.cookies["__Host-ctu"])
+        ready = Barrier(2, timeout=5)
+
+        def refresh_once(tab: TestClient) -> int:
+            ready.wait()
+            return tab.post("auth/refresh").status_code
+
+        with ThreadPoolExecutor(max_workers=2) as workers:
+            assert sorted(workers.map(refresh_once, [first, second])) == [200, 401]
+        assert first.get("me").status_code == 401
+
+
+@pytest.mark.parametrize("action", ["me/terms", "me/password"])
+def test_account_quota_counts_rejected_actions_but_allows_logout(
+    database: str, action: str
+) -> None:
+    with browser(database, account_limit=2) as web:
+        login(web)
+        payload = (
+            {"accepted": False}
+            if action == "me/terms"
+            else {"current_password": PASSWORD, "new_password": PASSWORD}
+        )
+        assert web.post(action, json=payload).status_code == 422
+        blocked = web.get("me")
+        assert blocked.status_code == 429 and int(blocked.headers["Retry-After"]) > 0
+        assert web.post("auth/logout", headers={"X-CTU-Client": ""}).status_code == 403
+        assert web.post("auth/logout").status_code == 204
+        assert web.post("auth/refresh").status_code == 401
+
+
+def test_consent_guard_checks_the_current_account(database: str) -> None:
+    with browser(database) as web:
+        app = web.app
+        assert isinstance(app, FastAPI)
+
+        # Test-only probe of the dependency. No Q&A endpoint in the product.
+        @app.post("/api/v1/probe")
+        def protected(
+            user: Annotated[identity.UserProfile, Depends(identity.require_consent)],
+        ) -> str:
+            return str(user.id)
+
+        assert web.post("probe").status_code == 401
+        login(web, "user@example.org")
+        assert web.post("probe").status_code == 403
+        accepted = web.post("me/terms", json={"accepted": True}).json()
+        assert web.post("probe").json() == accepted["id"]
+        login(web, "legal_officer@example.org")
+        assert web.post("probe").status_code == 403
+        login(web)
+        assert web.post("probe").status_code == 403
+
+
+def test_bootstrap_rejects_bad_email_without_disclosing_input(empty_database: str) -> None:
+    invalid = "private@example.invalid"
+    with pytest.raises(ValueError) as failure:
+        install(empty_database, DB_PASSWORD, invalid, PASSWORD)
+    assert invalid not in str(failure.value)
+    assert "ADMIN_EMAIL" in str(failure.value)
+
+
+def test_integration_security_events_distinguish_actor_and_target(
+    database: str, owner: str
+) -> None:
+    """Supplementary check of the audit output until the audit reader is available."""
+    with browser(database) as web, psycopg.connect(owner) as reader:
+        missing = web.post("auth/login", json={"email": ADMIN.upper()})
+        unknown = web.post("auth/login", json={"email": "not-an-email", "password": ""})
+        denied = web.post("auth/login", json={"email": ADMIN, "password": "wrong"})
+        success = web.post("auth/login", json={"email": ADMIN, "password": PASSWORD})
+        web.headers["Authorization"] = "bearer " + success.json()["access_token"]
+        account = web.get("me").json()["id"]
+        form = {"current_password": PASSWORD, "new_password": token_urlsafe()}
+        invalid = web.post("me/password", json={**form, "new_password": "short"})
+        wrong = web.post("me/password", json={**form, "current_password": "wrong"})
+        changed = web.post("me/password", json=form)
+        # Audit is an output of these HTTP requests. Only the isolated test owner can read it.
+        events = []
+        for response, status in [
+            (missing, 422),
+            (unknown, 422),
+            (denied, 401),
+            (success, 200),
+            (invalid, 422),
+            (wrong, 403),
+            (changed, 204),
+        ]:
+            assert response.status_code == status
+            row = reader.execute(
+                "SELECT occurred_at, actor, action, target, result FROM app.audit_log WHERE request_id = %s",
+                (response.headers["X-Request-ID"],),
+            ).fetchone()
+            assert row is not None and row[0].utcoffset() is not None
+            events.append(row[1:])
+        assert events == [
+            ("anonymous", "login", account, "failure"),
+            ("anonymous", "login", "account", "failure"),
+            ("anonymous", "login", account, "failure"),
+            (account, "login", account, "success"),
+            (account, "change_password", account, "failure"),
+            (account, "change_password", account, "failure"),
+            (account, "change_password", account, "success"),
+        ]
