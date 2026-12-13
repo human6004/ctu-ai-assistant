@@ -16,6 +16,24 @@ User story: 3, 4, 8, 9, 10, 11, 32, 33, 50, 58, 91
 
 **Seam kiểm thử.** Seam 1, REST + SSE thật với hai tài khoản, hai đích Neo4j, PostgreSQL thật, thời hạn thử ngắn và `ChatModelPort` giả. Kiểm qua kết quả lưu, khả năng resume và việc cấp đích cho job kế tiếp.
 
+## Phân công và tích hợp
+
+| Trách nhiệm | Phạm vi |
+|---|---|
+| UI Owner | 52 nhập bổ sung, 55 bàn phím |
+| Backend/Domain Owner | 19 yêu cầu làm rõ và checkpoint, 04 hủy |
+| Integration Owner | 19 nối ô chat với resume cùng run |
+| Acceptance Owner | 19 · S1, đua resume, hủy và hết hạn nhả đích |
+| Dữ liệu và điều kiện kiểm | **Thử** · hai tài khoản, PostgreSQL, hai Neo4j và SSE. |
+
+[Bản đồ phân công](../README.md#ownership-map) · [Story](../spec.md#user-stories) · [Phụ thuộc](../README.md#dag)
+
+- Chờ [04](04-noi-lai-va-huy.md), [18](18-doi-tuong-va-xung-dot.md).
+- Ticket phụ thuộc trực tiếp gồm [23](23-hoi-noi-tiep-va-tom-tat.md), [24](24-ghi-nho-va-xoa-giua-hoi-thoai.md), [26](26-cau-hoi-nhieu-ve.md), [27](27-quy-trinh-ho-so-bieu-mau.md).
+- Đối chiếu UI và chức năng theo [§4](../reviews/ticket-ownership-audit.md#cap) với [52](52-ui-user.md), [55](55-ui-mobile.md).
+
+Nối cùng ô chat với yêu cầu đang chờ. Kiểm tiếp tục đúng một lần, ID tăng, đổi đích, hết hạn và hủy. Ghép đúng tin của từng đợt làm rõ trong cùng run. Thiết kế lưu cụ thể còn TBD.
+
 ## Tiêu chí nghiệm thu
 
 - [ ] Đã có thâm niên thì không hỏi lại. Nếu thiếu thì phát `clarify` kèm dữ kiện cần và lựa chọn nếu có, lưu câu hỏi, kết thúc đợt SSE bằng `run.completed` với `CLARIFY`. Không phát kết luận tạm. Không hỏi người dùng để bù căn cứ thiếu từ nguồn.

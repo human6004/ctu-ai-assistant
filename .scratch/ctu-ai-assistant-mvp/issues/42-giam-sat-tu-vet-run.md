@@ -16,6 +16,25 @@ User story: 3, 14, 97, 98, 99, 103, 113, 115
 
 **Seam kiểm thử.** Seam 1. Tạo bộ lượt tự soạn trên fixture, adapter giả điều khiển chờ/lỗi, các đường xử lý và cờ khác nhau. Đối chiếu số liệu API với SSE, kiểm bổ trợ kết nối metrics khi demo local.
 
+## Phân công và tích hợp
+
+| Trách nhiệm | Phạm vi |
+|---|---|
+| UI Owner | 54 giám sát |
+| Backend/Domain Owner | 42 tổng hợp vết, health và metrics |
+| Integration Owner | 42 nối số liệu đã lọc vào trang giám sát |
+| Acceptance Owner | 42 · S1, vết khớp SSE, thiếu số liệu khác 0, không lộ nội dung |
+| Dữ liệu và điều kiện kiểm | **Thử** · lượt tự soạn. Đối chiếu metrics khi demo local. |
+
+[Bản đồ phân công](../README.md#ownership-map) · [Story](../spec.md#user-stories) · [Phụ thuộc](../README.md#dag)
+
+- Chờ [26](26-cau-hoi-nhieu-ve.md).
+- Ticket phụ thuộc trực tiếp gồm [43](43-hoi-doc-lap-co-dinh-release.md), [47](47-kiem-tra-quyen-va-an-toan.md), [48](48-thu-tai-khi-doi-release.md).
+- Đối chiếu UI và chức năng theo [§4](../reviews/ticket-ownership-audit.md#cap) với [54](54-ui-admin.md).
+- Phối hợp ngoài DAG với [37](37-phan-loai-phan-hoi.md).
+
+Chỉ nối số liệu vận hành đã lọc, phân biệt thiếu với 0. Trong J5 chỉ giám sát kỹ thuật. Không nhận nội dung phản hồi, không chép hội thoại hay Memory vào log hoặc vết run. Kiểm đủ các đường đang có, cảnh báo theo phương án đề xuất, không chốt SLA.
+
 ## Tiêu chí nghiệm thu
 
 - [ ] Ghi cho mỗi run cả thành công và lỗi, gồm độ trễ từng bước và kênh, hàng đợi, tiến trình đầu, TTFT tới nội dung đã kiểm đầu tiên nếu có, tổng thời gian, token, số lần gọi, provider, profile, model id/phiên bản, release và đường xử lý.

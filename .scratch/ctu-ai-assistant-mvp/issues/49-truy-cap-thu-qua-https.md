@@ -16,6 +16,21 @@ User story: 1, 3, 33, 64, 117, 118
 
 **Seam kiểm thử.** Seam 1. Kiểm đăng nhập, yêu cầu bị từ chối và đọc SSE qua proxy. Bổ trợ bằng cấu hình cổng và phiên tunnel thử được phép, tách khỏi dữ liệu phục vụ. Không đưa fixture nội bộ ra Internet.
 
+## Phân công và tích hợp
+
+| Trách nhiệm | Phạm vi |
+|---|---|
+| UI Owner | — |
+| Backend/Domain Owner | 49 proxy và giới hạn, 01 xác thực, 04 nối lại |
+| Integration Owner | 49 nối HTTPS vào Web và Public API qua proxy |
+| Acceptance Owner | 49 · S1, SSE, 429, đóng tunnel, LAN còn dùng được |
+| Dữ liệu và điều kiện kiểm | **Thử** · có phép mở từng phiên HTTPS. Dùng tài khoản thử, câu phi pháp lý. Không đưa fixture nội bộ ra Internet. |
+
+[Bản đồ phân công](../README.md#ownership-map) · [Story](../spec.md#user-stories) · [Phụ thuộc](../README.md#dag)
+
+- Chờ [04](04-noi-lai-va-huy.md).
+- Không có ticket phụ thuộc trực tiếp.
+
 ## Tiêu chí nghiệm thu
 
 - [ ] Từ địa chỉ HTTPS tạm chỉ truy cập được Web và Public API qua proxy. Yêu cầu nghiệp vụ chưa đăng nhập bị chặn. Không công bố cổng API trực tiếp, worker, PostgreSQL, Neo4j, embedding hoặc model server qua tunnel này.

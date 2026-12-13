@@ -16,6 +16,22 @@ User story: 3, 4, 5, 9, 10, 12, 13, 15, 19, 36, 115
 
 **Seam kiểm thử.** Seam 2 → seam 1. Từ snapshot fixture, chạy job Builder thật trên PostgreSQL và Neo4j cô lập, kiểm staging, cho LEGAL_OFFICER xác nhận rồi ADMIN kích hoạt qua API. Gửi câu nhiều vế qua REST, đối chiếu SSE với kết quả lưu. Dùng adapter giả sau các port mô hình, không thay Planner, Retrieval, Policy hay Verifier.
 
+## Phân công và tích hợp
+
+| Trách nhiệm | Phạm vi |
+|---|---|
+| UI Owner | 52 kết quả theo vế |
+| Backend/Domain Owner | 26 lập và kiểm kế hoạch nhiều vế |
+| Integration Owner | 26 kiểm J2 từ job Builder qua phê duyệt tới SSE |
+| Acceptance Owner | 26 · S2→S1, sai số và sai nghĩa, giữ Claim đúng |
+| Dữ liệu và điều kiện kiểm | **Thử** · Builder và DB thật, adapter giả, không thay Planner. |
+
+[Bản đồ phân công](../README.md#ownership-map) · [Story](../spec.md#user-stories) · [Phụ thuộc](../README.md#dag)
+
+- Chờ [19](19-hoi-lam-ro-va-tiep-tuc.md), [20](20-don-vi-phu-trach-va-lien-he.md), [21](21-kiem-chung-toan-bo-cau-tra-loi.md).
+- Ticket phụ thuộc trực tiếp gồm [42](42-giam-sat-tu-vet-run.md), [50](50-doi-chieu-nghiep-vu-tren-tap-that.md).
+- Đối chiếu UI và chức năng theo [§4](../reviews/ticket-ownership-audit.md#cap) với [52](52-ui-user.md).
+
 ## Tiêu chí nghiệm thu
 
 - [ ] Kế hoạch bao phủ đủ vế, đúng đầu vào, đầu ra, tiêu chí hoàn thành và công cụ đã đăng ký. Chặn nhiệm vụ không có schema đầu ra, phụ thuộc thiếu hoặc vòng. Không phát kết luận từ kế hoạch lỗi. Câu đơn vẫn đi đường trực tiếp.

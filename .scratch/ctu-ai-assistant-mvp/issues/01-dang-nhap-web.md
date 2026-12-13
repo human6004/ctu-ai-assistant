@@ -16,6 +16,24 @@ User story: 1, 58, 59, 63, 64, 88, 117
 
 **Seam kiểm thử.** Seam 1. Gọi HTTP với PostgreSQL thật qua testcontainers, hai tài khoản và cookie độc lập. Thử trên Web qua proxy.
 
+## Phân công và tích hợp
+
+| Trách nhiệm | Phạm vi |
+|---|---|
+| UI Owner | 01 đăng nhập, 51 lối vào, 52 Tài khoản |
+| Backend/Domain Owner | 01 phiên Web |
+| Integration Owner | 01 đăng nhập → app |
+| Acceptance Owner | 01 · S1 + Web, phiên cũ bị từ chối |
+| Dữ liệu và điều kiện kiểm | Nền · tài khoản và phiên thử. |
+
+[Bản đồ phân công](../README.md#ownership-map) · [Story](../spec.md#user-stories) · [Phụ thuộc](../README.md#dag)
+
+- Không có ticket chặn trực tiếp.
+- Ticket phụ thuộc trực tiếp gồm [02](02-hoi-dap-dau-tien.md), [06](06-kiem-tra-snapshot-thu.md), [29](29-cap-va-quan-ly-tai-khoan.md), [33](33-khai-bao-van-ban.md), [51](51-khung-ung-dung-va-dieu-huong.md).
+- Đối chiếu UI và chức năng theo [§4](../reviews/ticket-ownership-audit.md#cap) với [51](51-khung-ung-dung-va-dieu-huong.md), [52](52-ui-user.md), [55](55-ui-mobile.md).
+
+Giữ bằng chứng xác thực hiện tại. Phân biệt refresh với lần đăng nhập mới, cấp lại và thu hồi quyền nhận khóa thuộc 29.
+
 ## Tiêu chí nghiệm thu
 
 - [x] Cài lần đầu có ADMIN, chạy lại không cấp trùng hay đặt lại mật khẩu. Không có tự đăng ký. Chỉ proxy tiếp nhận client. Bí mật ngoài Git, image và log.

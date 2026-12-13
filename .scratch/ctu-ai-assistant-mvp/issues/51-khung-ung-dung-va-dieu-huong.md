@@ -21,6 +21,38 @@ Sau khi đăng nhập và đồng ý xử lý dữ liệu, người dùng vào m
 - App Shell React + TypeScript gồm sidebar, header, điều hướng, vùng nội dung và lối vào tài khoản. Dùng lại các nút, tiêu đề và trạng thái tải, trống, lỗi giữa các màn hình.
 - Chuẩn hóa màu, chữ, khoảng cách, bo góc và focus trong [tokens.css](../../../client/src/app/tokens.css). Giữ logo CTU, Be Vietnam Pro, xanh dương, trắng, cyan và vàng.
 
+## Phân công và tích hợp
+
+| Trách nhiệm | Phạm vi |
+|---|---|
+| UI Owner | 51 khung, route, token thiết kế |
+| Backend/Domain Owner | 01 và 02 có sẵn |
+| Integration Owner | 51 ghép khung, 29 quyền, 47 kiểm chéo |
+| Acceptance Owner | 51 · Web + hồi quy S1, 3 vai, 2 chế độ |
+| Dữ liệu và điều kiện kiểm | UI · 01–02 và fixture khung riêng. |
+
+[Bản đồ phân công](../README.md#ownership-map) · [Story](../spec.md#user-stories) · [Phụ thuộc](../README.md#dag)
+
+- Chờ [01](01-dang-nhap-web.md), [02](02-hoi-dap-dau-tien.md).
+- Ticket phụ thuộc trực tiếp gồm [52](52-ui-user.md), [53](53-ui-legal-officer.md), [54](54-ui-admin.md), [55](55-ui-mobile.md).
+- Đối chiếu UI và chức năng theo [§4](../reviews/ticket-ownership-audit.md#cap) với [01](01-dang-nhap-web.md), [02](02-hoi-dap-dau-tien.md), [29](29-cap-va-quan-ly-tai-khoan.md), [30](30-hoi-dap-tren-apk.md), [39](39-dong-bo-web-android.md), [47](47-kiem-tra-quyen-va-an-toan.md).
+
+Giữ done cho phạm vi gốc có bằng chứng. Hai việc còn mở của khung là vô hiệu hóa tham chiếu UUID cũ kể cả khi đã rời khung và sửa tên hỗ trợ nút hồ sơ desktop. Kiểm lại sau đổi tài khoản, Back, Forward, F5 và khi dùng bàn phím. 52 giữ dữ liệu riêng từng trang.
+
+### Phạm vi UI đã duyệt
+
+| Nhóm | Màn hình và tương tác | Tích hợp sau UI |
+|---|---|---|
+| Khung và thành phần dùng chung | Một header, một điều hướng chính và một vùng nội dung. Dùng lại giao diện đăng nhập, đồng ý và hồ sơ của 01. Không có tự đăng ký. Chờ xác minh, lỗi hồ sơ, từ chối truy cập, tải, trống, lỗi và thử lại có cách thoát phù hợp. | 01 giữ xác thực. 02 giữ luồng chat đã có. 52–54 cung cấp nội dung từng trang. |
+| Menu, tuyến và chế độ ADMIN | Trên Web, USER thấy khu cá nhân, LEGAL_OFFICER có thêm pháp chế, ADMIN có thêm cả pháp chế và quản trị. ADMIN chuyển sang USER rồi trở lại, đúng tiêu đề, mục đang chọn và lối quay lại. Không đổi tài khoản, giả danh hay gửi yêu cầu đổi quyền. Tuyến ngoài vai trò không hiện nội dung bị chặn. | 29 kiểm quyền trên server. 47 kiểm truy cập trực tiếp. 55 phân biệt Mobile với Web hẹp. |
+| Điều hướng và khả năng tiếp cận | Thu gọn sidebar, mở và đóng drawer, Tab, Escape, trả focus, tên hỗ trợ của nút hồ sơ khớp nội dung hiển thị. Đổi tài khoản rồi Back, Forward, F5 không dùng lại liên kết riêng của chủ cũ. | 51 xử lý hai ghi chú tồn tại ở [§6.2](../reviews/ticket-ownership-audit.md#62-phạm-vi-gốc-và-bằng-chứng-ui-hiện-có). 52 giữ dữ liệu từng trang, 29 giữ phiên. |
+
+### Hai mức nghiệm thu
+
+**UI Acceptance.** Kiểm từng nhóm trên trình duyệt với fixture cô lập có nhãn, tách hồi quy 01–02. Ghi vai trò, kênh, kích thước, responsive, trạng thái, tương tác, điều hướng, bàn phím, focus và nhãn hỗ trợ. Kiểm mạng và bản build mặc định. Không ghi thật từ mẫu, không báo thành công giả, không xây Backend, API, DB, Builder hoặc chạy model thật cho fixture.
+
+**Functional Acceptance.** Ticket chức năng nối API và cơ sở dữ liệu thật, kiểm quyền, nghiệp vụ, AI/KG khi áp dụng, lỗi, đọc lại và liên thông qua các seam gốc. Ghi bằng chứng riêng theo [quy ước](../README.md#acceptance). UI đạt không đóng phần chức năng.
+
 ## Tiêu chí nghiệm thu
 
 - [x] Chưa đăng nhập, chưa đồng ý hoặc chưa xác minh được hồ sơ thì giữ màn hình tương ứng của 01. Sau khi vào ứng dụng, mở được chat và hồ sơ. Mỗi màn hình chỉ có một thanh điều hướng chính và một header.
@@ -74,3 +106,10 @@ Chuyển ticket về `in-progress`, viết test tái hiện đỏ trước khi s
   - `npm --prefix client run build` (`tsc --noEmit` + `vite build`): **đạt** (còn 2 cảnh báo `MODULE_LEVEL_DIRECTIVE` sẵn có của `lucide-react`).
   - `npm --prefix client audit --omit=dev`: **0 lỗ hổng**. `git diff --check`: **đạt**.
   - `deploy/test-web.ps1` chạy **2 lượt liên tiếp** trên Chromium + Docker Compose + PostgreSQL 17 + FastAPI + Caddy TLS (tự dọn container/volume/image): **26/26 đạt** (59,6s) và **26/26 đạt** (58,2s) — gồm 13/13 Ticket 01, 9/9 Ticket 02 và 4/4 Ticket 51 bao gồm toàn bộ assertion B1–B3 trên 6 kích thước `320, 390, 768, 820, 1024, 1440px`. Working tree không bị làm bẩn sau nhiều lượt chạy; Backend, DB, migrations, xác thực và các tài liệu tracker (`README.md`, Ticket 52–55) được giữ nguyên. Chưa commit, push, merge hoặc deploy.
+
+### 12/12/2026 · Follow-up riêng của Ticket 51 sau khi rà soát Ticket 52
+
+Hai phát hiện có từ bản 51 tại `1e1c03c`. Ghi nhận để xử lý riêng. Giữ nguyên trạng thái nghiệm thu 51 và cơ chế xác thực, kiểm tra chủ sở hữu của Backend.
+
+- **P2 · UUID hội thoại còn trong lịch sử trình duyệt khi đổi tài khoản.** USER A gửi câu hỏi → Lịch sử → Tài khoản → đăng xuất → USER B đăng nhập cùng tab → Back về Lịch sử → F5. `history.state.conversation` của mục cũ có thể còn UUID của A. Rủi ro lộ định danh trên cùng trình duyệt. Kiểm tra không thấy B đọc được tiêu đề hoặc tin nhắn của A. [AppShell.tsx](../../../client/src/app/AppShell.tsx) sao chép trạng thái khi điều hướng, [main.tsx](../../../client/src/app/main.tsx) chỉ xóa mục hiện tại. Khi xử lý, giới hạn thông tin theo phiên, tránh mang UUID qua tuyến khác và vô hiệu hóa tham chiếu cũ khi đổi tài khoản. Nghiệm thu bằng Back, Forward và F5 sau đổi chủ, kiểm cả trạng thái, giao diện và yêu cầu mạng. Giữ nguyên kiểm tra khác chủ ở Backend.
+- **P3 · Tên nút hồ sơ desktop.** [AppShell.tsx](../../../client/src/app/AppShell.tsx), `.shell-account` hiện email và vai trò nhưng tên hỗ trợ chỉ là “Hồ sơ cá nhân”. Axe-core 4.14.1 báo `label-content-name-mismatch`. Khi xử lý, cho tên hỗ trợ chứa định danh đang hiển thị, giữ tên ngắn ở chế độ chỉ có avatar. Kiểm lại bằng bàn phím, cây accessibility và axe trên desktop lẫn màn hình hẹp.

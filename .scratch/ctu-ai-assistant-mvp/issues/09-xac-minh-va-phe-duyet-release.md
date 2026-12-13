@@ -16,6 +16,24 @@ User story: 76, 81, 82, 83, 87, 93, 99, 109, 110, 112
 
 **Seam kiểm thử.** Seam 2 dùng hai snapshot thử, PostgreSQL và Neo4j thật, tệp tạm, adapter embedding giả. Seam 1 kiểm báo cáo, quyền và chuyển trạng thái qua REST.
 
+## Phân công và tích hợp
+
+| Trách nhiệm | Phạm vi |
+|---|---|
+| UI Owner | 53 báo cáo và duyệt, 54 xem dấu duyệt |
+| Backend/Domain Owner | 09 kiểm toàn vẹn, diff, duyệt nội dung |
+| Integration Owner | 09 nối báo cáo Builder với REST duyệt |
+| Acceptance Owner | 09 · S2+S1, quyền, lỗi, ghi rõ truy vấn chưa kiểm |
+| Dữ liệu và điều kiện kiểm | **Thử** · hai snapshot. 34 kiểm đủ tám ca khi có 08. |
+
+[Bản đồ phân công](../README.md#ownership-map) · [Story](../spec.md#user-stories) · [Phụ thuộc](../README.md#dag)
+
+- Chờ [07](07-dung-dieu-khoan-tren-staging.md).
+- Ticket phụ thuộc trực tiếp gồm [10](10-kich-hoat-va-rollback-release.md), [34](34-doi-chieu-va-xac-minh.md).
+- Đối chiếu UI và chức năng theo [§4](../reviews/ticket-ownership-audit.md#cap) với [53](53-ui-legal-officer.md), [54](54-ui-admin.md).
+
+09 giữ Verified → Approved. Ghi riêng ca chưa kiểm, chạy đủ truy vấn khi có 08, 34 đối chiếu lại.
+
 ## Tiêu chí nghiệm thu
 
 - [ ] Đối chiếu số node, quan hệ và mẫu với GraphPlan. Thiếu nguồn, chồng lấn phiên bản không giải thích được, vector sai, index chưa ONLINE hoặc cấu hình analyzer sai khiến release `Failed`. Active cũ giữ nguyên. Kiểm full-text F-06 với analyzer khai báo rõ, tách âm tiết, giữ dấu, không lọc từ dừng.

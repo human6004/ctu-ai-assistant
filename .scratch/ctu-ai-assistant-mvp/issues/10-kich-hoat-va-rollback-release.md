@@ -16,6 +16,22 @@ User story: 51, 84, 91, 92, 93, 94, 109, 110
 
 **Seam kiểm thử.** Seam 1 qua REST và SSE thật, dùng adapter chat giả giữ chậm một lượt. Seam 2 dựng hai release thử trên hai Neo4j và PostgreSQL thật, adapter embedding giả. Quan sát ID release ở hai lượt, trạng thái job và bản chiếu sau mỗi lần chuyển. Dùng bản chiếu tối thiểu của 07 và 09, chưa cần lịch sử tổ chức ở 08.
 
+## Phân công và tích hợp
+
+| Trách nhiệm | Phạm vi |
+|---|---|
+| UI Owner | 54 lệnh ADMIN, 53 danh sách chung |
+| Backend/Domain Owner | 10 con trỏ release, giữ đích và bản chiếu |
+| Integration Owner | 10 nối registry với run, đổi đích và rollback |
+| Acceptance Owner | 10 · S1+S2, run cũ giữ đích, bản chiếu đổi đúng |
+| Dữ liệu và điều kiện kiểm | **Thử** · hai Neo4j, hai release, adapter giữ chậm. |
+
+[Bản đồ phân công](../README.md#ownership-map) · [Story](../spec.md#user-stories) · [Phụ thuộc](../README.md#dag)
+
+- Chờ [02](02-hoi-dap-dau-tien.md), [09](09-xac-minh-va-phe-duyet-release.md).
+- Ticket phụ thuộc trực tiếp gồm [11](11-tra-truc-tiep-co-trich-dan.md), [35](35-dieu-hanh-release-tren-web.md).
+- Đối chiếu UI và chức năng theo [§4](../reviews/ticket-ownership-audit.md#cap) với [53](53-ui-legal-officer.md), [54](54-ui-admin.md).
+
 ## Tiêu chí nghiệm thu
 
 - [ ] Chỉ ADMIN kích hoạt `Approved → Active` và rollback `Retired → Active`. Từ chối LEGAL_OFFICER, USER, trạng thái sai, đích chưa sẵn sàng hoặc lệch descriptor. Một ADMIN có thể vừa duyệt vừa kích hoạt, mỗi bước ghi riêng người và thời điểm vào descriptor và audit.

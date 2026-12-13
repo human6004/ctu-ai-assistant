@@ -16,6 +16,24 @@ User story: 72, 73, 76, 77, 87
 
 **Seam kiểm thử.** Seam 1. Tài khoản ba vai trò, PostgreSQL thật, File Storage tạm và hai khai báo cùng tệp. Kiểm sau tải lại danh sách và lịch sử.
 
+## Phân công và tích hợp
+
+| Trách nhiệm | Phạm vi |
+|---|---|
+| UI Owner | 53 quản lý văn bản |
+| Backend/Domain Owner | 33 khai báo, tác động, quyền và lịch sử |
+| Integration Owner | 33 nối form vào registry, đọc lại bản khai và audit |
+| Acceptance Owner | 33 · S1 + Web, F5, xóa mềm, không đổi active |
+| Dữ liệu và điều kiện kiểm | **Thử** · tệp có sẵn, hai bản khai. Upload thuộc 40. |
+
+[Bản đồ phân công](../README.md#ownership-map) · [Story](../spec.md#user-stories) · [Phụ thuộc](../README.md#dag)
+
+- Chờ [01](01-dang-nhap-web.md).
+- Ticket phụ thuộc trực tiếp gồm [34](34-doi-chieu-va-xac-minh.md), [40](40-tai-tep-theo-b06.md).
+- Đối chiếu UI và chức năng theo [§4](../reviews/ticket-ownership-audit.md#cap) với [53](53-ui-legal-officer.md).
+
+Gắn vào form 53. Lưu lịch sử, audit, kiểm hash và phân biệt chờ phát hành với bản active. Không quyết schema cuối.
+
 ## Tiêu chí nghiệm thu
 
 - [ ] Hai vai trò nghiệp vụ tìm/lọc được văn bản, mở tệp đã cho phép, xem và sửa loại, số ký hiệu, trích yếu, cơ quan, người ký, các ngày, tình trạng hiệu lực, lĩnh vực, đối tượng, phạm vi và thông tin nguồn theo mẫu thử. USER bị từ chối.

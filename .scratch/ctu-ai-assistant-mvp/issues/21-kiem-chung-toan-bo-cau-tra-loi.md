@@ -16,6 +16,24 @@ User story: 2, 3, 4, 5, 12, 13, 14, 21, 28, 29, 36, 113, 115
 
 **Seam kiểm thử.** Seam 1 với Graph Release thử, adapter giả tạo Claim đúng, sai số, đúng số nhưng sai nghĩa và lỗi khi kiểm. Quan sát luồng SSE thật và tin nhắn sau tải lại. Seam 3 kiểm bảng đối chiếu số, tiền, định mức, ngày và thời hạn.
 
+## Phân công và tích hợp
+
+| Trách nhiệm | Phạm vi |
+|---|---|
+| UI Owner | 52 câu trả lời và cảnh báo |
+| Backend/Domain Owner | 21 kiểm toàn bộ Claim, mẫu trả lời |
+| Integration Owner | 21 nối Verifier với tin lưu, lịch sử và SSE |
+| Acceptance Owner | 21 · S1+S3, sai số, đúng số sai nghĩa, không lộ nháp |
+| Dữ liệu và điều kiện kiểm | **Thử** · adapter sinh lỗi, Verifier thật. 29 lưu cách xưng hô. |
+
+[Bản đồ phân công](../README.md#ownership-map) · [Story](../spec.md#user-stories) · [Phụ thuộc](../README.md#dag)
+
+- Chờ [16](16-tim-bo-sung-bon-kenh.md), [18](18-doi-tuong-va-xung-dot.md).
+- Ticket phụ thuộc trực tiếp gồm [23](23-hoi-noi-tiep-va-tom-tat.md), [24](24-ghi-nho-va-xoa-giua-hoi-thoai.md), [26](26-cau-hoi-nhieu-ve.md), [27](27-quy-trinh-ho-so-bieu-mau.md), [28](28-phan-hoi-va-tim-lai-can-cu.md).
+- Đối chiếu UI và chức năng theo [§4](../reviews/ticket-ownership-audit.md#cap) với [52](52-ui-user.md).
+
+Mở rộng cùng Verifier. Đối chiếu bản đã lưu và thẻ, cảnh báo, xưng hô, F-08. Không phát nháp.
+
 ## Tiêu chí nghiệm thu
 
 - [ ] Đầu ra có cấu trúc gắn từng câu pháp lý với Claim và `evidence_refs`. Bác câu thừa không có căn cứ, tham chiếu lạ, sai phiên bản, số, ngày, hiệu lực, đối tượng, đơn vị, điều kiện hoặc ngoại lệ. Đối chiếu cả nghĩa từng Claim dù số liệu khớp. Kiểm kết quả qua các phần kết luận, điểm chính, phần thiếu và liên hệ khi có. Cấu trúc `blocks` kèm `claim_ids` theo API_DESIGN §5 là PROPOSED.

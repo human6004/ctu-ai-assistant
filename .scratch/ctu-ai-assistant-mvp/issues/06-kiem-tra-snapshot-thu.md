@@ -16,6 +16,24 @@ User story: 81, 87, 99, 105, 106, 110
 
 **Seam kiểm thử.** Seam 1 kiểm quyền và kết quả qua REST. Seam 2 đưa job qua PostgreSQL thật trong testcontainers, dùng File Storage tạm và registry cô lập. Hủy môi trường sau test.
 
+## Phân công và tích hợp
+
+| Trách nhiệm | Phạm vi |
+|---|---|
+| UI Owner | 53 job, 54 tác vụ qua 35 |
+| Backend/Domain Owner | 06 releases, registry và tiếp nhận snapshot |
+| Integration Owner | 06 nối API với worker qua job PostgreSQL |
+| Acceptance Owner | 06 · S1+S2, tranh job, loại bản ghi sai quyền |
+| Dữ liệu và điều kiện kiểm | **Thử** · snapshot, hai worker, PostgreSQL và tệp tạm. |
+
+[Bản đồ phân công](../README.md#ownership-map) · [Story](../spec.md#user-stories) · [Phụ thuộc](../README.md#dag)
+
+- Chờ [01](01-dang-nhap-web.md).
+- Ticket phụ thuộc trực tiếp gồm [07](07-dung-dieu-khoan-tren-staging.md), [12](12-tiep-nhan-snapshot-that.md).
+- Đối chiếu UI và chức năng theo [§4](../reviews/ticket-ownership-audit.md#cap) với [53](53-ui-legal-officer.md), [54](54-ui-admin.md).
+
+Dùng chung ID job và lý do lỗi trên hai giao diện. 35 nối trạng thái bản dựng và log kỹ thuật theo quyền. 12 thay đầu vào thử bằng bản bàn giao được phép.
+
 ## Tiêu chí nghiệm thu
 
 - [ ] Hai vai trò nghiệp vụ tạo được job (FR-LO-09, C-06). USER bị từ chối. Server chọn đích staging và chụp cấu hình, không nhận đường dẫn hoặc đích tùy ý. Audit ghi người, thời điểm, đối tượng, kết quả và `request_id`.

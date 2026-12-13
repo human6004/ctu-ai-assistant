@@ -16,6 +16,23 @@ User story: 46, 47, 55, 58, 60, 79, 102, 103
 
 **Seam kiểm thử.** Seam 1. Dùng hai chủ sở hữu, mốc giờ kiểm soát được và dữ liệu ngay trước/sau hạn. Chạy tác vụ, thử đọc, xuất, xem hàng đợi và resume qua API với từng vai trò.
 
+## Phân công và tích hợp
+
+| Trách nhiệm | Phạm vi |
+|---|---|
+| UI Owner | — |
+| Backend/Domain Owner | 44 lịch dọn và tham chiếu, 24–25 xóa, 28 lượt chia sẻ |
+| Integration Owner | 44 nối dọn với API lịch sử, hàng đợi và resume |
+| Acceptance Owner | 44 · S1, sát hạn, lặp an toàn, đúng chủ, không đọc lại |
+| Dữ liệu và điều kiện kiểm | **Thử** · hai chủ, đồng hồ kiểm soát. Kiểm lại khi 37 có dữ liệu. |
+
+[Bản đồ phân công](../README.md#ownership-map) · [Story](../spec.md#user-stories) · [Phụ thuộc](../README.md#dag)
+
+- Chờ [25](25-xoa-hoi-thoai-va-checkpoint.md), [28](28-phan-hoi-va-tim-lai-can-cu.md).
+- Ticket phụ thuộc trực tiếp gồm [46](46-khoi-phuc-sau-khi-xoa.md).
+
+Dùng lại thao tác xóa của 24, 25 và 28. Thử xóa, hết hạn và chạy lại. Khi 37 đã có dữ liệu, kiểm thêm hàng đợi, ghi chú và lịch sử xử lý sau khi xóa.
+
 ## Tiêu chí nghiệm thu
 
 - [ ] Mặc định 180 ngày từ lần hoạt động cuối của hội thoại cho lịch sử, tóm tắt và checkpoint. Long-term Memory 365 ngày từ cập nhật cuối, vết run 90 ngày, audit 365 ngày. Đổi cấu hình làm đổi đúng tập phải dọn. Lưu lạnh audit vẫn TBD.

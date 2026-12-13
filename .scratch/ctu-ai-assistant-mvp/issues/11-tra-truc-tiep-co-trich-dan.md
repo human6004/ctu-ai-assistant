@@ -16,6 +16,24 @@ User story: 2, 3, 4, 5, 14, 30, 31, 36, 41
 
 **Seam kiểm thử.** Seam 1, REST + SSE và đọc lại tin nhắn. Dùng fixture cô lập đi qua job Builder, phê duyệt và kích hoạt đúng vai trò. PostgreSQL và Neo4j thật, adapter giả cho `ChatModelPort` và `EmbeddingPort`. Không thay Verifier hay bộ truy xuất.
 
+## Phân công và tích hợp
+
+| Trách nhiệm | Phạm vi |
+|---|---|
+| UI Owner | 52 thẻ căn cứ, 55 chạm |
+| Backend/Domain Owner | 11 tra trực tiếp và tạo Citation |
+| Integration Owner | 11 nối kết quả đã kiểm với SSE, thẻ và tin lưu |
+| Acceptance Owner | 11 · S1, chặn sai số, sai nghĩa và sai phiên bản |
+| Dữ liệu và điều kiện kiểm | **Thử** · Builder, duyệt, kích hoạt. Chỉ giả lập port model. |
+
+[Bản đồ phân công](../README.md#ownership-map) · [Story](../spec.md#user-stories) · [Phụ thuộc](../README.md#dag)
+
+- Chờ [10](10-kich-hoat-va-rollback-release.md).
+- Ticket phụ thuộc trực tiếp gồm [14](14-nghiem-thu-p2-tren-tap-that.md), [16](16-tim-bo-sung-bon-kenh.md), [17](17-hieu-luc-va-chuyen-tiep.md), [22](22-lich-su-va-xuat-hoi-thoai.md).
+- Đối chiếu UI và chức năng theo [§4](../reviews/ticket-ownership-audit.md#cap) với [52](52-ui-user.md), [55](55-ui-mobile.md).
+
+Khi tải lại, đối chiếu thẻ Citation với phần đã kiểm, ID, thời điểm, phiên bản, nguyên văn và nguồn. 32 mở chi tiết.
+
 ## Tiêu chí nghiệm thu
 
 - [ ] Tra “Khoản 2 Điều 5” kèm số hiệu lấy đúng nguyên văn bằng Exact, không cần gọi mô hình sinh. Câu diễn đạt khác tìm được căn cứ bằng Vector đúng cấu hình embedding của release. Cả hai đi đường trực tiếp, không cần Planner.

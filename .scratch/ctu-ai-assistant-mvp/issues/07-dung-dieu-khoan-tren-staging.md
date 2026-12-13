@@ -16,6 +16,24 @@ User story: 41, 76, 81, 99, 106, 108, 109, 110, 111
 
 **Seam kiểm thử.** Seam 2 với PostgreSQL và Neo4j thật qua testcontainers, tệp tạm, adapter embedding giả trả vector ổn định, sai chiều hoặc lỗi. So sánh staging, báo cáo và lượng nội dung phải nhúng giữa các lần dựng.
 
+## Phân công và tích hợp
+
+| Trách nhiệm | Phạm vi |
+|---|---|
+| UI Owner | 53 đối chiếu, 54 tiến độ |
+| Backend/Domain Owner | 07 Builder lập kế hoạch, ghi staging |
+| Integration Owner | 07 nối đầu vào đã kiểm với ghi và đọc lại |
+| Acceptance Owner | 07 · S2, chạy lại ổn định, sai chiều vector phải dừng |
+| Dữ liệu và điều kiện kiểm | **Thử** · PostgreSQL, Neo4j và embedding giả. |
+
+[Bản đồ phân công](../README.md#ownership-map) · [Story](../spec.md#user-stories) · [Phụ thuộc](../README.md#dag)
+
+- Chờ [06](06-kiem-tra-snapshot-thu.md).
+- Ticket phụ thuộc trực tiếp gồm [08](08-doi-chieu-quan-he-phap-ly.md), [09](09-xac-minh-va-phe-duyet-release.md).
+- Đối chiếu UI và chức năng theo [§4](../reviews/ticket-ownership-audit.md#cap) với [53](53-ui-legal-officer.md), [54](54-ui-admin.md).
+
+07 xuất kết quả dựng và lỗi có nguồn qua registry. 09 kết luận về tính toàn vẹn. 35 đọc kết quả dựng để hiển thị, không tự suy tiến độ.
+
 ## Tiêu chí nghiệm thu
 
 - [ ] Phân giải trùng theo quy tắc. Một `LegalUnit` giữ định danh qua các phiên bản, số và nhãn đi theo `LegalUnitVersion`. Truy ra tác động tạo phiên bản hoặc lần ban hành gốc và `SourceFragment` đúng tệp, vị trí, nguyên văn. Không bắt buộc `DocumentVersion`.

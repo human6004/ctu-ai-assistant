@@ -16,6 +16,23 @@ User story: 47, 51, 55, 58, 60, 79, 101, 102, 108
 
 **Seam kiểm thử.** Bổ trợ bằng script thật trên bản sao thử mã hóa của hai tài khoản. Seam 2 đối chiếu bản dựng lại. Seam 1 kiểm sau phục hồi trong vùng cô lập, gồm đọc, xuất, hàng đợi và resume.
 
+## Phân công và tích hợp
+
+| Trách nhiệm | Phạm vi |
+|---|---|
+| UI Owner | — |
+| Backend/Domain Owner | 46 khôi phục, 44 dọn, 45 bản lưu |
+| Integration Owner | 46 nối restore, dựng lại, dọn rồi mở truy cập |
+| Acceptance Owner | 46 · S2+S1, dừng khi lỗi, không hồi sinh dữ liệu đã xóa |
+| Dữ liệu và điều kiện kiểm | **Thử** · bản sao mã hóa, hai chủ, pg_restore và Builder thật. |
+
+[Bản đồ phân công](../README.md#ownership-map) · [Story](../spec.md#user-stories) · [Phụ thuộc](../README.md#dag)
+
+- Chờ [44](44-don-du-lieu-het-han.md), [45](45-sao-luu-va-giu-nguon.md).
+- Không có ticket phụ thuộc trực tiếp.
+
+Sau khi khôi phục, kiểm lại cả hàng đợi J5, ghi chú và lịch sử xử lý để phát hiện nội dung đã xóa còn đọc được.
+
 ## Tiêu chí nghiệm thu
 
 - [ ] Giải mã, `pg_restore --exit-on-error` vào PostgreSQL cô lập. Kiểm descriptor, tệp và hash. Dựng và xác minh lại đồ thị từ snapshot, kiểm trích dẫn cũ truy được nguyên văn. Không ghi đè nhật ký hiện hành bằng bản cũ.

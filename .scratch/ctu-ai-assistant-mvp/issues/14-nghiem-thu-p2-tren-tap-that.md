@@ -16,6 +16,24 @@ User story: 2, 3, 4, 5, 30, 31, 36, 41, 81, 82, 83, 91, 106, 108, 109, 112, 117
 
 **Seam kiểm thử.** Seam 2 đối chiếu staging, truy vấn đăng ký, báo cáo và descriptor. Seam 1 kiểm vai trò, REST, SSE và kết quả lưu. Giữ riêng bằng chứng tích hợp thật và kết quả CI dùng fixture.
 
+## Phân công và tích hợp
+
+| Trách nhiệm | Phạm vi |
+|---|---|
+| UI Owner | 52 hỏi và xem căn cứ |
+| Backend/Domain Owner | 03 model, 06–10 release, 11 trả lời, 13 ánh xạ |
+| Integration Owner | 14 kiểm chuỗi thật P1–P2 từ Builder tới client |
+| Acceptance Owner | 14 · S2+S1, tách kết quả luồng và điều kiện mở rộng 8/8 |
+| Dữ liệu và điều kiện kiểm | **Thật** · B-12, K-18, LLM local và embedding CPU thật. |
+
+[Bản đồ phân công](../README.md#ownership-map) · [Story](../spec.md#user-stories) · [Phụ thuộc](../README.md#dag)
+
+- Chờ [03](03-mo-hinh-local.md), [11](11-tra-truc-tiep-co-trich-dan.md), [13](13-anh-xa-van-ban-that.md).
+- Ticket phụ thuộc trực tiếp gồm [50](50-doi-chieu-nghiep-vu-tren-tap-that.md).
+- Đối chiếu UI và chức năng theo [§4](../reviews/ticket-ownership-audit.md#cap) với [52](52-ui-user.md).
+
+Giữ hai kết luận riêng, ghi nguồn, phần chưa kiểm và mốc C-08. Không mở rộng trước 8/8.
+
 ## Tiêu chí nghiệm thu
 
 - [ ] Từ bản bàn giao được phép, dựng lại được release có nguồn và index ONLINE. Đối chiếu schema thử, ràng buộc, cấu hình vector và full-text F-06, mẫu traversal được phép và khả năng truy nguyên. Bản ghi bị loại không xuất hiện trong index hay kết quả.

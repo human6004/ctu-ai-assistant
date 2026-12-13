@@ -16,6 +16,21 @@ User story: 9, 12, 13, 14, 23, 27, 35, 36, 113
 
 **Seam kiểm thử.** Seam 3, bảng ca thử độc lập gồm tín hiệu đồng thời và kết quả mong đợi. Không DB, LangGraph hoặc mô hình. So kết quả và phiên bản quy tắc, không kiểm thứ tự gọi hàm.
 
+## Phân công và tích hợp
+
+| Trách nhiệm | Phạm vi |
+|---|---|
+| UI Owner | — |
+| Backend/Domain Owner | 15 Decision Policy, bảng hành động |
+| Integration Owner | 16 đưa Policy vào runtime lần đầu |
+| Acceptance Owner | 15 · S3, ưu tiên tín hiệu, thiếu căn cứ, hết Budget |
+| Dữ liệu và điều kiện kiểm | **Thử** · bảng có phiên bản, không cần I/O, DB hay model. |
+
+[Bản đồ phân công](../README.md#ownership-map) · [Story](../spec.md#user-stories) · [Phụ thuộc](../README.md#dag)
+
+- Không có ticket chặn trực tiếp.
+- Ticket phụ thuộc trực tiếp gồm [16](16-tim-bo-sung-bon-kenh.md), [18](18-doi-tuong-va-xung-dot.md).
+
 ## Tiêu chí nghiệm thu
 
 - [ ] Lỗi nguồn bắt buộc thắng cả tín hiệu ngoài phạm vi và thiếu dữ kiện, trả `UNAVAILABLE` với `source_unavailable`. Ngoài phạm vi khi nguồn bình thường trả `ABSTAIN` với `out_of_scope`.
