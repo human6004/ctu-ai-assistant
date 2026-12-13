@@ -16,6 +16,22 @@ User story: 5, 9, 12, 15, 16, 24, 25, 26, 37
 
 **Seam kiểm thử.** Seam 1, REST + SSE. Release fixture có quy trình chia bước, đoạn không có bước rõ, phụ lục, biểu mẫu thay thế và mẫu chưa rõ hiệu lực. Adapter giả sinh cả câu đúng lẫn câu bỏ sót thành phần hồ sơ.
 
+## Phân công và tích hợp
+
+| Trách nhiệm | Phạm vi |
+|---|---|
+| UI Owner | 52 các bước, hồ sơ và biểu mẫu |
+| Backend/Domain Owner | 27 quy trình và hiệu lực biểu mẫu |
+| Integration Owner | 27 nối căn cứ từng bước và cảnh báo vào chat |
+| Acceptance Owner | 27 · S1, thiếu bước, mẫu bị thay, hiệu lực chưa rõ |
+| Dữ liệu và điều kiện kiểm | **Thử** · quy trình, phụ lục và mẫu thay thế. |
+
+[Bản đồ phân công](../README.md#ownership-map) · [Story](../spec.md#user-stories) · [Phụ thuộc](../README.md#dag)
+
+- Chờ [19](19-hoi-lam-ro-va-tiep-tuc.md), [20](20-don-vi-phu-trach-va-lien-he.md), [21](21-kiem-chung-toan-bo-cau-tra-loi.md).
+- Ticket phụ thuộc trực tiếp gồm [50](50-doi-chieu-nghiep-vu-tren-tap-that.md).
+- Đối chiếu UI và chức năng theo [§4](../reviews/ticket-ownership-audit.md#cap) với [52](52-ui-user.md).
+
 ## Tiêu chí nghiệm thu
 
 - [ ] Chỉ nêu các bước, thứ tự, hồ sơ, đơn vị thực hiện, nơi nhận và thời hạn được căn cứ hỗ trợ. Mỗi nhận định có trích dẫn. Điều kiện rẽ nhánh thiếu dữ kiện có thể đổi hướng dẫn thì hỏi làm rõ.

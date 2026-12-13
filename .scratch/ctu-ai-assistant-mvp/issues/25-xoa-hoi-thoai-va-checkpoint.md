@@ -16,6 +16,24 @@ User story: 32, 46, 47, 48, 55, 58, 101
 
 **Seam kiểm thử.** Seam 1, REST + SSE. Hai tài khoản trên PostgreSQL thật, adapter giả có thể trì hoãn và hủy, một run đang chờ làm rõ. Thử đọc, xuất, nối lại và resume từ client thứ hai sau xóa.
 
+## Phân công và tích hợp
+
+| Trách nhiệm | Phạm vi |
+|---|---|
+| UI Owner | 52 xác nhận xóa, 55 chạm |
+| Backend/Domain Owner | 25 xóa hội thoại, sự kiện và checkpoint |
+| Integration Owner | 25 nối hai lối xóa với cùng lệnh và hủy run |
+| Acceptance Owner | 25 · S1, mất ngay, không resume, giữ memory dài hạn |
+| Dữ liệu và điều kiện kiểm | **Thử** · hai chủ, client thứ hai, run chờ. 44 kiểm cùng 28. |
+
+[Bản đồ phân công](../README.md#ownership-map) · [Story](../spec.md#user-stories) · [Phụ thuộc](../README.md#dag)
+
+- Chờ [22](22-lich-su-va-xuat-hoi-thoai.md), [23](23-hoi-noi-tiep-va-tom-tat.md), [24](24-ghi-nho-va-xoa-giua-hoi-thoai.md).
+- Ticket phụ thuộc trực tiếp gồm [39](39-dong-bo-web-android.md), [44](44-don-du-lieu-het-han.md).
+- Đối chiếu UI và chức năng theo [§4](../reviews/ticket-ownership-audit.md#cap) với [52](52-ui-user.md), [55](55-ui-mobile.md).
+
+Một lệnh có kiểm chủ cho cả hai lối. Kiểm xóa ngay, kết quả về muộn, xóa lại an toàn và dấu bền vững theo phương án J-03.
+
 ## Tiêu chí nghiệm thu
 
 - [ ] Xóa ngay tin nhắn, trích dẫn đã lưu, tóm tắt, dữ kiện trong thread, checkpoint và bộ đệm SSE. Tải lại, tìm, xuất tất cả hoặc dùng định danh cũ đều không lấy lại được nội dung.

@@ -16,6 +16,22 @@ User story: 8, 24, 26, 37, 38, 73, 74, 75, 76, 78, 107, 108, 112
 
 **Seam kiểm thử.** Seam 2 với job, fixture có thay đổi và thiếu nguồn, PostgreSQL và Neo4j thật, tệp tạm, adapter embedding giả. Đối chiếu riêng dữ liệu có nguồn, dữ liệu dẫn xuất và danh sách chờ xác minh.
 
+## Phân công và tích hợp
+
+| Trách nhiệm | Phạm vi |
+|---|---|
+| UI Owner | 53 quan hệ qua 34 |
+| Backend/Domain Owner | 08 ánh xạ quan hệ, mẫu đọc đăng ký |
+| Integration Owner | 08 nối quan hệ, truy vấn và báo cáo staging |
+| Acceptance Owner | 08 · S2, tám tác động, tám truy vấn, nguồn |
+| Dữ liệu và điều kiện kiểm | **Thử** · thay đổi có nguồn, thiếu nguồn và nhãn gốc. |
+
+[Bản đồ phân công](../README.md#ownership-map) · [Story](../spec.md#user-stories) · [Phụ thuộc](../README.md#dag)
+
+- Chờ [07](07-dung-dieu-khoan-tren-staging.md).
+- Ticket phụ thuộc trực tiếp gồm [13](13-anh-xa-van-ban-that.md), [16](16-tim-bo-sung-bon-kenh.md), [17](17-hieu-luc-va-chuyen-tiep.md), [34](34-doi-chieu-va-xac-minh.md).
+- Đối chiếu UI và chức năng theo [§4](../reviews/ticket-ownership-audit.md#cap) với [53](53-ui-legal-officer.md).
+
 ## Tiêu chí nghiệm thu
 
 - [ ] Phân biệt `BASED_ON`, `CITES`, `GUIDES`, `CONSOLIDATES` và `TransitionRule`. Hợp nhất không tự đổi hiệu lực. Nhãn chưa phân loại giữ `source_label`, vị trí không khớp để `UNDETERMINED`, cảnh báo và không suy luận hiệu lực.

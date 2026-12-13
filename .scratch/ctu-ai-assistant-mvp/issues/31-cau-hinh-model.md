@@ -16,6 +16,24 @@ User story: 96, 97, 113, 115, 116
 
 **Seam kiểm thử.** Seam 1. Thay adapter tại port để ghi nhận đích, số lần gọi, timeout và lỗi. Mô phỏng hai cấu hình tách biệt, không gọi Cloud API trong CI. Nếu thiếu bộ thử được phép thì chỉ thử local hoặc adapter giả. Dùng descriptor thử cho ràng buộc embedding trước khi có release. Kiểm tích hợp đổi release ở 47.
 
+## Phân công và tích hợp
+
+| Trách nhiệm | Phạm vi |
+|---|---|
+| UI Owner | 54 cấu hình model |
+| Backend/Domain Owner | 31 lưu profile, gán nhiệm vụ và thử kết nối |
+| Integration Owner | 31 nối form với health và adapter 03 |
+| Acceptance Owner | 31 · S1, thử không đổi cấu hình, không tự chuyển cloud |
+| Dữ liệu và điều kiện kiểm | **Thử** · local hoặc port giả. Cloud chỉ ở môi trường riêng với dữ liệu được phép, ngoài CI. |
+
+[Bản đồ phân công](../README.md#ownership-map) · [Story](../spec.md#user-stories) · [Phụ thuộc](../README.md#dag)
+
+- Chờ [03](03-mo-hinh-local.md).
+- Ticket phụ thuộc trực tiếp gồm [47](47-kiem-tra-quyen-va-an-toan.md).
+- Đối chiếu UI và chức năng theo [§4](../reviews/ticket-ownership-audit.md#cap) với [54](54-ui-admin.md).
+
+Nối form 54, thử không đổi assignment. Kiểm đổi profile chỉ tác động run mới, embedding theo release, tách cloud.
+
 ## Tiêu chí nghiệm thu
 
 - [ ] Chỉ ADMIN lưu hoặc đổi engine, endpoint, model id, cửa sổ ngữ cảnh, khả năng, tham số sinh và thông tin phiên bản. Ghi thông tin quantization nếu có, không bắt buộc thử lượng tử hóa. Có assignment theo router, planner, generator, judge, embedding, reranker cho thành phần đã có. Không yêu cầu chạy thành phần EXPERIMENTAL.

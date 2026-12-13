@@ -16,6 +16,21 @@ User story: 51, 101, 102, 108, 109
 
 **Seam kiểm thử.** Seam 1 và 2. Dùng hội thoại tham chiếu release cũ và ít nhất ba release fixture trên kho tạm. Bổ trợ bằng chạy script với khóa và thư mục thử riêng, giải mã, so hash, ép qua nhiều vòng giữ. Hủy toàn bộ sau kiểm thử.
 
+## Phân công và tích hợp
+
+| Trách nhiệm | Phạm vi |
+|---|---|
+| UI Owner | — |
+| Backend/Domain Owner | 45 sao lưu, mã hóa và thu hồi bản lưu |
+| Integration Owner | 45 nối registry, tệp nguồn, kho lưu và dấu xóa |
+| Acceptance Owner | 45 · S1+S2, giải mã, so hash, giữ nguồn cũ qua nhiều vòng |
+| Dữ liệu và điều kiện kiểm | **Thử** · ít nhất ba release, khóa riêng, chạy pg_dump và age. |
+
+[Bản đồ phân công](../README.md#ownership-map) · [Story](../spec.md#user-stories) · [Phụ thuộc](../README.md#dag)
+
+- Chờ [22](22-lich-su-va-xuat-hoi-thoai.md), [24](24-ghi-nho-va-xoa-giua-hoi-thoai.md).
+- Ticket phụ thuộc trực tiếp gồm [46](46-khoi-phuc-sau-khi-xoa.md).
+
 ## Tiêu chí nghiệm thu
 
 - [ ] Mặc định `pg_dump -Fc` hằng ngày, giữ 7 bản gần nhất, tần suất và số bản cấu hình được. `age` mã hóa ngoài volume chạy. Khóa riêng không nằm cùng bản sao, Git hay image, có bản sao khóa tách biệt dùng được.

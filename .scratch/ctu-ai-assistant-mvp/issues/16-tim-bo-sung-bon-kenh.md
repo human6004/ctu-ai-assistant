@@ -16,6 +16,24 @@ User story: 2, 5, 12, 13, 14, 27, 36, 113, 115
 
 **Seam kiểm thử.** Seam 1, đặt một căn cứ chỉ tìm được qua cụm từ và một căn cứ khác qua cạnh cho phép trong release fixture. Dùng vector ổn định, phản hồi và lỗi có kịch bản qua adapter giả. Kiểm SSE, kết quả lưu và vết kỹ thuật.
 
+## Phân công và tích hợp
+
+| Trách nhiệm | Phạm vi |
+|---|---|
+| UI Owner | 52 kết quả và lý do |
+| Backend/Domain Owner | 16 truy xuất bốn kênh và Budget |
+| Integration Owner | 16 nối 15 với truy xuất, câu trả lời và SSE |
+| Acceptance Owner | 16 · S1, cạn hạn mức, thiếu nguồn, PARTIAL |
+| Dữ liệu và điều kiện kiểm | **Thử** · index Neo4j thật, vector và lỗi có kịch bản. |
+
+[Bản đồ phân công](../README.md#ownership-map) · [Story](../spec.md#user-stories) · [Phụ thuộc](../README.md#dag)
+
+- Chờ [08](08-doi-chieu-quan-he-phap-ly.md), [11](11-tra-truc-tiep-co-trich-dan.md), [15](15-quyet-dinh-khi-thieu-can-cu.md).
+- Ticket phụ thuộc trực tiếp gồm [20](20-don-vi-phu-trach-va-lien-he.md), [21](21-kiem-chung-toan-bo-cau-tra-loi.md).
+- Đối chiếu UI và chức năng theo [§4](../reviews/ticket-ownership-audit.md#cap) với [52](52-ui-user.md).
+
+Nối Policy của 15 vào runtime. Phân biệt PARTIAL, thiếu căn cứ và lỗi nguồn qua SSE, lịch sử và giao diện 52.
+
 ## Tiêu chí nghiệm thu
 
 - [ ] Đường tìm kết hợp dùng Exact, Vector, Full-text và Graph Traversal. Kiểm analyzer đã khai báo trên Neo4j thật, tách âm tiết, giữ dấu, không bỏ từ dừng, ưu tiên cụm từ. Không sửa nguyên văn.

@@ -16,6 +16,24 @@ User story: 5, 38, 39, 41, 42, 43, 44, 45, 51, 70
 
 **Seam kiểm thử.** Seam 1. Ba vai trò, release fixture có hai phiên bản, nguồn tạm và bản chưa phát hành. Đổi release trong lúc đọc và thử tệp hỏng.
 
+## Phân công và tích hợp
+
+| Trách nhiệm | Phạm vi |
+|---|---|
+| UI Owner | 52 tra cứu và chi tiết, 55 chạm |
+| Backend/Domain Owner | 32 documents và tệp, 17 chọn phiên bản |
+| Integration Owner | 32 nối tra cứu và thẻ đến cùng chi tiết nguồn |
+| Acceptance Owner | 32 · S1, ba vai, đổi đích khi đọc, sai hash |
+| Dữ liệu và điều kiện kiểm | **Thử** · hai phiên bản, tệp tạm và bản chưa phát hành. |
+
+[Bản đồ phân công](../README.md#ownership-map) · [Story](../spec.md#user-stories) · [Phụ thuộc](../README.md#dag)
+
+- Chờ [17](17-hieu-luc-va-chuyen-tiep.md).
+- Ticket phụ thuộc trực tiếp gồm [39](39-dong-bo-web-android.md), [41](41-phat-hanh-sua-doi-that.md).
+- Đối chiếu UI và chức năng theo [§4](../reviews/ticket-ownership-audit.md#cap) với [52](52-ui-user.md), [55](55-ui-mobile.md).
+
+Dùng cùng chi tiết 52 với hai ngữ cảnh. Kiểm mọi vai, năm bộ lọc, nguồn sai hash và ngày đã ghim.
+
 ## Tiêu chí nghiệm thu
 
 - [ ] Người đã đăng nhập tìm bằng từ khóa, số hiệu, lĩnh vực, lọc theo hiệu lực, chuyển trang và tra theo `as_of`. Không sinh lượt chat. Mọi vai trò thấy cùng văn bản đã phát hành, không lộ khai báo nháp, staging hay tài liệu bị loại. Đổi active giữa lần đọc vẫn giữ cùng release tới khi đọc xong rồi nhả đích.

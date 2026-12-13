@@ -16,6 +16,21 @@ User story: 3, 4, 14, 32, 33, 91, 92, 97, 98, 99, 110, 113, 117
 
 **Seam kiểm thử.** Seam 1 và 2. Hai đích Neo4j, Builder thật và release fixture cô lập. Adapter giả kiểm soát thời điểm chờ, hủy, lỗi. Đo riêng đường local với cấu hình được phép, tách số đo mô phỏng khỏi số đo thực.
 
+## Phân công và tích hợp
+
+| Trách nhiệm | Phạm vi |
+|---|---|
+| UI Owner | — |
+| Backend/Domain Owner | 04 hàng đợi, 10 giữ đích, 42 số đo |
+| Integration Owner | 48 nối tải qua proxy với dựng, đổi đích và đo |
+| Acceptance Owner | 48 · S1+S2, hủy, quá tải, giữ nguồn và tách số đo |
+| Dữ liệu và điều kiện kiểm | **Thử** · Builder thật, hai Neo4j. Đo riêng model local với cấu hình được phép. |
+
+[Bản đồ phân công](../README.md#ownership-map) · [Story](../spec.md#user-stories) · [Phụ thuộc](../README.md#dag)
+
+- Chờ [03](03-mo-hinh-local.md), [42](42-giam-sat-tu-vet-run.md).
+- Không có ticket phụ thuộc trực tiếp.
+
 ## Tiêu chí nghiệm thu
 
 - [ ] Thử một người theo từng đường lookup, direct, planner, tăng dần đồng thời rồi tạo đợt yêu cầu đột biến. Ghi môi trường, profile, thời gian chờ, tiến trình đầu, TTFT, tổng thời gian, p50/p95, số lệnh gọi và tài nguyên quan sát được.

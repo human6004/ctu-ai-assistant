@@ -16,6 +16,24 @@ User story: 11, 21, 22, 53, 54, 55, 56, 57, 58, 61, 103
 
 **Seam kiểm thử.** Seam 1, REST + SSE với PostgreSQL thật, release fixture cô lập, hai tài khoản và adapter giả trả ứng viên hợp lệ, sai schema, chứa dữ liệu cấm hoặc trả muộn. Kiểm khi mở hội thoại mới và khi resume.
 
+## Phân công và tích hợp
+
+| Trách nhiệm | Phạm vi |
+|---|---|
+| UI Owner | 52 cài đặt, 55 chạm |
+| Backend/Domain Owner | 24 memory qua hội thoại, REST cá nhân và dấu xóa |
+| Integration Owner | 24 nối cài đặt qua Backend tới bộ nhớ của chủ |
+| Acceptance Owner | 24 · S1, lọc nhạy cảm, xóa, chặn ghi muộn |
+| Dữ liệu và điều kiện kiểm | **Thử** · hai chủ, PostgreSQL, ứng viên hợp lệ và lỗi. |
+
+[Bản đồ phân công](../README.md#ownership-map) · [Story](../spec.md#user-stories) · [Phụ thuộc](../README.md#dag)
+
+- Chờ [19](19-hoi-lam-ro-va-tiep-tuc.md), [21](21-kiem-chung-toan-bo-cau-tra-loi.md).
+- Ticket phụ thuộc trực tiếp gồm [25](25-xoa-hoi-thoai-va-checkpoint.md), [45](45-sao-luu-va-giu-nguon.md).
+- Đối chiếu UI và chức năng theo [§4](../reviews/ticket-ownership-audit.md#cap) với [52](52-ui-user.md), [55](55-ui-mobile.md).
+
+Nối thao tác tại Cài đặt 52 vào interface memory. Giữ lọc dữ liệu và kiểm xóa không trở lại khi ghi muộn.
+
 ## Tiêu chí nghiệm thu
 
 - [ ] Chỉ giữ vai trò công tác, đơn vị được nêu khác hồ sơ, sở thích trình bày và chủ đề hoặc văn bản đang theo dõi. Ghi khóa loại, giá trị, nguồn hội thoại và tin nhắn, thời điểm. Trùng khóa giữ lần cập nhật cuối.

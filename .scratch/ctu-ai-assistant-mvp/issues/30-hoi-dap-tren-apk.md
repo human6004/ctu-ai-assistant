@@ -16,6 +16,24 @@ User story: 1, 3, 35, 59, 63, 65, 66, 70, 87
 
 **Seam kiểm thử.** Seam 1. REST và SSE với adapter chat giả. Bổ trợ bằng cài APK trên thiết bị hoặc trình giả lập, mở lại ứng dụng và kiểm phiên.
 
+## Phân công và tích hợp
+
+| Trách nhiệm | Phạm vi |
+|---|---|
+| UI Owner | 51 khung, 52 chat, 55 cấu hình và chạm |
+| Backend/Domain Owner | 01 xác thực, 02 chat, 30 cấu hình và phiên Android |
+| Integration Owner | 30 nối Capacitor với REST/SSE của 01–02 |
+| Acceptance Owner | 30 · S1 + APK, đổi máy chủ, không chuyển bí mật cũ |
+| Dữ liệu và điều kiện kiểm | **Thử** · cài APK trên máy hoặc giả lập, adapter chat giả. |
+
+[Bản đồ phân công](../README.md#ownership-map) · [Story](../spec.md#user-stories) · [Phụ thuộc](../README.md#dag)
+
+- Chờ [02](02-hoi-dap-dau-tien.md).
+- Ticket phụ thuộc trực tiếp gồm [39](39-dong-bo-web-android.md).
+- Đối chiếu UI và chức năng theo [§4](../reviews/ticket-ownership-audit.md#cap) với [51](51-khung-ung-dung-va-dieu-huong.md), [52](52-ui-user.md), [55](55-ui-mobile.md).
+
+Dùng UI chung 55. Kiểm cài và mở lại APK, đổi máy chủ, ẩn quản trị, không mang token hoặc dữ liệu phiên cũ.
+
 ## Tiêu chí nghiệm thu
 
 - [ ] Cùng APK đổi được địa chỉ máy chủ thử mà không build lại, không chuyển thông tin xác thực cũ sang máy chủ khác. Địa chỉ lỗi báo rõ, không âm thầm kết nối đích khác.

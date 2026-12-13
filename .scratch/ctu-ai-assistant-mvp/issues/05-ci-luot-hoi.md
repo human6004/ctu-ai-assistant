@@ -16,6 +16,21 @@ User story: 3, 4, 119
 
 **Seam kiểm thử.** Seam 1. Chạy pytest cho đăng nhập và lượt hỏi qua HTTP/SSE. Từ P2 thêm seam 2 và 3 khi có. Lint, kiểm kiểu, import, dependency và build là kiểm tra bổ trợ.
 
+## Phân công và tích hợp
+
+| Trách nhiệm | Phạm vi |
+|---|---|
+| UI Owner | — |
+| Backend/Domain Owner | 05 quy trình CI, không thêm API |
+| Integration Owner | 05 nối OpenAPI, client, kiểm phụ thuộc và build |
+| Acceptance Owner | 05 · S1, thử phá hợp đồng. Bổ sung S2/S3 khi có |
+| Dữ liệu và điều kiện kiểm | **Thử** · CI và build thật, kho tạm. Không gọi cloud. |
+
+[Bản đồ phân công](../README.md#ownership-map) · [Story](../spec.md#user-stories) · [Phụ thuộc](../README.md#dag)
+
+- Chờ [02](02-hoi-dap-dau-tien.md).
+- Ticket phụ thuộc trực tiếp gồm [47](47-kiem-tra-quyen-va-an-toan.md).
+
 ## Tiêu chí nghiệm thu
 
 - [ ] Ca hợp lệ tạo được client khớp OpenAPI, vượt `ruff`, `mypy`, ESLint, pytest và `docker build` cho các image hiện có. Không đẩy image. Chạy `pip-audit`, `npm audit`, cấu hình Dependabot.

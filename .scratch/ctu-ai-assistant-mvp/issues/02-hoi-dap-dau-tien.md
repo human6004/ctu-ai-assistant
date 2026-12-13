@@ -16,6 +16,24 @@ User story: 2, 3, 4, 14, 34, 35, 36, 58, 70, 113
 
 **Seam kiểm thử.** Seam 1. HTTP và SSE thật qua proxy trên PostgreSQL testcontainers. Lắp adapter giả trả kịch bản hợp lệ, lỗi, chậm và nội dung không an toàn. Không thay cả AI, không dựng Graph Release giả.
 
+## Phân công và tích hợp
+
+| Trách nhiệm | Phạm vi |
+|---|---|
+| UI Owner | 52 chat, 51 khung |
+| Backend/Domain Owner | 02 hội thoại và run P1 |
+| Integration Owner | 02 chat → REST/SSE |
+| Acceptance Owner | 02 · S1 + Web, một run, lưu rồi phát |
+| Dữ liệu và điều kiện kiểm | Nền · hội thoại thử, cấu hình 02. |
+
+[Bản đồ phân công](../README.md#ownership-map) · [Story](../spec.md#user-stories) · [Phụ thuộc](../README.md#dag)
+
+- Chờ [01](01-dang-nhap-web.md).
+- Ticket phụ thuộc trực tiếp gồm [03](03-mo-hinh-local.md), [04](04-noi-lai-va-huy.md), [05](05-ci-luot-hoi.md), [10](10-kich-hoat-va-rollback-release.md), [30](30-hoi-dap-tren-apk.md), [51](51-khung-ung-dung-va-dieu-huong.md).
+- Đối chiếu UI và chức năng theo [§4](../reviews/ticket-ownership-audit.md#cap) với [51](51-khung-ung-dung-va-dieu-huong.md), [52](52-ui-user.md), [55](55-ui-mobile.md).
+
+Khóa tin nhắn và GET khi đã biết run thuộc luồng nền. 04 bổ sung chống trùng khi tạo và đối soát khi chưa biết ID. 29 mở rộng ngữ cảnh phiên cho 18.
+
 ## Tiêu chí nghiệm thu
 
 - [x] Mọi vai trò tạo được hội thoại riêng. POST với `Idempotency-Key` trả `202` và `run_id`. Không nhận chủ sở hữu, thread hay đích từ client. Ghi tuần tự cùng thread.

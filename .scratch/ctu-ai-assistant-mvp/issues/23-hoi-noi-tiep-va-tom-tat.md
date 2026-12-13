@@ -16,6 +16,22 @@ User story: 10, 11, 18, 21, 22, 52, 57, 58
 
 **Seam kiểm thử.** Seam 1, REST + SSE. Dùng hội thoại ngắn và dài vượt cửa sổ ngữ cảnh thử, hai release có căn cứ khác nhau, adapter giả cho tóm tắt và viết lại. So sánh trích dẫn, giả định và câu hỏi làm rõ.
 
+## Phân công và tích hợp
+
+| Trách nhiệm | Phạm vi |
+|---|---|
+| UI Owner | 52 hỏi nối tiếp |
+| Backend/Domain Owner | 23 ngữ cảnh trong thread và tóm tắt |
+| Integration Owner | 23 nối lịch sử đã kiểm quyền vào lượt mới |
+| Acceptance Owner | 23 · S1, vượt cửa sổ, đổi release, truy xuất lại |
+| Dữ liệu và điều kiện kiểm | **Thử** · hội thoại ngắn và dài. Giả lập tóm tắt, viết lại. |
+
+[Bản đồ phân công](../README.md#ownership-map) · [Story](../spec.md#user-stories) · [Phụ thuộc](../README.md#dag)
+
+- Chờ [19](19-hoi-lam-ro-va-tiep-tuc.md), [21](21-kiem-chung-toan-bo-cau-tra-loi.md).
+- Ticket phụ thuộc trực tiếp gồm [25](25-xoa-hoi-thoai-va-checkpoint.md).
+- Đối chiếu UI và chức năng theo [§4](../reviews/ticket-ownership-audit.md#cap) với [52](52-ui-user.md).
+
 ## Tiêu chí nghiệm thu
 
 - [ ] Lượt nối tiếp được viết lại thành câu độc lập từ tóm tắt và các lượt vừa cửa sổ ngữ cảnh của profile. Giữ `user_facts` kèm lượt cung cấp, kể cả dữ kiện vừa làm rõ. Không hỏi lại dữ kiện đã biết.

@@ -16,6 +16,25 @@ User story: 37, 38, 41, 45, 73, 74, 75, 76, 94, 105, 107, 108, 109, 111
 
 **Seam kiểm thử.** Seam 2 dùng các mẫu thật được phép, PostgreSQL và Neo4j thật, kho tệp cô lập. So báo cáo với tệp và đoạn nguồn tương ứng. Adapter embedding giả dùng để kiểm chạy lại, tích hợp local thật ở 14.
 
+## Phân công và tích hợp
+
+| Trách nhiệm | Phạm vi |
+|---|---|
+| UI Owner | 53 đối chiếu qua 34 |
+| Backend/Domain Owner | 13 ánh xạ, định danh và lịch sử đơn vị |
+| Integration Owner | 13 nối adapter với kế hoạch dựng và nguồn |
+| Acceptance Owner | 13 · S2, đánh số lại, nguyên văn, hash, `org_id` và lịch sử |
+| Dữ liệu và điều kiện kiểm | **Thật** · mẫu và quy ước đã bàn giao. Có thể giả lập embedding. |
+
+[Bản đồ phân công](../README.md#ownership-map) · [Story](../spec.md#user-stories) · [Phụ thuộc](../README.md#dag)
+
+- Chờ [08](08-doi-chieu-quan-he-phap-ly.md), [12](12-tiep-nhan-snapshot-that.md).
+- Ticket phụ thuộc trực tiếp gồm [14](14-nghiem-thu-p2-tren-tap-that.md), [41](41-phat-hanh-sua-doi-that.md).
+- Đối chiếu UI và chức năng theo [§4](../reviews/ticket-ownership-audit.md#cap) với [53](53-ui-legal-officer.md).
+- Phối hợp ngoài DAG với [36](36-co-cau-va-dau-moi.md).
+
+Đối chiếu định danh, đánh số lại, tác động, hash, `org_id` và lịch sử trên nguồn thật. Tách phần chưa có mẫu của luồng 36.
+
 ## Tiêu chí nghiệm thu
 
 - [ ] Đối chiếu được văn bản có và không có điều khoản, quyết định ban hành kèm theo, phụ lục, bảng và biểu mẫu theo phạm vi bàn giao. Định vị trích dẫn khớp văn bản, phiên bản, nguyên văn và nguồn. Mẫu thiếu phải ghi rõ giới hạn.

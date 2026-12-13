@@ -16,6 +16,22 @@ User story: 5, 6, 7, 8, 38, 39, 45
 
 **Seam kiểm thử.** Seam 3 kiểm bảng thời gian trên căn cứ cấu trúc. Seam 1 kiểm hỏi đáp với release fixture, adapter mô hình giả và ngày hỏi kiểm soát được. Đối chiếu nguyên văn và phiên bản đã lưu.
 
+## Phân công và tích hợp
+
+| Trách nhiệm | Phạm vi |
+|---|---|
+| UI Owner | 52 ngày và căn cứ |
+| Backend/Domain Owner | 17 hiệu lực, phiên bản và chuyển tiếp |
+| Integration Owner | 17 nối ngày xét với Citation và cảnh báo |
+| Acceptance Owner | 17 · S3+S1, hai mốc, biên chưa rõ, đọc lại |
+| Dữ liệu và điều kiện kiểm | **Thử** · thời điểm có kiểm soát và release thử. |
+
+[Bản đồ phân công](../README.md#ownership-map) · [Story](../spec.md#user-stories) · [Phụ thuộc](../README.md#dag)
+
+- Chờ [08](08-doi-chieu-quan-he-phap-ly.md), [11](11-tra-truc-tiep-co-trich-dan.md).
+- Ticket phụ thuộc trực tiếp gồm [18](18-doi-tuong-va-xung-dot.md), [32](32-tra-cuu-va-mo-nguon.md).
+- Đối chiếu UI và chức năng theo [§4](../reviews/ticket-ownership-audit.md#cap) với [52](52-ui-user.md).
+
 ## Tiêu chí nghiệm thu
 
 - [ ] Ưu tiên ngày áp dụng người dùng nêu, sau đó `event_date`, mặc định ngày hỏi. Đổi ngày ban hành, ngày ghi nhận hoặc ngày kích hoạt release không tự đổi mốc xét.

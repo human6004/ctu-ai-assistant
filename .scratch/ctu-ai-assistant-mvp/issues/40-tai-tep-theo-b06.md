@@ -16,6 +16,24 @@ User story: 72, 76, 77, 87, 105, 106
 
 **Seam kiểm thử.** Seam 1. Dùng tệp thật đã được phép trong môi trường nghiệm thu cô lập, tài khoản ba vai trò, ca sai loại, sai tên và quá kích thước theo quy định được cung cấp.
 
+## Phân công và tích hợp
+
+| Trách nhiệm | Phạm vi |
+|---|---|
+| UI Owner | 53 chọn tệp và theo dõi bàn giao |
+| Backend/Domain Owner | 40 tiếp nhận, kiểm tệp và quyền. 33 khai báo |
+| Integration Owner | 40 nối upload với files, khai báo và kết quả bàn giao |
+| Acceptance Owner | 40 · S1 + Web, tệp sai, quyền, hash và lỗi |
+| Dữ liệu và điều kiện kiểm | **Thật** · B-06, tệp được phép và quy ước nhận tệp. |
+
+[Bản đồ phân công](../README.md#ownership-map) · [Story](../spec.md#user-stories) · [Phụ thuộc](../README.md#dag)
+
+- Chờ [33](33-khai-bao-van-ban.md).
+- Ticket phụ thuộc trực tiếp gồm [41](41-phat-hanh-sua-doi-that.md).
+- Đối chiếu UI và chức năng theo [§4](../reviews/ticket-ownership-audit.md#cap) với [53](53-ui-legal-officer.md).
+
+Chờ xác nhận. Nối biểu mẫu 53 vào files và khai báo 33. Kiểm loại, tên, kích thước, đường dẫn, quyền và hash, không tự OCR.
+
 ## Tiêu chí nghiệm thu
 
 - [ ] Chỉ LEGAL_OFFICER hoặc ADMIN tải được. Kiểm quyền, loại, kích thước, tên và đường dẫn trước lưu. Từ chối tệp không hợp lệ, không ghi đè hay để xuất hiện bản ghi thành công giả.
