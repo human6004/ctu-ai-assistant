@@ -32,3 +32,13 @@ export async function enterAccount(page: Page, email: string, secret = password)
   await page.getByLabel("Mật khẩu", { exact: true }).fill(secret);
   await signIn(page).click();
 }
+
+export async function enterAndAccept(page: Page, email: string) {
+  await enterAccount(page, email);
+  await page.getByRole("button", { name: "Tôi đồng ý", exact: true }).click();
+}
+
+export async function signInAndAccept(page: Page, email: string) {
+  await page.goto("/");
+  await enterAndAccept(page, email);
+}

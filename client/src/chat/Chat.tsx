@@ -1,26 +1,40 @@
 import { useEffect, useRef, useState, type RefObject, type SubmitEvent } from "react";
 import {
-  ArrowUp, BookOpen, CircleAlert, LoaderCircle, MessageCircle,
-  PencilLine, RefreshCw, Sparkles,
+  Activity, ArrowUp, BookOpen, CalendarDays, CircleAlert, LoaderCircle, MessageCircle,
+  PencilLine, RefreshCw, Sparkles, Square, ThumbsDown,
 } from "lucide-react";
 import type { AccountProps } from "../account/Account";
+import { SessionViews } from "../app/sessionViews";
 import { Stars } from "../app/Stars";
 import { StateView } from "../app/StateView";
+import { uiPreview } from "../app/preview";
+import { formatDate } from "../app/date";
+import { normalizeHashPath } from "../app/navigation";
+import { AssistantAuthor, SampleCitationLink } from "./AnswerParts";
+import { FeedbackDialog } from "./FeedbackDialog";
 import * as chat from "../transport/chat";
 import { ProfileUnavailable, Unauthorized } from "../transport/session";
 import "./chat.css";
 
 const stages: Record<chat.Stage, string> = {
-  understanding: "Đang tìm hiểu câu hỏi…",
-  generating: "Đang soạn câu trả lời…",
-  verifying: "Đang kiểm tra câu trả lời…",
+  understanding: "Tìm hiểu câu hỏi",
+  generating: "Soạn câu trả lời",
+  verifying: "Kiểm tra câu trả lời",
 };
 
-type Line = Pick<chat.Message, "role" | "text" | "status" | "execution"> & { id: string };
+export const normalizeTitle = (text: string) => text.trim().replace(/\s+/gu, " ");
+const questionTitle = (question: string) => [...normalizeTitle(question)].slice(0, 64).join("");
+export const titleOf = (item: chat.Conversation) => item.title || "Hội thoại trống";
+
+type Line = Pick<chat.Message, "role" | "text" | "status" | "execution" | "run_id">
+  & Partial<Pick<chat.Message, "question_standalone" | "release_id" | "as_of">>
+  & { id: string; steps?: chat.Stage[] };
 type Issue = { text: string; reload: boolean; blocking?: boolean };
+type FeedbackSelection = { conversationId: string; question: Line; answer: Line };
 
 export type ChatController = {
   list: chat.Conversation[];
+  listError?: string;
   active?: chat.Conversation;
   lines: Line[];
   draft: string;
@@ -41,65 +55,173 @@ export type ChatController = {
 
 export function useChat(
   { user, onChange, onExit }: AccountProps,
-  enabled: boolean,
+  view: "chat" | "history" | null,
   onSelectDone?: (focusTarget?: HTMLElement | null) => void,
 ): ChatController {
   const [list, setList] = useState<chat.Conversation[]>([]);
+  const [listError, setListError] = useState<string>();
   const [active, setActive] = useState<chat.Conversation>();
   const [lines, setLines] = useState<Line[]>([]);
   const [draft, setDraft] = useState("");
   const [progress, setProgress] = useState("");
-  const [loading, setLoading] = useState(enabled);
+  const [loading, setLoading] = useState(!!view);
   const [sending, setSending] = useState(false);
   const [issue, setIssue] = useState<Issue>();
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const transcriptRef = useRef<HTMLDivElement>(null);
+  // Reading another conversation cancels only the previous read.
+  const operation = useRef<{
+    controller: AbortController;
+    creationKey?: string;
+    conversationId?: string;
+    runId?: string;
+    phase: "creating" | "known" | "sending" | "accepted" | "running" | "completed" | "unconfirmed" | "disconnected";
+  } | null>(null);
+  const previousView = useRef<{id: string; lines: Line[]} | null>(null);
+  const revision = useRef(0);
+  const target = useRef<string | null>(null);
+  const known = useRef(new Map<string, chat.Conversation>());
+  const uncertain = useRef(new Set<string>());
   const current = useRef<AbortController | null>(null);
-  const retry = useRef<{ question: string; key: string } | null>(null);
-  const initialized = useRef(false);
+  const retry = useRef<{ destination: string; question: string; key: string } | null>(null);
+  const [conversationViews] = useState(() => new SessionViews((id): id is string =>
+    typeof id === "string" && /^[0-9a-f-]{36}$/i.test(id)));
+  const chatInitialized = useRef(false);
 
-  function select(conversation?: chat.Conversation) {
-    history.replaceState({ conversation: conversation?.conversation_id ?? null }, "");
+  function restoreConversationId() {
+    const id = conversationViews.get(history.state?.creationKey);
+    return id && known.current.has(id) ? id : history.state?.conversation;
+  }
+
+  function unresolved() {
+    revision.current++;
+    retry.current = null;
+    setActive(undefined);
+    target.current = null;
+    setLines([]);
+    setProgress("");
+    setDraft("");
+    setIssue({text: "Chưa thể xác định hội thoại. Hãy thử đọc lại hoặc chọn từ Lịch sử.", reload:true, blocking:true});
+  }
+
+  function select(conversation?: chat.Conversation, push = false) {
+    const id = conversation?.conversation_id;
+    const ref = history.state?.creationKey ?? history.state?.chatView;
+    let chatView = ref;
+    if (id && conversationViews.get(ref) !== id) {
+      chatView = conversationViews.save(id);
+      void conversationViews.flush(chatView);
+    }
+    const state = id ? { conversation: id, chatView } : { conversation: null };
+    if (push && restoreConversationId() !== state.conversation) {
+      history.pushState(state, "");
+    } else {
+      history.replaceState(state, "");
+    }
+    target.current = state.conversation;
     setActive(conversation);
   }
 
   function begin() {
     current.current?.abort();
     current.current = new AbortController();
-    setIssue(undefined);
     return current.current.signal;
   }
 
-  function failure(error: unknown, reload: boolean, blocking = false) {
+  function handleChatError(error: unknown) {
     if (error instanceof ProfileUnavailable) onChange(error);
     else if (error instanceof Unauthorized) onExit(error.message);
-    else setIssue({
-      text: error instanceof Error ? error.message : "Không thể kết nối.",
-      reload,
-      blocking,
-    });
+    else return error instanceof Error ? error.message : "Không thể kết nối.";
+  }
+
+  async function refreshList(signal: AbortSignal, blockChat = false) {
+    try {
+      const recent = await chat.conversations(user.id, signal);
+      if (signal.aborted) return;
+      setListError(undefined);
+      for (const item of recent) known.current.set(item.conversation_id, item);
+      setList(recent);
+      return recent;
+    } catch (error) {
+      if (signal.aborted) return;
+      const text = handleChatError(error);
+      if (!text) return;
+      setListError(text);
+      if (blockChat) setIssue({ text, reload: true, blocking: true });
+    }
   }
 
   async function open(selected?: chat.Conversation) {
+    const listOnly = !selected && view === "history";
+    const switching = !!selected && view === "chat" && !issue?.blocking;
     onSelectDone?.();
     const signal = begin();
     setLoading(true);
-    setDraft("");
-    setLines([]);
-    retry.current = null;
+    if (!listOnly) {
+      revision.current++;
+      chatInitialized.current = true;
+      setIssue(undefined);
+      setDraft("");
+      setProgress("");
+      setLines([]);
+      retry.current = null;
+    }
     try {
       if (!selected) {
-        const recent = await chat.conversations(user.id, signal);
-        if (signal.aborted) return;
-        setList(recent);
-        const remembered = history.state?.conversation;
+        if (!listOnly) setActive(undefined);
+        const pending = history.state?.creationKey;
+        const ref = pending ?? history.state?.chatView;
+        if (!listOnly && ref && !operation.current && !conversationViews.get(ref)) {
+          const recovered = await conversationViews.restore(ref);
+          if (signal.aborted || (history.state?.creationKey ?? history.state?.chatView) !== ref) return;
+          if (pending && !recovered) {
+            unresolved();
+            await refreshList(signal);
+            return;
+          }
+          // A legacy route alone does not identify the login. Without an
+          // authorized view, verify membership through the existing list.
+          if (recovered && (pending || recovered === history.state?.conversation) && !known.current.has(recovered)) {
+            known.current.set(recovered, { conversation_id: recovered, updated_at: "" });
+          }
+        }
+        const currentId = !listOnly && restoreConversationId();
+        const verified = currentId && known.current.get(currentId);
+        const recent = verified ? list : await refreshList(signal, !listOnly);
+        if (!recent || signal.aborted) return;
+        if (listOnly || normalizeHashPath(window.location.hash) !== "/chat") {
+          // A delayed list response must not replace another page's history state.
+          if (!listOnly) chatInitialized.current = false;
+          if (!active && issue?.blocking) setIssue(undefined);
+          return;
+        }
+        const remembered = restoreConversationId();
         selected = remembered === null ? undefined :
-          recent.find(item => item.conversation_id === remembered) ?? recent[0];
+          known.current.get(remembered);
+        if (!selected && (remembered || history.state?.creationKey)) {
+          setIssue({text: "Chưa thể xác định hội thoại. Hãy thử đọc lại.", reload:true, blocking:true});
+          return;
+        }
       }
-      select(selected);
+      select(selected, switching);
       if (selected) {
+        // Ticket 01 serializes requests under a session lock. While POST holds
+        // it, render the last completed view from this mount only.
+        if (operation.current && previousView.current?.id === selected.conversation_id) {
+          setLines(previousView.current.lines);
+          return;
+        }
         const saved = await chat.messages(user.id, selected.conversation_id, signal);
         if (signal.aborted) return;
+        if (!selected.title && saved[0]?.role === "user") {
+          const item = {...selected, title: questionTitle(saved[0].text)};
+          known.current.set(item.conversation_id, item);
+          setActive(item);
+          setList(previous => [item, ...previous.filter(c => c.conversation_id !== item.conversation_id)]);
+        }
+        if (uncertain.current.has(selected.conversation_id)) {
+          setIssue({text: "Chưa xác nhận lượt gửi. Chỉ tải lại bản lưu.", reload: true});
+        }
         setLines(saved.map(item => ({ ...item, id: item.message_id })));
         if (saved.some(line => line.execution === "running")) {
           setIssue({
@@ -110,24 +232,83 @@ export function useChat(
         }
       }
     } catch (error) {
-      if (!signal.aborted) failure(error, true, true);
+      if (signal.aborted) return;
+      const text = handleChatError(error);
+      if (text) setIssue({ text, reload: true, blocking: true });
     } finally {
-      if (!signal.aborted) setLoading(false);
+      if (!signal.aborted) {
+        current.current = null;
+        setLoading(false);
+      }
     }
   }
 
   useEffect(() => {
-    if (!enabled || initialized.current) return;
-    initialized.current = true;
-    void open();
-  }, [enabled, user.id]);
+    if (view && !chatInitialized.current) void open();
+  }, [view, user.id]);
 
-  useEffect(() => () => current.current?.abort(), [user.id]);
+  useEffect(() => {
+    if (view !== "chat") return;
+    function restore(event?: PopStateEvent) {
+      if (normalizeHashPath(window.location.hash) !== "/chat") return;
+      const id = restoreConversationId();
+      if (id === undefined) {
+        if (active) select(active);
+      } else if (id === null) {
+        const pending = history.state?.creationKey;
+        if (pending && pending === operation.current?.creationKey) {
+          if (target.current !== null) {
+            current.current?.abort();
+            target.current = null;
+            setActive(undefined);
+            setLines([]);
+            setDraft("");
+            setLoading(false);
+            setIssue(undefined);
+            setProgress("Đang tạo hội thoại…");
+          }
+        } else if (pending) {
+          if (!issue?.blocking) {
+            current.current?.abort();
+            setLoading(false);
+            unresolved();
+          }
+        } else if (active || (event && issue?.blocking)) startNew();
+      } else if (id !== active?.conversation_id) {
+        const owned = known.current.get(id);
+        if (owned) void open(owned);
+        else if (active || loading || target.current) {
+          // An older entry may belong to another login. Never substitute
+          // the open conversation, even when the current list loaded.
+          current.current?.abort();
+          setLoading(false);
+          unresolved();
+        } else if (!issue) {
+          setIssue({ text: "Chưa thể xác định hội thoại. Đang ở cuộc trò chuyện mới.", reload: true });
+        }
+      }
+    }
+    // The initial read may have started in the previous effect, before
+    // React renders loading=true. A popstate still interrupts it immediately.
+    if (!loading && (!current.current || current.current.signal.aborted)) restore();
+    window.addEventListener("popstate", restore);
+    return () => window.removeEventListener("popstate", restore);
+  }, [view, loading, sending, active, list, listError, issue]);
+
+  useEffect(() => () => {
+    current.current?.abort();
+    operation.current?.controller.abort();
+    previousView.current = null;
+    operation.current = null;
+    known.current.clear();
+    uncertain.current.clear();
+    conversationViews.invalidate();
+  }, [user.id]);
 
   useEffect(() => {
     const log = transcriptRef.current;
     if (log) log.scrollTop = log.scrollHeight;
-  }, [lines, progress]);
+  }, [lines, progress, view]);
 
   useEffect(() => {
     const field = inputRef.current;
@@ -137,11 +318,16 @@ export function useChat(
   }, [draft]);
 
   function startNew() {
+    if (active && lines.length && !sending) previousView.current = {id: active.conversation_id, lines};
+    revision.current++;
+    chatInitialized.current = true;
     onSelectDone?.(inputRef.current);
     current.current?.abort();
     retry.current = null;
+    setLoading(false);
+    setProgress("");
     setIssue(undefined);
-    select();
+    select(undefined, view === "chat" && !!active);
     setLines([]);
     setDraft("");
     inputRef.current?.focus();
@@ -151,30 +337,72 @@ export function useChat(
     event.preventDefault();
     const question = draft.trim();
     if (!question || sending || loading || issue?.blocking) return;
-    const signal = begin();
+    const op: NonNullable<typeof operation.current> = {
+      controller: new AbortController(),
+      creationKey: active ? undefined : crypto.randomUUID(),
+      phase: active ? "known" : "creating",
+    };
+    if (operation.current) return;
+    operation.current = op;
+    const startRevision = revision.current;
+    const { signal } = op.controller;
+    let destination = active?.conversation_id;
+    const visible = () => operation.current === op && startRevision === revision.current && !signal.aborted &&
+      target.current === (destination ?? null);
+    setIssue(undefined);
     setSending(true);
-    setProgress("Đang gửi câu hỏi…");
-    let accepted = false;
+    setProgress(op.phase === "creating" ? "Đang tạo hội thoại…" : "Đang gửi câu hỏi…");
+    const { creationKey } = op;
     try {
+      if (creationKey) history.replaceState({ creationKey, conversation: null }, "");
+
       const conversation = active ?? await chat.createConversation(user.id, signal);
       if (signal.aborted) return;
-      select(conversation);
-      if (retry.current?.question !== question) retry.current = { question, key: crypto.randomUUID() };
+      destination = conversation.conversation_id;
+      op.conversationId = destination;
+      op.phase = "known";
+      known.current.set(destination, conversation);
+      if (creationKey && history.state?.creationKey === creationKey && normalizeHashPath(location.hash) === "/chat") {
+        select(conversation);
+      } else if (creationKey) {
+        // The pending entry may be several Back/Forward steps away.
+        conversationViews.bind(creationKey, destination);
+        void conversationViews.flush(creationKey);
+      }
+      if (retry.current?.destination !== destination || retry.current.question !== question) {
+        retry.current = { destination, question, key: crypto.randomUUID() };
+      }
+      op.phase = "sending";
+      if (target.current === destination) setProgress("Đang gửi câu hỏi…");
       const { run_id } = await chat.send(user.id, conversation.conversation_id, question, retry.current.key, signal);
       if (signal.aborted) return;
-      accepted = true;
+      op.runId = run_id;
+      op.phase = "accepted";
       retry.current = null;
-      const updated = { ...conversation, title: conversation.title || question.slice(0, 64) };
-      setActive(updated);
+      // The 202 carries only run_id. Show the acceptance time until the next history read.
+      const updated = {
+        ...conversation,
+        title: conversation.title || questionTitle(question),
+        updated_at: new Date().toISOString(),
+      };
+      known.current.set(destination, updated);
+      if (visible()) setActive(updated);
       setList(previous => [updated, ...previous.filter(c => c.conversation_id !== conversation.conversation_id)]);
-      setDraft("");
-      setLines(previous => [
+      if (visible()) setDraft("");
+      if (visible()) setLines(previous => [
         ...previous,
-        { id: `${run_id}:user`, role: "user", text: question, status: null, execution: "completed" },
+        { id: `${run_id}:user`, run_id, role: "user", text: question, status: null, execution: "completed" },
       ]);
-      setProgress("Đã gửi câu hỏi. Đang chờ Trợ lý…");
+      if (target.current === destination) setProgress("Đã gửi câu hỏi. Đang chờ Trợ lý…");
+      const steps: chat.Stage[] = [];
       await chat.follow(user.id, run_id, signal, item => {
-        if (item.event === "progress") setProgress(stages[item.stage]);
+        if (operation.current !== op || op.runId !== run_id || signal.aborted) return;
+        op.phase = item.event === "run.completed" ? "completed" : "running";
+        if (!visible()) return;
+        if (item.event === "progress") {
+          steps.push(item.stage);
+          setProgress(`Đang ${stages[item.stage].toLowerCase()}…`);
+        }
         if (item.event === "answer.delta") {
           setProgress("");
           setLines(previous => {
@@ -185,33 +413,53 @@ export function useChat(
             }
             return [
               ...previous,
-              { id: assistantId, role: "assistant", text: item.text, status: null, execution: "running" },
+              { id: assistantId, run_id, role: "assistant", text: item.text, status: null, execution: "running" },
             ];
           });
         }
         if (item.event === "run.completed") {
           const assistantId = `${run_id}:assistant`;
           setLines(previous => previous.map(line => line.id === assistantId
-            ? { ...line, status: item.status, execution: "completed" } : line));
+            ? { ...line, status: item.status, execution: "completed", steps } : line));
         }
       });
     } catch (error) {
-      if (!signal.aborted) failure(error, accepted, false);
+      if (signal.aborted) return;
+      const text = handleChatError(error);
+      if (!text) return;
+      const accepted = !!op.runId;
+      op.phase = accepted ? "disconnected" : "unconfirmed";
+      if (!accepted && destination) uncertain.current.add(destination);
+      if (visible()) {
+        if (!destination) unresolved();
+        else setIssue({ text: accepted ? text : text + " Chưa xác nhận lượt gửi.", reload: true });
+      }
+      // The server may have saved the first turn even if its 202 was lost.
+      if (!active && !accepted && destination) await refreshList(signal);
     } finally {
-      if (!signal.aborted) {
-        setProgress("");
+      if (operation.current === op) {
+        if (visible()) {
+          setProgress("");
+          inputRef.current?.focus();
+        }
+        operation.current = null;
         setSending(false);
-        inputRef.current?.focus();
+        if (op.conversationId && startRevision !== revision.current && target.current === op.conversationId
+          && normalizeHashPath(location.hash) === "/chat") {
+          const item = known.current.get(op.conversationId);
+          if (item) void open(item);
+        }
       }
     }
   }
 
   const busy = loading || sending;
   const blocked = Boolean(issue?.blocking);
-  const empty = !loading && !lines.length && !blocked;
+  const empty = !active && !busy && !lines.length && !blocked;
 
   return {
     list,
+    listError,
     active,
     lines,
     draft,
@@ -238,7 +486,7 @@ export function ChatRecents({
   controller: ChatController;
   collapsed: boolean;
 }) {
-  const { list, active, loading, busy, open, startNew } = controller;
+  const { list, listError, active, busy, open, startNew } = controller;
   return (
     <div className={collapsed ? "chat-recents-wrap compact" : "chat-recents-wrap"}>
       <button
@@ -256,17 +504,16 @@ export function ChatRecents({
         <>
           <p className="nav-group-label">Gần đây</p>
           <div className="recents">
-            {!list.length && !loading && <p>Chưa có hội thoại nào.</p>}
+            {!list.length && !busy && !listError && <p>Chưa có hội thoại nào.</p>}
             {list.map(item => (
               <button
                 type="button"
                 key={item.conversation_id}
-                disabled={busy}
                 aria-current={active?.conversation_id === item.conversation_id ? "true" : undefined}
                 onClick={() => void open(item)}
               >
                 <MessageCircle />
-                <span>{item.title || "Hội thoại trống"}</span>
+                <span>{titleOf(item)}</span>
               </button>
             ))}
           </div>
@@ -277,6 +524,7 @@ export function ChatRecents({
 }
 
 export function ChatMain({ controller }: { controller: ChatController }) {
+  const [feedback, setFeedback] = useState<FeedbackSelection>();
   const {
     active,
     lines,
@@ -294,6 +542,14 @@ export function ChatMain({ controller }: { controller: ChatController }) {
     open,
     submit,
   } = controller;
+
+  useEffect(() => { setFeedback(undefined); }, [active?.conversation_id, loading]);
+
+  function pairedQuestion(answer: Line) {
+    if (!answer.run_id) return;
+    const pair = lines.filter(line => line.run_id === answer.run_id);
+    if (pair.length === 2 && pair[0].role === "user" && pair[1] === answer) return pair[0];
+  }
 
   return (
     <div className="chat-shell">
@@ -328,18 +584,49 @@ export function ChatMain({ controller }: { controller: ChatController }) {
         ) : (
           <div className="transcript" ref={transcriptRef} role="log" aria-label="Tin nhắn">
             <div className="measure">
-              {lines.map(line => (
+              {active && !lines.length && !busy && <p>Hội thoại đã tạo, chưa có tin nhắn được xác nhận.</p>}
+              {lines.map(line => {
+                const question = line.role === "assistant" ? pairedQuestion(line) : undefined;
+                return (
                 <article className={line.role} key={line.id}>
-                  {line.role === "assistant" && <div className="author"><Stars />CTU AI Assistant</div>}
+                  {line.role === "assistant" && <AssistantAuthor />}
                   <p>{line.text}</p>
                   {line.status === "ABSTAINED" && line.role === "assistant" && <small>Ngoài phạm vi hỗ trợ</small>}
                   {line.status === "UNAVAILABLE" && line.role === "assistant" && <small>Nguồn hoặc mô hình chưa sẵn sàng</small>}
                   {line.execution === "failed" && <small>Không thể hoàn tất lượt hỏi này.</small>}
+                  {line.role === "assistant" && line.execution === "completed" && (
+                    <div className="answer-actions">
+                      {!!line.steps?.length && (
+                        <details>
+                          <summary aria-label="Xem tiến trình" title="Xem tiến trình"><Activity /></summary>
+                          <ol>{line.steps.map((step, index) => <li key={index}>{stages[step]}</li>)}</ol>
+                        </details>
+                      )}
+                      {line.as_of && (
+                        <details>
+                          <summary aria-label="Xem ngày xét" title={`Ngày xét ${formatDate(line.as_of)}`}><CalendarDays /></summary>
+                          <div>Ngày xét <time dateTime={line.as_of}>{formatDate(line.as_of)}</time></div>
+                        </details>
+                      )}
+                      {uiPreview && (active && question ? (
+                        <button type="button" onClick={() => setFeedback({ conversationId: active.conversation_id, question, answer: line })}>
+                          <ThumbsDown />Báo sai
+                        </button>
+                      ) : <small>Thiếu cặp hỏi đáp trong phần đã tải. Chưa thể phản hồi.</small>)}
+                    </div>
+                  )}
                 </article>
-              ))}
+              ); })}
               {progress && <p className="pending" role="status"><LoaderCircle className="spin" />{progress}</p>}
             </div>
           </div>
+        )}
+        {uiPreview && feedback && !loading && feedback.conversationId === active?.conversation_id && (
+          <FeedbackDialog
+            question={feedback.question.text}
+            answer={feedback.answer.text} standalone={feedback.answer.question_standalone}
+            release={feedback.answer.release_id} asOf={feedback.answer.as_of} onClose={() => setFeedback(undefined)}
+          />
         )}
         <div className="measure composer">
           {issue && !issue.blocking && (
@@ -376,9 +663,15 @@ export function ChatMain({ controller }: { controller: ChatController }) {
                   ? `${draft.length} / ${chat.maxQuestion}`
                   : <span className="hint">Enter để gửi · Shift + Enter để xuống dòng</span>}
               </span>
-              <button className="send" aria-label="Gửi câu hỏi" disabled={busy || !draft.trim() || blocked}>
-                {sending ? <LoaderCircle className="spin" /> : <ArrowUp />}
-              </button>
+              {sending && uiPreview ? (
+                <button type="button" className="send" aria-label="Dừng" title="Chưa hỗ trợ dừng lượt hỏi" disabled>
+                  <Square />
+                </button>
+              ) : (
+                <button className="send" aria-label="Gửi câu hỏi" disabled={busy || !draft.trim() || blocked}>
+                  {sending ? <LoaderCircle className="spin" /> : <ArrowUp />}
+                </button>
+              )}
             </div>
           </form>
           {empty ? (
@@ -397,6 +690,7 @@ export function ChatMain({ controller }: { controller: ChatController }) {
                   {label}
                 </button>
               ))}
+              {uiPreview && <SampleCitationLink />}
             </div>
           ) : (
             <p className="disclaimer">Thông tin từ Trợ lý chỉ mang tính tham khảo.</p>

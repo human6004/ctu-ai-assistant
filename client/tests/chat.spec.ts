@@ -1,12 +1,10 @@
 import { expect, type Page } from "@playwright/test";
-import { enterAccount, password, provision, signIn, test } from "./browser";
+import { enterAccount, password, provision, signIn, signInAndAccept, test } from "./browser";
 
 const input = (page: Page) => page.getByRole("textbox", { name: "Câu hỏi" });
 const thread = (page: Page) => page.getByRole("log", { name: "Tin nhắn" });
 async function openChat(page: Page, email: string) {
-  await page.goto("/");
-  await enterAccount(page, email);
-  await page.getByRole("button", { name: "Tôi đồng ý" }).click();
+  await signInAndAccept(page, email);
   await expect(input(page)).toBeVisible();
 }
 
@@ -195,7 +193,7 @@ test("Lượt cũ bị kẹt running không khóa vĩnh viễn ô nhập chat", 
   await expect(thread(page)).toContainText("Ngoài phạm vi hỗ trợ");
 });
 
-test("Đăng xuất xóa history.state để tài khoản sau mở đúng hội thoại gần nhất", async ({ page, email }) => {
+test("Đăng xuất xóa history.state để tài khoản sau tự chọn hội thoại", async ({ page, email }) => {
   const peer = provision();
   await openChat(page, peer);
   await input(page).fill("Xin chào");
@@ -211,5 +209,7 @@ test("Đăng xuất xóa history.state để tài khoản sau mở đúng hội 
   await expect(signIn(page)).toBeVisible();
   expect(await page.evaluate(() => history.state)).toBeNull();
   await enterAccount(page, peer);
+  await expect(thread(page)).toHaveCount(0);
+  await page.getByRole("navigation").getByRole("button", { name: "Xin chào" }).click();
   await expect(thread(page)).toContainText("Đại học Cần Thơ");
 });

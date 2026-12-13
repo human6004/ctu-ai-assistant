@@ -3,10 +3,12 @@ $ErrorActionPreference = 'Stop'
 $run = 'check-' + [guid]::NewGuid().ToString('N')
 $env:COMPOSE_PROJECT_NAME = "ctu01-$run"
 $env:CTU_PORT = '9443'
+$env:VITE_UI_PREVIEW = '1'
 $env:CTU_SECRET_DIR = "../.secrets/$run"
 $env:ADMIN_EMAIL = 'admin@example.org'
-# Both browser suites share a single loopback IP. API tests exercise the limits separately.
-$env:IP_LIMIT = '300'
+# Four browser suites share one loopback IP, including repeated reloads in Ticket 52.
+# API tests exercise the IP and account limits separately.
+$env:IP_LIMIT = '600'
 $env:ACCOUNT_LIMIT = '60'
 $env:WINDOW_SECONDS = '60'
 $env:FAILED_LIMIT = '5'

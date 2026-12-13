@@ -3,6 +3,7 @@ import type { UserProfile } from "../transport/session";
 export type Role = UserProfile["role"];
 export type RouteId = "chat" | "history" | "documents" | "account" | "legal" | "admin";
 export type NavGroup = "user" | "legal" | "admin";
+export const citationPath = "/documents/trich-dan";
 
 export type NavItem = {
   readonly id: RouteId;
@@ -41,8 +42,6 @@ export const NAV_ITEMS: readonly NavItem[] = [
     label: "Lịch sử",
     group: "user",
     roles: ["USER", "LEGAL_OFFICER", "ADMIN"],
-    plannedTicket: "Ticket 52",
-    summary: "Chưa có giao diện. Tìm kiếm, đổi tên, xuất và xóa lịch sử hội thoại thuộc Ticket 52.",
   },
   {
     id: "documents",
@@ -50,8 +49,6 @@ export const NAV_ITEMS: readonly NavItem[] = [
     label: "Tra cứu văn bản",
     group: "user",
     roles: ["USER", "LEGAL_OFFICER", "ADMIN"],
-    plannedTicket: "Ticket 52",
-    summary: "Chưa có giao diện. Tra cứu văn bản đã phát hành và xem căn cứ thuộc Ticket 52.",
   },
   {
     id: "account",
@@ -59,7 +56,6 @@ export const NAV_ITEMS: readonly NavItem[] = [
     label: "Tài khoản",
     group: "user",
     roles: ["USER", "LEGAL_OFFICER", "ADMIN"],
-    summary: "Cài đặt hồ sơ mở rộng và bộ nhớ dài hạn sẽ được bổ sung ở Ticket 52.",
   },
   {
     id: "legal",

@@ -1,6 +1,7 @@
 import {
   useEffect,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
   type MouseEvent,
@@ -23,7 +24,11 @@ import {
   X,
 } from "lucide-react";
 import { Account, roles, type AccountProps } from "../account/Account";
+import { SettingsPreview } from "../account/SettingsPreview";
 import { ChatMain, ChatRecents, useChat } from "../chat/Chat";
+import { HistoryPage, HistoryPreview } from "../chat/HistoryPage";
+import { Documents, createDocumentViews } from "../documents/Documents";
+import { uiPreview } from "./preview";
 import {
   groupedNavItems,
   isUserModeActive,
@@ -32,6 +37,7 @@ import {
 } from "./navigation";
 import { StateView } from "./StateView";
 import "./shell.css";
+import "./user.css";
 
 const ROUTE_ICONS: Record<RouteId, ReactNode> = {
   chat: <MessageSquare />,
@@ -80,21 +86,35 @@ export function AppShell(props: AccountProps) {
   const isChat = activeRouteId === "chat";
   const groups = groupedNavItems(user.role, userMode);
 
-  const chatController = useChat(props, isChat, focusTarget => {
+  const documentViews = useMemo(createDocumentViews, [user.id]);
+  useEffect(() => () => documentViews.invalidate(), [documentViews]);
+  const chatView = isChat || activeRouteId === "history" ? activeRouteId : null;
+  const chatController = useChat(props, chatView, focusTarget => {
     if (activeModal === "drawer") {
       closeModal(focusTarget ?? undefined);
     }
   });
 
   useEffect(() => {
-    const sync = () => setHash(window.location.hash);
+    const sync = () => {
+      // Discard legacy page data on every visit, even after a same-account login.
+      const foreign = ["documentResults", "completedCreation"].filter(key =>
+        history.state?.[key]);
+      if (foreign.length) {
+        const state = { ...history.state };
+        for (const key of foreign) delete state[key];
+        history.replaceState(state, "");
+      }
+      setHash(window.location.hash);
+    };
+    sync();
     window.addEventListener("hashchange", sync);
     window.addEventListener("popstate", sync);
     return () => {
       window.removeEventListener("hashchange", sync);
       window.removeEventListener("popstate", sync);
     };
-  }, []);
+  }, [user.id]);
 
   useEffect(() => {
     if (typeof window.matchMedia !== "function") return;
@@ -148,10 +168,15 @@ export function AppShell(props: AccountProps) {
     setActiveModal(current => (current === kind ? null : current));
   }
 
-  function navigate(path: string) {
+  function navigate(path: string, replace = false) {
     const nextHash = `#${path}`;
     if (window.location.hash !== nextHash) {
-      history.pushState(history.state, "", nextHash);
+      if (replace) history.replaceState(history.state, "", nextHash);
+      else {
+        const state = history.state ? { ...history.state } : null;
+        if (state && !path.startsWith("/documents")) delete state.documentView;
+        history.pushState(state, "", nextHash);
+      }
     }
     setHash(nextHash);
   }
@@ -283,18 +308,32 @@ export function AppShell(props: AccountProps) {
       if (item.id === "chat") {
         return <ChatMain controller={chatController} />;
       }
+      if (item.id === "history") {
+        return <HistoryPage controller={chatController} onChat={() => navigate("/chat")} />;
+      }
+      if (item.id === "documents") {
+        return uiPreview ? <Documents views={documentViews} hash={hash} navigate={navigate} /> : (
+          <div className="shell-page">
+            <section className="shell-card">
+              <StateView kind="empty" title="Chưa kết nối nguồn văn bản" icon={<BookOpen />}
+                description="Chưa thể tra cứu hoặc kiểm tra hiệu lực văn bản."
+                actions={<button className="btn-secondary" onClick={() => navigate("/chat")}>Về Hỏi đáp</button>} />
+            </section>
+          </div>
+        );
+      }
       if (item.id === "account") {
         return (
           <div className="shell-page">
-            <div className="shell-account-grid">
+            <div className={uiPreview ? "shell-account-grid" : "shell-stack"}>
               <section className="shell-card">
                 <Account {...props} />
+                <div className="account-history">
+                  <a className="user-link" href="#/history">Xem lịch sử hội thoại</a>
+                </div>
               </section>
-              <section className="shell-card shell-note-card">
-                <span className="state-badge">Chờ Ticket 52</span>
-                <h3>Cài đặt hồ sơ mở rộng và bộ nhớ dài hạn</h3>
-                <p>{item.summary}</p>
-              </section>
+              {uiPreview && <SettingsPreview />}
+              {uiPreview && <HistoryPreview account />}
             </div>
           </div>
         );
