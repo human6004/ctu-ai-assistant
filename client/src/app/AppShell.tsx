@@ -1,4 +1,6 @@
 import {
+  lazy,
+  Suspense,
   useEffect,
   useLayoutEffect,
   useMemo,
@@ -50,6 +52,18 @@ const ROUTE_ICONS: Record<RouteId, ReactNode> = {
 
 type ActiveModal = "drawer" | "account" | null;
 
+const loadLegal = uiPreview?.legal;
+const Legal = loadLegal && lazy(() => loadLegal().catch(() => ({
+  default: () => (
+    <div className="shell-page">
+      <section className="shell-card">
+        <StateView kind="error" title="Không tải được khu vực pháp chế"
+          actions={<button type="button" className="btn-secondary" onClick={() => location.reload()}>Thử lại</button>} />
+      </section>
+    </div>
+  ),
+})));
+
 function isBackdropClick(event: MouseEvent<HTMLDialogElement>) {
   if (event.target !== event.currentTarget) return false;
   const rect = event.currentTarget.getBoundingClientRect();
@@ -65,7 +79,7 @@ export function AppShell(props: AccountProps) {
   const { user } = props;
   const [hash, setHash] = useState(() => window.location.hash);
   const [collapsed, setCollapsed] = useState(false);
-  const [viewAsUser, setViewAsUser] = useState(false);
+  const [viewAsUser, setViewAsUser] = useState(() => history.state?.viewAsUser === true);
   const [activeModal, setActiveModal] = useState<ActiveModal>(null);
 
   const mainRef = useRef<HTMLElement>(null);
@@ -81,10 +95,21 @@ export function AppShell(props: AccountProps) {
   const modalOpen = activeModal !== null;
 
   const userMode = isUserModeActive(user.role, viewAsUser);
+  const userModeRef = useRef(userMode);
+  userModeRef.current = userMode;
   const resolution = resolveRoute(hash, user.role, userMode);
   const activeRouteId = resolution.kind === "allowed" ? resolution.item.id : null;
   const isChat = activeRouteId === "chat";
   const groups = groupedNavItems(user.role, userMode);
+
+  function syncUserModeState() {
+    const active = userModeRef.current;
+    if (active === (history.state?.viewAsUser === true)) return;
+    const state = { ...history.state };
+    if (active) state.viewAsUser = true;
+    else delete state.viewAsUser;
+    history.replaceState(state, "");
+  }
 
   const documentViews = useMemo(createDocumentViews, [user.id]);
   useEffect(() => () => documentViews.invalidate(), [documentViews]);
@@ -95,7 +120,12 @@ export function AppShell(props: AccountProps) {
     }
   });
 
+  // Chat can replace history.state in its own effect without changing the hash.
+  // Reconcile after useChat's effects so viewAsUser survives reload.
+  useEffect(syncUserModeState);
+
   useEffect(() => {
+    let mounted = true;
     const sync = () => {
       // Discard legacy page data on every visit, even after a same-account login.
       const foreign = ["documentResults", "completedCreation"].filter(key =>
@@ -107,12 +137,17 @@ export function AppShell(props: AccountProps) {
       }
       setHash(window.location.hash);
     };
+    const onPopState = () => {
+      sync();
+      queueMicrotask(() => { if (mounted) syncUserModeState(); });
+    };
     sync();
     window.addEventListener("hashchange", sync);
-    window.addEventListener("popstate", sync);
+    window.addEventListener("popstate", onPopState);
     return () => {
+      mounted = false;
       window.removeEventListener("hashchange", sync);
-      window.removeEventListener("popstate", sync);
+      window.removeEventListener("popstate", onPopState);
     };
   }, [user.id]);
 
@@ -336,6 +371,19 @@ export function AppShell(props: AccountProps) {
               {uiPreview && <HistoryPreview account />}
             </div>
           </div>
+        );
+      }
+      if (item.id === "legal" && Legal) {
+        return (
+          <Suspense fallback={
+            <div className="shell-page">
+              <section className="shell-card">
+                <StateView kind="loading" title="Đang tải khu vực pháp chế" />
+              </section>
+            </div>
+          }>
+            <Legal hash={hash} navigate={navigate} />
+          </Suspense>
         );
       }
       if (item.id === "admin") {
