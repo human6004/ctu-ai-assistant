@@ -1,0 +1,95 @@
+.sample-notice {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  padding: var(--space-3) var(--space-4);
+  border-radius: var(--radius-md);
+  background: var(--warning-soft);
+  border: 1px solid var(--warning-border);
+  font-size: var(--text-small);
+  color: var(--warning-ink);
+}
+.document-filters {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: var(--space-4);
+  margin-top: var(--space-5);
+}
+.document-filters label {
+  margin: 0;
+}
+.document-filters label:first-child {
+  grid-column: span 2;
+}
+.result-count {
+  color: var(--secondary);
+  font-size: var(--text-small);
+}
+.citation-preview .user {
+  margin: var(--space-6) 0;
+}
+.citation-preview h3 {
+  margin: var(--space-5) 0 var(--space-2);
+  font-size: var(--text-body);
+}
+.citation-link {
+  display: grid;
+  justify-content: start;
+  text-align: left;
+  width: 100%;
+  padding: var(--space-4);
+  margin-bottom: var(--space-3);
+  border: 1px solid var(--divider);
+  border-left: 3px solid var(--ctu-blue);
+  background: var(--canvas);
+  font-size: var(--text-small);
+  gap: var(--space-2);
+}
+.citation-link:hover {
+  border-color: var(--ctu-blue);
+}
+.citation-link span:last-child {
+  display: flex;
+  align-items: center;
+  color: var(--ctu-blue);
+  font-weight: var(--semibold);
+}
+.document-detail h2 {
+  margin-top: var(--space-1);
+}
+.document-detail h3 {
+  margin: var(--space-6) 0 var(--space-2);
+  font-size: var(--text-section);
+  color: var(--heading);
+}
+.doc-meta {
+  display: flex;
+  gap: var(--space-4) var(--space-10);
+  flex-wrap: wrap;
+  font-size: var(--text-small);
+  margin-bottom: var(--space-4);
+}
+.document-detail blockquote {
+  margin: var(--space-3) 0;
+  padding: var(--space-4) var(--space-5);
+  background: var(--rail);
+  border-left: 3px solid var(--ctu-blue);
+  border-radius: 0 var(--radius-sm) var(--radius-sm) 0;
+  line-height: 1.8;
+}
+.file-link {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  font-size: var(--text-small);
+  color: var(--ctu-blue);
+  text-underline-offset: 3px;
+}
+@media (max-width: 700px) {
+  .document-filters {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .document-filters label:first-child {
+    grid-column: auto;
+  }
+}

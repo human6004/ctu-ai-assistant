@@ -41,6 +41,17 @@ Sau khi chạy lệnh trên, đăng nhập và đồng ý xử lý dữ liệu �
 - Nội dung tin nhắn được mã hóa ở tầng ứng dụng. Giữ riêng khóa `.secrets/message_key` do script tạo và bảo quản cùng thông tin khôi phục môi trường. Mất hoặc thay khóa sẽ khiến lịch sử cũ không thể giải mã.
 - Cấu hình thử nghiệm PROPOSED gồm 2.000 ký tự mỗi câu, một worker API, `SSE_HEARTBEAT_SECONDS` mặc định 5 giây im lặng, `SSE_KEEP_SECONDS` mặc định 30 giây giữ sự kiện tạm sau khi kết thúc, `MODEL_TIMEOUT_SECONDS` mặc định 30 giây và `APP_TIMEZONE` mặc định `Asia/Ho_Chi_Minh`. Không lưu bản ghi SSE lâu dài và không giữ heartbeat trong bộ đệm phát lại. Danh sách hội thoại và tin nhắn giới hạn tạm ở 100/200 mục trước khi bổ sung phân trang cursor. Tiến trình có thể trôi qua rất nhanh khi dùng mẫu cố định.
 
+## Giao diện USER trên Web
+
+[Ticket 52](.scratch/ctu-ai-assistant-mvp/issues/52-ui-user.md) dùng lại Hỏi đáp, Lịch sử và Tài khoản của 01–02 trong khung 51. Lịch sử lọc theo tiêu đề trong danh sách của tài khoản đang đăng nhập. Dưới câu trả lời, chọn biểu tượng tiến trình để xem các bước SSE đã nhận trong phiên. Khi mở bản lưu, chọn biểu tượng lịch để xem ngày xét.
+
+**Xem trước khi phát triển.** Vite dev và `deploy/test-web.ps1` bật sẵn bản mẫu. Dùng `deploy/test-web.ps1` để kiểm thử trên project Compose riêng. Giữ mặc định `VITE_UI_PREVIEW=0` khi chạy thật.
+
+Để tự chạy bản mẫu, đặt `$env:VITE_UI_PREVIEW = '1'` trước khi chạy `deploy/start.ps1`. Cờ này chỉ cấu hình bản dựng giao diện. Nếu chưa cấu hình riêng, script vẫn dùng project Compose, volume và secrets mặc định. Hãy đặt riêng `COMPOSE_PROJECT_NAME`, `CTU_SECRET_DIR` và `CTU_PORT` cho môi trường thử. Đặt `VITE_UI_PREVIEW` về `0` và build lại để tắt bản mẫu.
+
+- Trong **Tra cứu văn bản**, chọn 01/QĐ-MẪU và so sánh 30/06/2025 với 01/07/2025. **Xem trích dẫn mẫu** mở một hội thoại minh họa riêng. Nguồn thật chưa kết nối.
+- Thao tác đổi tên, xuất, xóa lịch sử, báo sai, sửa thông tin công tác, xưng hô và xóa bộ nhớ chỉ cho xem trước. Đăng nhập, gửi câu hỏi, đổi mật khẩu và đăng xuất vẫn dùng API thật. Nút Dừng bị vô hiệu hóa cho đến Ticket 04.
+
 ## Kiểm thử ticket 01
 
 Cần Docker, uv với Python 3.12, Node.js 24 và npm. Các lệnh sau chạy từ gốc repo.
@@ -67,7 +78,7 @@ Ca `uv run pytest -k integration_security_events` đối soát riêng đầu ra 
 
 Các lệnh kiểm thử ở mục trên chạy cả hai ticket. Chạy riêng API hỏi đáp bằng `uv run pytest -q tests/api/test_conversations.py`. Bộ thử dựng image API từ Dockerfile, gắn adapter trong `tests/fakes` vào container thử, dùng Caddy và PostgreSQL testcontainers trên mạng riêng. Kịch bản chậm kiểm tra heartbeat, thứ tự trong hội thoại và việc lưu sau khi đóng kết nối. Các ca lỗi chủ động chặn ghi trên PostgreSQL thử. Không cần tải mô hình.
 
-[Kiểm thử Web](client/tests/chat.spec.ts) dùng cùng môi trường Playwright với Ticket 01. Riêng `test-web.ps1` cấp 300 yêu cầu/IP mỗi 60 giây vì các tài khoản thử dùng chung loopback. Hạn mức mặc định khi chạy Web vẫn là 120. [Ảnh nghiệm thu](.scratch/ctu-ai-assistant-mvp/evidence/02/) dùng tài khoản thử. Hợp đồng hiện có ở `/openapi.json`, các tuyến hỏi đáp có tiền tố `/api/v1` và yêu cầu phiên đã đồng ý xử lý dữ liệu.
+[Kiểm thử Web](client/tests/chat.spec.ts) dùng cùng môi trường Playwright với Ticket 01. Riêng `test-web.ps1` cấp 600 yêu cầu/IP mỗi 60 giây vì bốn bộ kiểm thử 01, 02, 51 và 52 dùng chung loopback. Hạn mức mặc định khi chạy Web vẫn là 120. [Ảnh nghiệm thu](.scratch/ctu-ai-assistant-mvp/evidence/02/) dùng tài khoản thử. Hợp đồng hiện có ở `/openapi.json`, các tuyến hỏi đáp có tiền tố `/api/v1` và yêu cầu phiên đã đồng ý xử lý dữ liệu.
 
 1. `POST /conversations` với `{}` tạo hội thoại. `GET /conversations` liệt kê hội thoại của mình.
 2. `POST /conversations/{conversation_id}/messages` với `{"question":"Trợ lý làm được gì?"}` và header `Idempotency-Key` trả `202` cùng `run_id`.

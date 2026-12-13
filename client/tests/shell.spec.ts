@@ -1,13 +1,11 @@
 import { expect, type Page } from "@playwright/test";
-import { enterAccount, provision, signIn, test, type TestRole } from "./browser";
+import { enterAccount, enterAndAccept, provision, signIn, signInAndAccept, test, type TestRole } from "./browser";
 
 const shot = (name: string) => `test-results/${name}`;
 
 async function signInAs(page: Page, role: TestRole) {
   const email = provision(role);
-  await page.goto("/");
-  await enterAccount(page, email);
-  await page.getByRole("button", { name: "Tôi đồng ý" }).click();
+  await signInAndAccept(page, email);
   await expect(page.getByRole("heading", { level: 1, name: "Hỏi đáp" })).toBeVisible();
   return email;
 }
@@ -42,7 +40,7 @@ test("Điều hướng theo 3 vai trò và chặn truy cập trực tiếp ngoà
   await nav.getByRole("link", { name: "Lịch sử" }).click();
   await expect(page.getByRole("heading", { level: 1, name: "Lịch sử" })).toBeVisible();
   await expect(nav.getByRole("link", { name: "Lịch sử" })).toHaveAttribute("aria-current", "page");
-  await expect(page.getByText("Chưa có giao diện · Ticket 52")).toBeVisible();
+  await expect(page.getByRole("main").getByText("Chưa có hội thoại nào.")).toBeVisible();
 
   await nav.getByRole("link", { name: "Tra cứu văn bản" }).click();
   await expect(page.getByRole("heading", { level: 1, name: "Tra cứu văn bản" })).toBeVisible();
@@ -330,9 +328,9 @@ test("Responsive 320–1440, thu gọn sidebar, ngăn kéo, bàn phím, focus v�
   // Drawer -> nav link -> focus returns to menuBtn + StateView mobile CSS & .btn-secondary contrast (B3)
   await menuBtn.click();
   await expect(drawer).toBeVisible();
-  await drawer.getByRole("link", { name: "Tra cứu văn bản" }).click();
+  await drawer.getByRole("link", { name: "Pháp chế" }).click();
   await expect(drawer).toHaveCount(0);
-  await expect(page.getByRole("heading", { level: 1, name: "Tra cứu văn bản" })).toBeVisible();
+  await expect(page.getByRole("heading", { level: 1, name: "Pháp chế" })).toBeVisible();
   await expect(menuBtn).toBeFocused();
   await expect(page.locator(".state-view")).toHaveCSS("padding-top", "20px");
   await expect(page.locator(".state-view")).toHaveCSS("padding-left", "8px");
@@ -403,8 +401,7 @@ test("Trạng thái lỗi tải chat và cách ly hoàn toàn giữa hai tài kh
 
   // Sign in as another USER account -> verify clean state
   const userEmail = provision("USER");
-  await enterAccount(page, userEmail);
-  await page.getByRole("button", { name: "Tôi đồng ý" }).click();
+  await enterAndAccept(page, userEmail);
   await expect(page.getByRole("heading", { level: 1, name: "Hỏi đáp" })).toBeVisible();
   await expect(page.locator("header")).toContainText(userEmail);
   await expect(page.locator("header")).toContainText("Cán bộ, giảng viên");

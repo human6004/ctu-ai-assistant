@@ -1,0 +1,56 @@
+[
+  {
+    "id": "phong-hop",
+    "published": true,
+    "title": "Quy định sử dụng phòng hội thảo",
+    "number": "01/QĐ-MẪU",
+    "issuer": "Trường Đại học Minh Họa",
+    "issued": "2024-01-15",
+    "unit": "Điều 4, khoản 2",
+    "file": "01-qd-mau.txt",
+    "example": {
+      "question": "Cần đặt phòng hội thảo trước bao lâu?",
+      "standalone": "Ngày 15/03/2025, đơn vị cần đăng ký sử dụng phòng hội thảo trước bao lâu?",
+      "answer": "Tại ngày xét, đơn vị cần gửi phiếu đăng ký trước ít nhất 05 ngày làm việc.",
+      "asOf": "2025-03-15",
+      "version": 1,
+      "release": "MẪU-2025"
+    },
+    "field": "Cơ sở vật chất",
+    "effective": "2024-02-01",
+    "versions": [
+      { "from": "2024-02-01", "quote": "Đơn vị gửi phiếu đăng ký sử dụng phòng hội thảo trước ít nhất 05 ngày làm việc." },
+      { "from": "2025-07-01", "amendment": "sua-doi", "quote": "Đơn vị gửi phiếu đăng ký sử dụng phòng hội thảo trước ít nhất 03 ngày làm việc." }
+    ]
+  },
+  {
+    "id": "sua-doi",
+    "published": true,
+    "title": "Sửa đổi quy định sử dụng phòng hội thảo",
+    "number": "02/QĐ-MẪU",
+    "issuer": "Trường Đại học Minh Họa",
+    "issued": "2025-06-10",
+    "unit": "Điều 1, khoản 1",
+    "file": "02-qd-mau.txt",
+    "field": "Cơ sở vật chất",
+    "effective": "2025-07-01",
+    "versions": [
+      { "from": "2025-07-01", "quote": "Sửa đổi khoản 2 Điều 4 của Quy định số 01/QĐ-MẪU như sau: “Đơn vị gửi phiếu đăng ký sử dụng phòng hội thảo trước ít nhất 03 ngày làm việc.”" }
+    ]
+  },
+  {
+    "id": "de-tai",
+    "published": true,
+    "title": "Hướng dẫn đăng ký đề tài nghiên cứu năm 2024",
+    "number": "03/HD-MẪU",
+    "issuer": "Viện Nghiên cứu Minh Họa",
+    "issued": "2023-12-15",
+    "unit": "Điều 2, khoản 1",
+    "field": "Nghiên cứu khoa học",
+    "effective": "2024-01-01",
+    "expiredFrom": "2025-01-01",
+    "versions": [
+      { "from": "2024-01-01", "quote": "Nhóm nghiên cứu gửi thuyết minh đề tài kèm kế hoạch thực hiện cho đơn vị chủ trì." }
+    ]
+  }
+]

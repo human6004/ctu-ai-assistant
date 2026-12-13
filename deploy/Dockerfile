@@ -23,6 +23,7 @@ RUN npm run generate
 COPY client/index.html client/tsconfig.json ./
 COPY client/src src
 COPY client/public public
+ARG VITE_UI_PREVIEW=0
 RUN npm run build
 
 FROM caddy:2-alpine AS proxy

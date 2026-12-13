@@ -1,6 +1,6 @@
 # 52: Giao diện USER
 
-Status: needs-triage
+Status: done
 
 Blocked by: 51
 
@@ -8,7 +8,7 @@ Giai đoạn: UI First · [Quy ước UI-only](../README.md#ui-only)
 
 User story: 2–5, 29, 32, 41–46, 48, 51, 54, 55, 58, 62, 63, 67–70
 
-**Chưa đủ điều kiện mở 55.** Đã có UI và bằng chứng trên nhánh Ticket 52. [Các lỗi còn mở](#review-52) cần xử lý khi thiết kế lại trạng thái. Kết luận nghiệm thu cũ trong Comments chỉ phản ánh từng lần kiểm.
+**UI Acceptance: PASS · Functional Acceptance: DEFERRED.** Đủ điều kiện bàn giao giao diện USER cho 55 theo phạm vi UI First (6/6 tiêu chí gốc, 8/8 nhóm giao diện, E1–E7 đã xử lý trong giới hạn 01–02 và fixture cô lập). Nghiệm thu tích hợp đầy đủ chờ 04, 22, 28, 29. Kết luận nghiệm thu cũ trong Comments chỉ phản ánh từng lần kiểm.
 
 ## Mục tiêu
 
@@ -69,12 +69,12 @@ Tách phiên, mục đang xem và thao tác gửi. Mỗi tab chỉ gửi một l
 
 ## Tiêu chí nghiệm thu
 
-- [ ] Dùng luồng [02](02-hoi-dap-dau-tien.md) gửi “Trợ lý làm được gì?”, xem tiến trình, đọc câu trả lời, chuyển hội thoại rồi tải lại đúng bản lưu. Khi mất SSE, tải lại lịch sử không gửi lại câu hỏi. Khi nguồn chưa sẵn sàng, giữ cảnh báo và không hiện căn cứ mẫu.
-- [ ] Lọc cục bộ theo tiêu đề và mở đúng hội thoại của mình trong danh sách đã tải. Trên bản mẫu, xem được lựa chọn đổi tên, xuất, xóa và nội dung chia sẻ khi báo sai. Thông báo nêu rõ chỉ lượt được chọn sẽ tới LEGAL_OFFICER hoặc ADMIN. Không báo đã gửi, dừng, xuất hay xóa khi chưa có API.
-- [ ] Lọc văn bản mẫu đã phát hành theo từ khóa, số hiệu, lĩnh vực, hiệu lực và ngày xét. Mở kết quả rồi quay lại giữ bộ lọc. Không tạo lượt chat hoặc lộ văn bản đang rà soát.
-- [ ] Từ kết quả và trích dẫn mẫu, mở đúng điều khoản, phiên bản, nguyên văn, tên, số hiệu, cơ quan, ngày ban hành, hiệu lực tại ngày xét và văn bản sửa đổi. Đổi ngày tra cứu không đổi trích dẫn cũ. Thiếu tệp gốc thì nêu rõ, không tạo liên kết hỏng.
-- [ ] Hồ sơ hiện đúng tài khoản, đổi mật khẩu và đăng xuất vẫn theo 01. Đơn vị, chức danh và cách xưng hô mẫu có ghi chú chưa thể lưu. Xem danh sách và lựa chọn xóa bộ nhớ mẫu trong Cài đặt. Không có bộ chọn vai trò hay công tắc ghi nhớ.
-- [ ] Phân biệt đang tải, chưa có lịch sử, không có kết quả và lỗi tải. Có cách quay lại, bỏ lọc hoặc thử lại phù hợp. Lỗi nguồn không được diễn giải thành không có quy định.
+- [x] Dùng luồng [02](02-hoi-dap-dau-tien.md) gửi “Trợ lý làm được gì?”, xem tiến trình, đọc câu trả lời, chuyển hội thoại rồi tải lại đúng bản lưu. Khi mất SSE, tải lại lịch sử không gửi lại câu hỏi. Khi nguồn chưa sẵn sàng, giữ cảnh báo và không hiện căn cứ mẫu.
+- [x] Lọc cục bộ theo tiêu đề và mở đúng hội thoại của mình trong danh sách đã tải. Trên bản mẫu, xem được lựa chọn đổi tên, xuất, xóa và nội dung chia sẻ khi báo sai. Thông báo nêu rõ chỉ lượt được chọn sẽ tới LEGAL_OFFICER hoặc ADMIN. Không báo đã gửi, dừng, xuất hay xóa khi chưa có API.
+- [x] Lọc văn bản mẫu đã phát hành theo từ khóa, số hiệu, lĩnh vực, hiệu lực và ngày xét. Mở kết quả rồi quay lại giữ bộ lọc. Không tạo lượt chat hoặc lộ văn bản đang rà soát.
+- [x] Từ kết quả và trích dẫn mẫu, mở đúng điều khoản, phiên bản, nguyên văn, tên, số hiệu, cơ quan, ngày ban hành, hiệu lực tại ngày xét và văn bản sửa đổi. Đổi ngày tra cứu không đổi trích dẫn cũ. Thiếu tệp gốc thì nêu rõ, không tạo liên kết hỏng.
+- [x] Hồ sơ hiện đúng tài khoản, đổi mật khẩu và đăng xuất vẫn theo 01. Đơn vị, chức danh và cách xưng hô mẫu có ghi chú chưa thể lưu. Xem danh sách và lựa chọn xóa bộ nhớ mẫu trong Cài đặt. Không có bộ chọn vai trò hay công tắc ghi nhớ.
+- [x] Phân biệt đang tải, chưa có lịch sử, không có kết quả và lỗi tải. Có cách quay lại, bỏ lọc hoặc thử lại phù hợp. Lỗi nguồn không được diễn giải thành không có quy định.
 
 ## Seam kiểm thử
 
@@ -221,3 +221,65 @@ Theo [review §7.1](../reviews/ticket-ownership-audit.md#state), còn các trư�
 - **P3 E7** · GET mô phỏng trang cắt đôi lượt khiến nút Báo sai bật nhưng không mở. Ẩn hoặc vô hiệu hóa có giải thích khi thiếu cặp.
 
 52 thiết kế lại trạng thái trang và cách ly theo phiên. 51 xử lý tuyến chung. Chuyển đối soát và chống trùng server cho 04, quản lý phiên và khóa cho 29. Chưa có bằng chứng khắc phục các biến thể trên. Liên kết lịch sử tới mã, ảnh và hướng dẫn trước mốc này lấy gốc tại bản làm việc Ticket 52, xem [kiểm kê](../reviews/repository-file-audit.md#lich-su).
+
+### 13/12/2026 · Nghiệm thu lại theo cce64ef
+
+**UI Acceptance: PASS cho 52. Functional Acceptance: DEFERRED.** Sáu tiêu chí gốc dùng Web 01–02 và bản xem trước có nhãn. Chưa nghiệm thu API mới, lưu trữ mã hóa thật hoặc tính đúng của câu trả lời pháp lý. Các số bên dưới thuộc mã đã kiểm lại, tách khỏi biên bản trước khi mở lại ticket.
+
+**Bảo toàn.** `codex/ui-52-user` tại `e36e42c`. `master` và `origin/master` cùng `cce64ef`, chênh lệch chỉ Markdown. Trước sửa có 14 file modified và 27 untracked. [Manifest 40 file](../evidence/52/acceptance-20261213/before-40.sha256) khớp SHA-256 trong audit `897c8483b348b8cc9f56f9aca97c29e82c18c01e0e37b7f1f856e5baf4528352`. File thứ 41 là audit trùng blob master. Có bản trước sửa của 41/41 bên ngoài repo. Đối chiếu lại 13 ảnh gốc, ghi chú 51 và toàn bộ Comments cũ. Index trống.
+
+**Môi trường.** Web USER và hồi quy ADMIN, LEGAL_OFFICER, chế độ USER. Chromium chạy nền qua Caddy TLS localhost 9443, FastAPI, REST/SSE 01–02 và PostgreSQL 17.11 trong Compose thử riêng. Docker 29.10.1, Compose 5.8.1, Node 24.15.0, Vite 8.4.2. Mỗi lần chạy dùng bản sao đầu vào, DB thử mới và thư mục ảnh riêng. Không chỉnh hạn mức. [Biên bản và kết quả chi tiết](../evidence/52/acceptance-20261213/checks.md) · [Ảnh mới](../evidence/52/acceptance-20261213/).
+
+**Trạng thái.** Vòng đời khung đã xác minh qua 01 giới hạn dữ liệu RAM. Khi tháo khung, hủy đọc và theo dõi lượt gửi, bỏ ánh xạ và dữ liệu riêng. Lần đọc có đích và số thứ tự riêng. Mỗi tab có tối đa một thao tác gửi, đối chiếu đối tượng thao tác, hội thoại và run. Không dùng tiêu đề hoặc thứ tự để đoán. Bộ lọc, chi tiết và liên kết tạo muộn dùng tham chiếu ngẫu nhiên. Không lưu lời hỏi, câu trả lời hay token để phát lại. Chưa cấp khóa, chọn thuật toán hay gọi API mới.
+
+| Ca | Cách tái hiện và lỗi trước sửa | Kết quả sau sửa |
+|---|---|---|
+| E1–E2 · P2 | Ở A, tạo B, giữ 201, sang Lịch sử rồi Tài khoản. Thả 201, đợi 202 và SSE, Back, F5 tại Lịch sử rồi Back. Trước đây chat trống. | Tab còn sống mở đúng B. Sau F5 [thiếu khóa](../evidence/52/acceptance-20261213/failclosed-e1.png) báo chưa xác định và cho chọn lại. Với bộ giả lập phiên hợp lệ, [đọc trực tiếp B](../evidence/52/acceptance-20261213/doubleAccept-e1.png) và [F5 ngay ở B](../evidence/52/acceptance-20261213/doubleAccept-known.png) khi GET danh sách lỗi. Kiểm đúng ID, đúng hai tin, chỉ một POST tạo và một POST gửi. |
+| E3, E6 · P2 | Đăng xuất ở Tài khoản, Back, đăng nhập người khác, Back, Forward, F5. Trước đây còn documentResults và completedCreation. Khi người mới đang xem B, Back đến mục chưa xác minh từng giữ nguyên B. | [Chặn mục chưa xác minh](../evidence/52/acceptance-20261213/switch-e3.png), không gọi GET tin cũ. [Đăng xuất thật khi SSE đang chờ](../evidence/52/acceptance-20261213/logout-e6.png) rồi đăng nhập B và nhả luồng, không hiện dữ liệu A. Kiểm riêng tín hiệu signed-out mô phỏng từ tab thứ hai khi chờ 201 và SSE, đổi người khi xác minh lại và đăng nhập lại chính tài khoản cũ. |
+| E4 · P2 | Back về A khi chờ 201 của B, làm mất 202 sau khi server nhận và làm lỗi GET danh sách. Forward từng không đọc được tin. Khi hỏi cùng nội dung ở A, khóa tin B từng bị dùng lại. | [Đọc B và báo chưa xác nhận](../evidence/52/acceptance-20261213/review52-e4.png). Thử đọc lại chỉ GET. Thao tác mới tại A dùng khóa riêng, thử lại thủ công cùng tin của 02 giữ khóa. Đã cập nhật assertion mâu thuẫn về GET danh sách, vẫn kiểm ID, nội dung và số POST. Kiểm thêm GET A muộn, đổi liên tục, Forward trước 201, mất 201 và F5 khi chờ 201, 202, SSE. |
+| E5 · P2 | Nhập năm trường, mở chi tiết, Back, F5, đổi người. Trước đây số hiệu và ngày trong URL, ba trường còn lại trong history. URL cũ còn áp dụng ngày của người trước. | Không còn năm giá trị ở URL, history.state, localStorage hoặc sessionStorage. Bỏ tham số cũ, ngày sai không hiện kết luận. [Thiếu khóa](../evidence/52/acceptance-20261213/review52-e5.png) cho thử đọc lại hoặc tra cứu mới. Bộ giả lập khôi phục [đủ năm trường](../evidence/52/acceptance-20261213/doubleAccept-docs.png) và [đúng phiên bản với ngày chi tiết riêng](../evidence/52/acceptance-20261213/doubleAccept-version.png). Không gọi API tra cứu bằng dữ liệu cũ. |
+| E7 · P3 | Cắt GET còn câu trả lời lẻ. Nút Báo sai từng bật. Thử thêm một run có hai câu hỏi. | [Ẩn nút kèm lý do](../evidence/52/acceptance-20261213/review52-e7.png). [Cửa sổ 200 tin mô phỏng](../evidence/52/acceptance-20261213/window200.png) có một đáp lẻ, 99 cặp, một hỏi đang chờ. Chỉ 99 cặp có nút. Kiểm thêm chỉ hỏi, khác run, run không duy nhất, đổi hội thoại, bỏ ghi chú, đúng một cặp và không có POST Feedback. |
+
+**Tám nhóm đã kiểm**
+
+1. [Chat và tiến trình](../evidence/52/acceptance-20261213/user-chat-progress.png), chọn và chuyển hội thoại, đang tạo, chưa xác nhận, [hội thoại đã tạo nhưng chưa có tin](../evidence/52/acceptance-20261213/empty-b.png), [mất SSE](../evidence/52/acceptance-20261213/chat-offline.png). Không gắn trích dẫn mẫu vào câu trả lời thật.
+2. [J1 ở 320 px](../evidence/52/acceptance-20261213/review52-j1-320.png), chờ, quá tải, ngắt, dừng, làm rõ, bổ sung riêng, hết hạn.
+3. [J2 theo từng vế](../evidence/52/acceptance-20261213/scenario-partial.png), đủ, thiếu, hỏi lại, chưa thể kết luận và lỗi nguồn.
+4. [Áp dụng, xung đột, liên hệ](../evidence/52/acceptance-20261213/scenario-conflict.png), chung và riêng, hỏi thay, ngày xét, sửa đổi, chuyển tiếp, ba trạng thái đầu mối. F-08 giữ vị trí chờ duyệt câu chữ.
+5. [Quy trình, hồ sơ và biểu mẫu](../evidence/52/acceptance-20261213/scenario-procedure.png) minh họa bước đã biết, ghi rõ giới hạn về hồ sơ và biểu mẫu.
+6. [Tra cứu](../evidence/52/acceptance-20261213/user-documents.png), [chi tiết J3](../evidence/52/acceptance-20261213/user-detail.png), [trích dẫn gốc](../evidence/52/acceptance-20261213/user-citation.png), lỗi nguồn, rỗng, không khớp và thiếu tệp.
+7. [Lịch sử](../evidence/52/acceptance-20261213/user-history.png), lọc tiêu đề, thao tác mẫu, [hồ sơ và Cài đặt](../evidence/52/acceptance-20261213/user-settings.png), mật khẩu, đăng xuất và lựa chọn xóa bộ nhớ.
+8. [Feedback J5](../evidence/52/acceptance-20261213/user-feedback.png), bốn loại, ghi chú, đối tượng nhận, đủ, thiếu và lỗi khi tìm lại. [Bản hẹp](../evidence/52/acceptance-20261213/feedback-320.png) cuộn nội dung và giữ nút Hủy trong khung. Gửi thật vẫn bị khóa.
+
+**Kiểm thử.** Red → Green gồm cả hai ca hồi quy phát hiện khi kiểm lại danh sách và ngày xét. Unit 15/15, TypeScript đạt, Vite production đạt, npm audit báo 0 lỗ hổng, pytest 54/54. Không sửa Python nên không chạy Ruff và mypy. Hai lượt `deploy/test-web.ps1` độc lập đều đạt 89/89 trên [cùng 61 tệp đầu vào](../evidence/52/acceptance-20261213/inputs.sha256). Riêng production 16/16, kiểm 23 tệp build không thấy fixture hay cơ chế bật mẫu. Kiểm giả lập phiên có mẫu 4/4, tắt mẫu 2/2. Kiểm 320, 390, 768, 820, 1024, 1440 px, tràn ngang, Tab, Enter, Escape, hoàn trả focus, tên hỗ trợ, giảm chuyển động và tương phản. [51 ảnh và SHA-256](../evidence/52/acceptance-20261213/results.sha256).
+
+**Giới hạn tích hợp.** 04 còn đối soát mất 201/202, chống trùng hai POST, nối và dừng thật. 29 chưa cấp login_session_id, quyền và khóa. Chưa kiểm IndexedDB mã hóa thật, cấp lại, thu hồi hay đồng bộ khóa giữa các tab. Bộ giả lập chỉ dùng RAM trong phép thử riêng. 22 còn phân trang và lấy đủ cặp, 28 còn gửi và tìm lại thật. Hai follow-up của 51 giữ nguyên. Tuyến cũ còn `history.state.conversation`, không đủ chứng minh cùng phiên sau F5. Nếu không có liên kết đã xác minh, phải kiểm quyền qua danh sách hoặc báo chưa xác định. axe ghi nhận `label-content-name-mismatch` của `.shell-account` trên desktop. Chưa đóng các việc này. Mobile 55 có nghiệm thu riêng.
+
+### 13/12/2026 · Review độc lập cuối cùng và kiểm thử xuất bản trên base `cce64ef`
+
+**Phạm vi và nhánh.** Chuyển sạch các tệp thuộc Ticket 52 từ nhánh gốc `codex/ui-52-user` (`e36e42c`) sang nhánh xuất bản `codex/ui-52-user-release` trên base `origin/master` mới nhất (`cce64ef55e704d000862689c30947eb2ebc732e7`). Giữ nguyên toàn bộ tài liệu tracker, ownership audit, Ticket 51, Ticket 53–55, Backend và dataset; bảo toàn nguyên vẹn Worktree gốc (manifest SHA-256 134 tệp).
+
+**Kết quả review độc lập cuối cùng.**
+- **Hai trục Standards & Spec + 15 kiểm tra an toàn:** **0 Blocking · 0 Major · 0 P2 mới.**
+- **Spec (1 Minor đã xử lý):** Cập nhật dòng tóm tắt đầu tệp `52-ui-user.md` để khớp `Status: done` (UI First) và phân biệt rõ `UI Acceptance: PASS` với `Functional Acceptance: DEFERRED`.
+- **Standards (3 Minor không chặn, giữ nguyên để không làm lệch 61 tệp đã kiểm):** `initialFilters.date` gọi `today()` lúc nạp module trong `Documents.tsx`; truyền trực tiếp `steps` ở sự kiện kết thúc `run.completed` trong `Chat.tsx`; độ dài hàm `useChat`.
+- **Ranh giới:** Tách Session / Viewing / Send Operation (`Chat.tsx`, `SessionViews`); chặn ghi đè bất đồng bộ; Back/Forward/F5 và E1–E7 đạt trong giới hạn 01–02 và fixture cô lập; không lưu khóa rõ vào IndexedDB/storage/URL; không truyền khóa qua `BroadcastChannel`; `AppShell.tsx` chỉ giữ thay đổi phục vụ 52; giữ nguyên 2 follow-up của Ticket 51.
+
+**Kết quả kiểm thử trên Worktree xuất bản (`codex/ui-52-user-release`).**
+
+| Hạng mục | Kết quả | Ghi chú |
+|---|---|---|
+| Unit test | **15/15 đạt** | `navigation.unit.ts` (5/5) + `sessionViews.test.ts` (10/10) |
+| Pytest | **54/54 đạt** | `uv run --frozen pytest -q` (59,24s) |
+| Playwright Compose lượt 1 | **89/89 đạt** | `deploy/test-web.ps1` (3,4 phút), gồm E1–E7, race, cách ly tài khoản, 320–1440 px |
+| Playwright Compose lượt 2 | **89/89 đạt** | `deploy/test-web.ps1` (3,5 phút) |
+| Playwright production | **16/16 đạt** | `VITE_UI_PREVIEW=0`, giữ nguyên hạn mức mặc định 120/60 (chạy 2 lô 8+8 độc lập: 25,6s + 19,5s) + xác minh `#/documents` bản mặc định không lộ fixture |
+| Production build | **Đạt · 0 fixture** | 23 tệp trong `client/dist`, không chứa chuỗi hay tệp fixture |
+| TypeScript | **Đạt** | `npm --prefix client run typecheck` |
+| Vite build | **Đạt** | 299ms (còn 2 cảnh báo `MODULE_LEVEL_DIRECTIVE` sẵn có của `lucide-react`) |
+| `npm audit` | **0 lỗ hổng** | Cả `audit` và `audit --omit=dev` |
+| `git diff --check` | **Đạt** | Không lỗi khoảng trắng thừa hay dấu xung đột |
+
+**Bằng chứng & đối chiếu SHA-256.** [40 tệp trước sửa](../evidence/52/acceptance-20261213/before-40.sha256) · [61 tệp đầu vào](../evidence/52/acceptance-20261213/inputs.sha256) · [51 ảnh & SHA-256](../evidence/52/acceptance-20261213/results.sha256) · [28 tệp mã/tài liệu xuất bản](../evidence/52/acceptance-20261213/release-files.sha256).
+
+**Xác nhận mức nghiệm thu.** **UI Acceptance: PASS** (6/6 tiêu chí gốc, 8/8 nhóm giao diện). **Functional Acceptance: DEFERRED** — chưa hoàn thành chống trùng hai POST thật và GET đối soát thật (Ticket 04), phân trang lịch sử thật và lấy đủ cặp (Ticket 22), API Feedback thật (Ticket 28), và `login_session_id` + IndexedDB mã hóa thật (Ticket 29).
