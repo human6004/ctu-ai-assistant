@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type RefObject, type SubmitEvent } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type RefObject, type SubmitEvent } from "react";
 import {
   Activity, ArrowUp, BookOpen, CalendarDays, CircleAlert, LoaderCircle, MessageCircle,
   PencilLine, RefreshCw, Sparkles, Square, ThumbsDown,
@@ -87,6 +87,17 @@ export function useChat(
   const [conversationViews] = useState(() => new SessionViews((id): id is string =>
     typeof id === "string" && /^[0-9a-f-]{36}$/i.test(id)));
   const chatInitialized = useRef(false);
+  const drafts = useRef(new Map<string, string>());
+  const scrollPositions = useRef(new Map<string, number>());
+  const pinnedToBottom = useRef(true);
+  const lastScrollTop = useRef(0);
+
+  function editDraft(value: string) {
+    const id = active?.conversation_id;
+    if (id && value) drafts.current.set(id, value);
+    else if (id) drafts.current.delete(id);
+    setDraft(value);
+  }
 
   function restoreConversationId() {
     const id = conversationViews.get(history.state?.creationKey);
@@ -205,6 +216,7 @@ export function useChat(
       }
       select(selected, switching);
       if (selected) {
+        setDraft(drafts.current.get(selected.conversation_id) ?? "");
         // Ticket 01 serializes requests under a session lock. While POST holds
         // it, render the last completed view from this mount only.
         if (operation.current && previousView.current?.id === selected.conversation_id) {
@@ -302,13 +314,65 @@ export function useChat(
     operation.current = null;
     known.current.clear();
     uncertain.current.clear();
+    drafts.current.clear();
+    scrollPositions.current.clear();
+    pinnedToBottom.current = true;
     conversationViews.invalidate();
   }, [user.id]);
 
-  useEffect(() => {
+  const busy = loading || sending;
+  const blocked = Boolean(issue?.blocking);
+  const empty = !active && !busy && !lines.length && !blocked;
+
+  useLayoutEffect(() => {
     const log = transcriptRef.current;
-    if (log) log.scrollTop = log.scrollHeight;
-  }, [lines, progress, view]);
+    if (view !== "chat" || !log) return;
+    const currentId = active?.conversation_id;
+    const snapToBottom = () => {
+      const target = Math.max(0, log.scrollHeight - log.clientHeight);
+      log.scrollTop = target;
+      lastScrollTop.current = log.scrollTop;
+    };
+
+    // Only a reader who scrolled away from the bottom needs a saved offset.
+    const saved = currentId ? scrollPositions.current.get(currentId) : undefined;
+    pinnedToBottom.current = saved === undefined;
+    if (saved === undefined) snapToBottom();
+    else {
+      log.scrollTop = saved;
+      lastScrollTop.current = log.scrollTop;
+    }
+
+    const onScroll = () => {
+      const target = Math.max(0, log.scrollHeight - log.clientHeight);
+      const movedUp = log.scrollTop < lastScrollTop.current - 1;
+      lastScrollTop.current = log.scrollTop;
+      if (target - log.scrollTop <= 24) {
+        pinnedToBottom.current = true;
+      } else if (movedUp) {
+        pinnedToBottom.current = false;
+      }
+      if (!currentId) return;
+      if (pinnedToBottom.current) scrollPositions.current.delete(currentId);
+      else scrollPositions.current.set(currentId, log.scrollTop);
+    };
+    log.addEventListener("scroll", onScroll, { passive: true });
+    const observer = typeof ResizeObserver === "undefined" ? undefined : new ResizeObserver(() => {
+      if (pinnedToBottom.current) snapToBottom();
+    });
+    observer?.observe(log);
+    return () => {
+      log.removeEventListener("scroll", onScroll);
+      observer?.disconnect();
+    };
+  }, [view, loading, blocked, empty, active?.conversation_id]);
+
+  useLayoutEffect(() => {
+    const log = transcriptRef.current;
+    if (!log || !pinnedToBottom.current) return;
+    log.scrollTop = Math.max(0, log.scrollHeight - log.clientHeight);
+    lastScrollTop.current = log.scrollTop;
+  }, [lines, progress]);
 
   useEffect(() => {
     const field = inputRef.current;
@@ -351,6 +415,12 @@ export function useChat(
       target.current === (destination ?? null);
     setIssue(undefined);
     setSending(true);
+    if (destination) {
+      // A submitted question belongs to the send operation, never a fresh draft.
+      drafts.current.delete(destination);
+      scrollPositions.current.delete(destination);
+    }
+    pinnedToBottom.current = true;
     setProgress(op.phase === "creating" ? "Đang tạo hội thoại…" : "Đang gửi câu hỏi…");
     const { creationKey } = op;
     try {
@@ -453,17 +523,13 @@ export function useChat(
     }
   }
 
-  const busy = loading || sending;
-  const blocked = Boolean(issue?.blocking);
-  const empty = !active && !busy && !lines.length && !blocked;
-
   return {
     list,
     listError,
     active,
     lines,
     draft,
-    setDraft,
+    setDraft: editDraft,
     progress,
     loading,
     sending,
@@ -525,6 +591,8 @@ export function ChatRecents({
 
 export function ChatMain({ controller }: { controller: ChatController }) {
   const [feedback, setFeedback] = useState<FeedbackSelection>();
+  const composingRef = useRef(false);
+  const pressedDuringComposition = useRef(false);
   const {
     active,
     lines,
@@ -640,7 +708,10 @@ export function ChatMain({ controller }: { controller: ChatController }) {
               )}
             </div>
           )}
-          <form onSubmit={submit}>
+          <form onSubmit={event => {
+            if (composingRef.current) event.preventDefault();
+            else void submit(event);
+          }}>
             <textarea
               ref={inputRef}
               rows={1}
@@ -650,8 +721,17 @@ export function ChatMain({ controller }: { controller: ChatController }) {
               value={draft}
               maxLength={chat.maxQuestion}
               onChange={e => setDraft(e.target.value)}
+              onCompositionStart={() => { composingRef.current = true; }}
+              onCompositionEnd={() => { composingRef.current = false; }}
+              onBlur={() => { composingRef.current = false; }}
               onKeyDown={e => {
-                if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
+                if (
+                  e.key === "Enter" &&
+                  !e.shiftKey &&
+                  !e.nativeEvent.isComposing &&
+                  !composingRef.current &&
+                  e.keyCode !== 229
+                ) {
                   e.preventDefault();
                   e.currentTarget.form?.requestSubmit();
                 }
@@ -668,7 +748,12 @@ export function ChatMain({ controller }: { controller: ChatController }) {
                   <Square />
                 </button>
               ) : (
-                <button className="send" aria-label="Gửi câu hỏi" disabled={busy || !draft.trim() || blocked}>
+                <button className="send" aria-label="Gửi câu hỏi" disabled={busy || !draft.trim() || blocked}
+                  // A tap can blur the textarea before the click submits the form.
+                  onPointerDown={() => { pressedDuringComposition.current = composingRef.current; }}
+                  onClick={event => {
+                    if (event.detail && pressedDuringComposition.current) event.preventDefault();
+                  }}>
                   {sending ? <LoaderCircle className="spin" /> : <ArrowUp />}
                 </button>
               )}

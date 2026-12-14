@@ -1,5 +1,5 @@
 import { SessionViews } from "../app/sessionViews";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { ArrowLeft, ChevronRight, Download, FileText, Info, RotateCcw, ThumbsDown } from "lucide-react";
 import { AssistantAuthor, SampleCitationLink } from "../chat/AnswerParts";
 import { FeedbackDialog } from "../chat/FeedbackDialog";
@@ -77,6 +77,9 @@ function includes(text: string, query: string) {
 export function Documents(route: DocumentRoute) {
   const [documents, setDocuments] = useState<SampleDocument[] | null>();
   const [attempt, setAttempt] = useState(0);
+  const pageRef = useRef<HTMLDivElement>(null);
+  const scrollByPath = useRef(new Map<string, number>());
+  const currentPath = normalizeHashPath(route.hash);
   useEffect(() => {
     const controller = new AbortController();
     async function load() {
@@ -96,13 +99,26 @@ export function Documents(route: DocumentRoute) {
     return () => controller.abort();
   }, [attempt]);
 
+  useLayoutEffect(() => {
+    const page = pageRef.current;
+    if (!page) return;
+    const isDetail = currentPath !== "/documents" && currentPath !== citationPath;
+    page.scrollTop = isDetail ? 0 : (scrollByPath.current.get(currentPath) ?? 0);
+  }, [currentPath, Boolean(documents?.length)]);
+
   function retry() {
     setDocuments(undefined);
     setAttempt(attempt + 1);
   }
 
   return (
-    <div className="shell-page">
+    <div
+      className="shell-page"
+      ref={pageRef}
+      onScroll={() => {
+        if (pageRef.current) scrollByPath.current.set(currentPath, pageRef.current.scrollTop);
+      }}
+    >
       <div className="shell-stack">
         <div className="sample-notice">
           <Info /><span><strong>Dữ liệu mẫu</strong> · Nội dung minh họa, chưa kết nối nguồn văn bản thật.
@@ -113,10 +129,10 @@ export function Documents(route: DocumentRoute) {
             {documents === undefined ? <StateView kind="loading" title="Đang tải văn bản…" /> :
               documents === null ? (
                 <StateView kind="error" title="Không thể tải văn bản" description="Chưa đọc được nguồn dữ liệu mẫu."
-                  actions={<button className="btn-secondary" onClick={retry}>Thử lại</button>} />
+                  actions={<button type="button" className="btn-secondary" onClick={retry}>Thử lại</button>} />
               ) : (
                 <StateView kind="empty" title="Chưa có văn bản đã phát hành"
-                  actions={<button className="btn-secondary" onClick={retry}>Tải lại</button>} />
+                  actions={<button type="button" className="btn-secondary" onClick={retry}>Tải lại</button>} />
               )}
           </section>
         )}
@@ -203,7 +219,7 @@ function DocumentBrowser({ documents, views, hash, navigate }: DocumentRoute & {
     return (
       <>
         <div>
-          <button className="btn-secondary" onClick={fromExample ? () => navigate(citationPath) : returnToResults}>
+          <button type="button" className="btn-secondary" onClick={fromExample ? () => navigate(citationPath) : returnToResults}>
             <ArrowLeft />{fromExample ? "Quay lại trích dẫn" : "Quay lại kết quả"}
           </button>
         </div>
@@ -304,7 +320,7 @@ function CitationPreview({ doc, example, navigate }: {
       <AssistantAuthor />
       <p>{example.answer}</p>
       <h3>Căn cứ tại ngày {formatDate(example.asOf)}</h3>
-      <button className="citation-link" onClick={() => navigate("/documents/" + encodeURIComponent(doc.id) + "?from=citation")}>
+      <button type="button" className="citation-link" onClick={() => navigate("/documents/" + encodeURIComponent(doc.id) + "?from=citation")}>
         <strong>{label}</strong>
         <span>{doc.title}</span>
         <q>{quote}</q>

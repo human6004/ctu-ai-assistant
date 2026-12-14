@@ -226,7 +226,7 @@
   padding-left: var(--space-6);
 }
 .composer {
-  padding: var(--space-4) 0 max(var(--space-5), env(safe-area-inset-bottom));
+  padding: var(--space-4) 0 max(var(--space-5), var(--safe-bottom));
 }
 .welcome .composer {
   margin-bottom: auto;
@@ -255,7 +255,8 @@
   outline: none;
   padding: 0;
   min-height: 1.6em;
-  max-height: 24dvh;
+  max-height: min(24dvh, calc(var(--app-height, 100dvh) * 0.24));
+  overflow-y: auto;
 }
 .composer textarea::placeholder {
   color: var(--secondary);
@@ -419,9 +420,119 @@
   }
   .welcome .composer {
     margin: auto;
-    padding-top: var(--space-3);
+    padding-top: var(--space-2);
+  }
+  .composer {
+    padding-top: var(--space-2);
+    padding-bottom: max(var(--space-2), var(--safe-bottom));
+  }
+  .composer form {
+    padding: 8px 10px 8px 14px;
   }
   .composer textarea {
-    max-height: 16dvh;
+    max-height: min(16dvh, calc(var(--app-height, 100dvh) * 0.16));
+  }
+  .send-row {
+    margin-top: var(--space-1);
+  }
+  .prompts {
+    margin-top: var(--space-3);
+  }
+}
+
+.shell-mobile .recents button {
+  min-height: 44px;
+  min-width: 0;
+  overflow: hidden;
+}
+.shell-mobile .send {
+  width: 44px;
+  height: 44px;
+  flex: none;
+}
+.shell-mobile .answer-actions button,
+.shell-mobile .answer-actions summary {
+  min-height: 44px;
+  min-width: 44px;
+  padding: var(--space-2) var(--space-3);
+}
+.shell-mobile .transcript {
+  overflow-x: hidden;
+  padding-left: max(16px, var(--safe-left));
+  padding-right: max(16px, var(--safe-right));
+}
+.shell-mobile .transcript .measure {
+  width: min(760px, 100%);
+}
+.shell-mobile .composer {
+  width: min(760px, 100%);
+  padding: var(--space-2) max(16px, var(--safe-right)) max(var(--space-3), var(--safe-bottom)) max(16px, var(--safe-left));
+}
+.shell-mobile .chat-source-mobile {
+  padding-left: max(var(--space-4), var(--safe-left));
+  padding-right: max(var(--space-4), var(--safe-right));
+}
+.shell-mobile .hint {
+  display: none;
+}
+
+@media (max-height: 460px) {
+  .shell-mobile .chat-source-mobile {
+    display: none;
+  }
+}
+
+:root[data-keyboard="open"] .greeting,
+:root[data-keyboard="open"] .disclaimer,
+:root[data-keyboard="open"] .shell-mobile .chat-source-mobile {
+  display: none;
+}
+:root[data-keyboard="open"] .welcome {
+  padding-bottom: 0;
+}
+:root[data-keyboard="open"] .welcome .composer {
+  margin: auto;
+  padding-top: var(--space-2);
+}
+:root[data-keyboard="open"] .composer {
+  padding-top: var(--space-2);
+  padding-bottom: max(var(--space-2), var(--safe-bottom));
+}
+:root[data-keyboard="open"] .composer form {
+  padding: 8px 10px 8px 14px;
+}
+:root[data-keyboard="open"] .composer textarea {
+  max-height: min(16dvh, calc(var(--app-height, 100dvh) * 0.16));
+}
+:root[data-keyboard="open"] .send-row {
+  margin-top: var(--space-1);
+}
+:root[data-keyboard="open"] .prompts {
+  margin-top: var(--space-2);
+}
+
+/* A floating keyboard can shrink the chat without changing media queries. */
+.shell-mobile .chat-shell {
+  container-type: size;
+}
+@container (max-height: 260px) {
+  .shell-mobile .transcript {
+    padding-block: 4px;
+  }
+  .shell-mobile .composer [role="alert"] {
+    margin-bottom: 4px;
+  }
+  .shell-mobile .composer form {
+    display: flex;
+    align-items: center;
+    gap: var(--space-2);
+    padding-block: 4px;
+  }
+  .shell-mobile .composer textarea {
+    min-width: 0;
+  }
+  .shell-mobile .composer .send-row {
+    flex: none;
+    margin-top: 0;
   }
 }

@@ -9,16 +9,30 @@ import { createRoot } from "react-dom/client";
 import { Account } from "../account/Account";
 import { Login } from "../account/Login";
 import { AppShell } from "./AppShell";
+import { detectChannel, parsePreviewChannel, previewChannelSearch, readNativeBridge } from "./channel";
+import { uiPreview } from "./preview";
 import { Stars } from "./Stars";
+import { bindVisualViewport } from "./viewport";
 import { ProfileUnavailable, restore, Unauthorized, watchSession, type UserProfile } from "../transport/session";
 
+function currentChannel() {
+  return detectChannel({
+    nativeBridge: readNativeBridge(),
+    buildChannel: import.meta.env.VITE_APP_CHANNEL,
+    previewChannel: uiPreview ? parsePreviewChannel(window.location.search, true) : undefined,
+  });
+}
+
 function resetLocationState() {
-  history.replaceState(null, "", window.location.pathname);
+  const keepSearch = uiPreview ? previewChannelSearch(window.location.search, true) : "";
+  history.replaceState(null, "", window.location.pathname + keepSearch);
 }
 
 function App() {
+  const channel = currentChannel();
   const [user, setUser] = useState<UserProfile | ProfileUnavailable | null>();
   const [message, setMessage] = useState<{ text: string; success: boolean }>();
+  useEffect(() => bindVisualViewport(document.documentElement), []);
   function resume(retry?: ProfileUnavailable) {
     setMessage(undefined);
     setUser(undefined);
@@ -46,10 +60,10 @@ function App() {
     setUser(null);
   }
   if (user && !(user instanceof ProfileUnavailable) && user.terms_accepted_at) {
-    return <AppShell key={user.id} user={user} onChange={setUser} onExit={exit} />;
+    return <AppShell key={user.id} channel={channel} user={user} onChange={setUser} onExit={exit} />;
   }
   return (
-    <main className="page">
+    <main className="page" data-channel={channel}>
       <header className="brand">
         <img src="/ctu.png" alt="Logo Đại học Cần Thơ" />
         <div>ĐẠI HỌC CẦN THƠ<span>CAN THO UNIVERSITY</span></div>

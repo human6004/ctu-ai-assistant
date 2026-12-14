@@ -1,4 +1,5 @@
 import type { UserProfile } from "../transport/session";
+import type { AppChannel } from "./channel";
 
 export type Role = UserProfile["role"];
 export type RouteId = "chat" | "history" | "documents" | "account" | "legal" | "admin";
@@ -17,7 +18,7 @@ export type NavItem = {
 
 export type RouteResolution =
   | { readonly kind: "allowed"; readonly item: NavItem }
-  | { readonly kind: "denied"; readonly item: NavItem; readonly reason: "role" | "user-mode" }
+  | { readonly kind: "denied"; readonly item: NavItem; readonly reason: "role" | "user-mode" | "channel" }
   | { readonly kind: "not-found"; readonly rawPath: string };
 
 const GROUP_LABELS: Record<NavGroup, string> = {
@@ -77,26 +78,40 @@ export const NAV_ITEMS: readonly NavItem[] = [
   },
 ];
 
-export function isUserModeActive(role: Role, viewAsUser: boolean): boolean {
-  return role === "ADMIN" && viewAsUser;
+export function isUserModeActive(role: Role, viewAsUser: boolean, channel: AppChannel = "web"): boolean {
+  return channel === "web" && role === "ADMIN" && viewAsUser;
 }
 
-export function canAccessRoute(item: NavItem, role: Role, viewAsUser: boolean): boolean {
+export function canAccessRoute(
+  item: NavItem,
+  role: Role,
+  viewAsUser: boolean,
+  channel: AppChannel = "web",
+): boolean {
   if (!item.roles.includes(role)) return false;
-  if (isUserModeActive(role, viewAsUser) && item.group !== "user") return false;
+  if (channel === "mobile" && item.group !== "user") return false;
+  if (isUserModeActive(role, viewAsUser, channel) && item.group !== "user") return false;
   return true;
 }
 
-export function visibleNavItems(role: Role, viewAsUser: boolean): NavItem[] {
-  return NAV_ITEMS.filter(item => canAccessRoute(item, role, viewAsUser));
+export function visibleNavItems(
+  role: Role,
+  viewAsUser: boolean,
+  channel: AppChannel = "web",
+): NavItem[] {
+  return NAV_ITEMS.filter(item => canAccessRoute(item, role, viewAsUser, channel));
 }
 
-export function groupedNavItems(role: Role, viewAsUser: boolean): Array<{
+export function groupedNavItems(
+  role: Role,
+  viewAsUser: boolean,
+  channel: AppChannel = "web",
+): Array<{
   group: NavGroup;
   label: string;
   items: NavItem[];
 }> {
-  const visible = visibleNavItems(role, viewAsUser);
+  const visible = visibleNavItems(role, viewAsUser, channel);
   return GROUP_ORDER
     .map(group => ({
       group,
@@ -114,7 +129,12 @@ export function normalizeHashPath(hash: string): string {
   return cleaned || "/chat";
 }
 
-export function resolveRoute(hash: string, role: Role, viewAsUser: boolean): RouteResolution {
+export function resolveRoute(
+  hash: string,
+  role: Role,
+  viewAsUser: boolean,
+  channel: AppChannel = "web",
+): RouteResolution {
   const normalized = normalizeHashPath(hash);
   const matched = NAV_ITEMS.find(
     item => normalized === item.path || normalized.startsWith(`${item.path}/`),
@@ -125,7 +145,10 @@ export function resolveRoute(hash: string, role: Role, viewAsUser: boolean): Rou
   if (!matched.roles.includes(role)) {
     return { kind: "denied", item: matched, reason: "role" };
   }
-  if (isUserModeActive(role, viewAsUser) && matched.group !== "user") {
+  if (channel === "mobile" && matched.group !== "user") {
+    return { kind: "denied", item: matched, reason: "channel" };
+  }
+  if (isUserModeActive(role, viewAsUser, channel) && matched.group !== "user") {
     return { kind: "denied", item: matched, reason: "user-mode" };
   }
   return { kind: "allowed", item: matched };

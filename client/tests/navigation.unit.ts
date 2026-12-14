@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
+import { detectChannel, parsePreviewChannel, previewChannelSearch } from "../src/app/channel.ts";
 import {
   groupedNavItems,
   isUserModeActive,
@@ -88,6 +89,93 @@ describe("App Shell navigation and role rules", () => {
     assert.deepEqual(resolveRoute("#/khong-ton-tai", "ADMIN", false), {
       kind: "not-found",
       rawPath: "/khong-ton-tai",
+    });
+  });
+
+  it("detects Web vs Mobile channel without relying on screen width or production query override", () => {
+    assert.equal(detectChannel({}), "web");
+    assert.equal(parsePreviewChannel("?channel=mobile", false), undefined);
+    assert.equal(parsePreviewChannel("?channel=mobile", true), "mobile");
+    assert.equal(parsePreviewChannel("?channel=admin", true), undefined);
+    assert.equal(
+      detectChannel({ previewChannel: parsePreviewChannel("?channel=mobile", false) }),
+      "web",
+    );
+    assert.equal(
+      detectChannel({ previewChannel: parsePreviewChannel("?channel=mobile", true) }),
+      "mobile",
+    );
+    assert.equal(detectChannel({ buildChannel: "mobile" }), "mobile");
+    assert.equal(
+      detectChannel({ nativeBridge: { isNativePlatform: () => true } }),
+      "mobile",
+    );
+    assert.equal(
+      detectChannel({
+        nativeBridge: { isNativePlatform: () => true },
+        previewChannel: parsePreviewChannel("?channel=web", true),
+      }),
+      "mobile",
+    );
+    assert.equal(
+      detectChannel({ nativeBridge: { getPlatform: () => "android" } }),
+      "mobile",
+    );
+    assert.equal(
+      detectChannel({ nativeBridge: { getPlatform: () => "web" } }),
+      "web",
+    );
+    assert.equal(previewChannelSearch("?channel=mobile&other=1", true), "?channel=mobile");
+    assert.equal(previewChannelSearch("?channel=mobile", false), "");
+    assert.equal(previewChannelSearch("?other=1", true), "");
+  });
+
+  it("restricts Mobile channel to personal routes for all three roles and disables ADMIN user-mode bar", () => {
+    for (const role of ["USER", "LEGAL_OFFICER", "ADMIN"] as const) {
+      assert.deepEqual(
+        visibleNavItems(role, false, "mobile").map(item => item.id),
+        ["chat", "history", "documents", "account"],
+      );
+      assert.deepEqual(
+        groupedNavItems(role, false, "mobile").map(g => g.group),
+        ["user"],
+      );
+      assert.equal(isUserModeActive(role, true, "mobile"), false);
+      assert.equal(resolveRoute("#/chat", role, false, "mobile").kind, "allowed");
+      assert.equal(resolveRoute("#/history", role, false, "mobile").kind, "allowed");
+      assert.equal(resolveRoute("#/documents/phong-hop", role, false, "mobile").kind, "allowed");
+      assert.equal(resolveRoute("#/account", role, false, "mobile").kind, "allowed");
+    }
+
+    assert.deepEqual(resolveRoute("#/legal/releases", "LEGAL_OFFICER", false, "mobile"), {
+      kind: "denied",
+      item: visibleNavItems("ADMIN", false, "web").find(i => i.id === "legal")!,
+      reason: "channel",
+    });
+    assert.deepEqual(resolveRoute("#/legal", "ADMIN", false, "mobile"), {
+      kind: "denied",
+      item: visibleNavItems("ADMIN", false, "web").find(i => i.id === "legal")!,
+      reason: "channel",
+    });
+    assert.deepEqual(resolveRoute("#/admin/models", "ADMIN", false, "mobile"), {
+      kind: "denied",
+      item: visibleNavItems("ADMIN", false, "web").find(i => i.id === "admin")!,
+      reason: "channel",
+    });
+    assert.deepEqual(resolveRoute("#/admin/audit", "ADMIN", false, "mobile"), {
+      kind: "denied",
+      item: visibleNavItems("ADMIN", false, "web").find(i => i.id === "admin")!,
+      reason: "channel",
+    });
+    assert.deepEqual(resolveRoute("#/legal", "USER", false, "mobile"), {
+      kind: "denied",
+      item: visibleNavItems("ADMIN", false, "web").find(i => i.id === "legal")!,
+      reason: "role",
+    });
+    assert.deepEqual(resolveRoute("#/admin", "LEGAL_OFFICER", false, "mobile"), {
+      kind: "denied",
+      item: visibleNavItems("ADMIN", false, "web").find(i => i.id === "admin")!,
+      reason: "role",
     });
   });
 });

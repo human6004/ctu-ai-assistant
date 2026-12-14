@@ -1,6 +1,7 @@
 .shell {
   display: flex;
-  height: 100dvh;
+  margin-top: var(--app-offset-top, 0px);
+  height: var(--app-height, 100dvh);
   width: 100%;
   background: var(--surface);
   overflow: hidden;
@@ -53,7 +54,9 @@
 
 .settings {
   width: min(29.5rem, 94%);
-  max-height: 94dvh;
+  max-height: min(94dvh, calc(var(--app-height, 100dvh) - var(--safe-top) - var(--safe-bottom) - 16px));
+  overflow-y: auto;
+  overscroll-behavior: contain;
 }
 .settings h2 {
   padding-right: var(--space-8);
@@ -75,12 +78,15 @@
   width: var(--sidebar-collapsed);
 }
 .shell-drawer {
-  height: 100dvh;
+  height: var(--app-height, 100dvh);
   max-height: none;
   width: min(86vw, 304px);
-  margin: 0;
+  margin: var(--app-offset-top, 0px) 0 0;
   padding: 0;
   background: var(--rail);
+}
+.shell-drawer .shell-nav {
+  padding: max(var(--space-4), var(--safe-top)) var(--space-3) max(var(--space-3), var(--safe-bottom)) max(var(--space-3), var(--safe-left));
 }
 
 .shell-nav {
@@ -288,7 +294,7 @@
   align-items: center;
   gap: var(--space-3);
   min-height: var(--header-height);
-  padding: var(--space-2) var(--space-5);
+  padding: max(var(--space-2), var(--safe-top)) var(--space-5) var(--space-2);
   background: var(--surface);
   border-bottom: 1px solid var(--divider);
   flex: none;
@@ -437,7 +443,7 @@
   flex: 1;
   min-height: 0;
   overflow: auto;
-  padding: var(--space-6) var(--space-5);
+  padding: var(--space-6) var(--space-5) max(var(--space-6), calc(var(--space-4) + var(--safe-bottom)));
 }
 .shell-stack {
   display: flex;
@@ -690,4 +696,83 @@
   .shell-card {
     padding: var(--space-4) var(--space-3);
   }
+}
+
+.shell-mobile .shell-sidebar,
+.shell-mobile .shell-collapse,
+.shell-mobile .shell-account-meta {
+  display: none;
+}
+.shell-mobile .shell-menu {
+  display: inline-flex;
+}
+.shell-mobile .icon {
+  min-width: 44px;
+  min-height: 44px;
+}
+.shell-mobile .nav-item,
+.shell-mobile .btn-primary,
+.shell-mobile .btn-secondary {
+  min-height: 44px;
+}
+.shell-mobile .drawer-profile {
+  min-height: 48px;
+}
+.shell-mobile :is(a, button, summary) {
+  touch-action: manipulation;
+}
+.shell-mobile .shell-header {
+  padding: max(var(--space-2), var(--safe-top)) max(var(--space-3), var(--safe-right)) var(--space-2) max(var(--space-3), var(--safe-left));
+  gap: var(--space-2);
+}
+.shell-mobile .shell-account {
+  min-width: 44px;
+  min-height: 44px;
+  padding: 4px;
+  justify-content: center;
+  border-color: transparent;
+}
+.shell-mobile .shell-page {
+  padding: var(--space-3) max(var(--space-3), var(--safe-right)) max(var(--space-5), calc(var(--space-3) + var(--safe-bottom))) max(var(--space-3), var(--safe-left));
+}
+.shell-mobile .shell-card {
+  overflow-wrap: anywhere;
+}
+.shell-mobile .shell-account-grid {
+  grid-template-columns: 1fr;
+}
+
+@media (max-width: 360px) {
+  .shell-mobile .shell-header {
+    padding-left: max(var(--space-2), var(--safe-left));
+    padding-right: max(var(--space-2), var(--safe-right));
+  }
+  .shell-mobile .shell-page {
+    padding-left: max(var(--space-2), var(--safe-left));
+    padding-right: max(var(--space-2), var(--safe-right));
+  }
+}
+
+@media (max-height: 500px) {
+  .shell-mobile .shell-header {
+    min-height: 48px;
+    padding-block: max(4px, var(--safe-top)) 4px;
+  }
+  .shell-drawer .chat-recents-wrap {
+    flex: 0 0 auto;
+  }
+  .shell-drawer .recents {
+    overflow: visible;
+    min-height: 0;
+  }
+}
+
+/* Modal dialogs are in the top layer, outside the resized shell's layout. */
+.shell :is(.settings, .preview-dialog) {
+  inset-block-start: calc(var(--app-offset-top, 0px) + var(--safe-top));
+  inset-block-end: calc(100dvh - var(--app-height, 100dvh) - var(--app-offset-top, 0px) + var(--safe-bottom));
+}
+:root[data-keyboard="open"] .shell-mobile .shell-header {
+  min-height: 48px;
+  padding-block: max(4px, var(--safe-top)) 4px;
 }
