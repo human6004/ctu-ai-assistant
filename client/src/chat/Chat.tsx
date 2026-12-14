@@ -9,7 +9,7 @@ import { Stars } from "../app/Stars";
 import { StateView } from "../app/StateView";
 import { uiPreview } from "../app/preview";
 import { formatDate } from "../app/date";
-import { normalizeHashPath } from "../app/navigation";
+import { conversationHint, matchConversation, normalizeHashPath, rememberConversation } from "../app/navigation";
 import { AssistantAuthor, SampleCitationLink } from "./AnswerParts";
 import { FeedbackDialog } from "./FeedbackDialog";
 import * as chat from "../transport/chat";
@@ -87,6 +87,8 @@ export function useChat(
   const [conversationViews] = useState(() => new SessionViews((id): id is string =>
     typeof id === "string" && /^[0-9a-f-]{36}$/i.test(id)));
   const chatInitialized = useRef(false);
+  const lastReadView = useRef<string | undefined>(undefined);
+  const pendingView = useRef<string | undefined>(undefined);
   const drafts = useRef(new Map<string, string>());
   const scrollPositions = useRef(new Map<string, number>());
   const pinnedToBottom = useRef(true);
@@ -99,12 +101,17 @@ export function useChat(
     setDraft(value);
   }
 
+  function currentViewRef() {
+    return history.state?.creationKey ?? history.state?.chatView;
+  }
+
   function restoreConversationId() {
-    const id = conversationViews.get(history.state?.creationKey);
-    return id && known.current.has(id) ? id : history.state?.conversation;
+    const id = conversationViews.get(currentViewRef());
+    return id && known.current.has(id) ? id : conversationHint();
   }
 
   function unresolved() {
+    pendingView.current = undefined;
     revision.current++;
     retry.current = null;
     setActive(undefined);
@@ -116,20 +123,23 @@ export function useChat(
   }
 
   function select(conversation?: chat.Conversation, push = false) {
+    pendingView.current = undefined;
     const id = conversation?.conversation_id;
-    const ref = history.state?.creationKey ?? history.state?.chatView;
+    const ref = currentViewRef();
     let chatView = ref;
     if (id && conversationViews.get(ref) !== id) {
       chatView = conversationViews.save(id);
       void conversationViews.flush(chatView);
     }
-    const state = id ? { conversation: id, chatView } : { conversation: null };
-    if (push && restoreConversationId() !== state.conversation) {
+    const chatMatch = history.state?.chatView === chatView ? history.state?.chatMatch : undefined;
+    const state = id ? { chatView, chatMatch } : { conversation: null };
+    if (push && restoreConversationId() !== (id ?? null)) {
       history.pushState(state, "");
     } else {
       history.replaceState(state, "");
     }
-    target.current = state.conversation;
+    if (id && !chatMatch) void rememberConversation(chatView, id);
+    target.current = id ?? null;
     setActive(conversation);
   }
 
@@ -171,6 +181,7 @@ export function useChat(
     if (!listOnly) {
       revision.current++;
       chatInitialized.current = true;
+      lastReadView.current = currentViewRef();
       setIssue(undefined);
       setDraft("");
       setProgress("");
@@ -181,35 +192,43 @@ export function useChat(
       if (!selected) {
         if (!listOnly) setActive(undefined);
         const pending = history.state?.creationKey;
-        const ref = pending ?? history.state?.chatView;
+        const ref = currentViewRef();
         if (!listOnly && ref && !operation.current && !conversationViews.get(ref)) {
           const recovered = await conversationViews.restore(ref);
-          if (signal.aborted || (history.state?.creationKey ?? history.state?.chatView) !== ref) return;
+          if (signal.aborted || currentViewRef() !== ref) return;
           if (pending && !recovered) {
             unresolved();
             await refreshList(signal);
             return;
           }
-          // A legacy route alone does not identify the login. Without an
-          // authorized view, verify membership through the existing list.
-          if (recovered && (pending || recovered === history.state?.conversation) && !known.current.has(recovered)) {
+          // SessionViews only restores a binding with a verified session key.
+          if (recovered && !known.current.has(recovered)) {
             known.current.set(recovered, { conversation_id: recovered, updated_at: "" });
           }
         }
-        const currentId = !listOnly && restoreConversationId();
-        const verified = currentId && known.current.get(currentId);
-        const recent = verified ? list : await refreshList(signal, !listOnly);
-        if (!recent || signal.aborted) return;
+        let remembered = restoreConversationId();
+        const needsMatch = !listOnly && !remembered && ref && !pending && history.state?.chatMatch;
+        if (needsMatch && known.current.size) {
+          remembered = await matchConversation(ref, known.current.keys());
+          if (signal.aborted || currentViewRef() !== ref) return;
+        }
+        if (listOnly || !remembered || !known.current.has(remembered)) {
+          const recent = await refreshList(signal, !listOnly);
+          if (!recent || signal.aborted) return;
+          if (needsMatch) {
+            remembered = await matchConversation(ref, recent.map(item => item.conversation_id));
+            if (signal.aborted || currentViewRef() !== ref) return;
+          }
+        }
         if (listOnly || normalizeHashPath(window.location.hash) !== "/chat") {
           // A delayed list response must not replace another page's history state.
           if (!listOnly) chatInitialized.current = false;
           if (!active && issue?.blocking) setIssue(undefined);
           return;
         }
-        const remembered = restoreConversationId();
-        selected = remembered === null ? undefined :
-          known.current.get(remembered);
-        if (!selected && (remembered || history.state?.creationKey)) {
+        selected = remembered ? known.current.get(remembered) : undefined;
+        if (selected && ref) conversationViews.bind(ref, selected.conversation_id);
+        if (!selected && (remembered || history.state?.creationKey || history.state?.chatView)) {
           setIssue({text: "Chưa thể xác định hội thoại. Hãy thử đọc lại.", reload:true, blocking:true});
           return;
         }
@@ -263,9 +282,22 @@ export function useChat(
     if (view !== "chat") return;
     function restore(event?: PopStateEvent) {
       if (normalizeHashPath(window.location.hash) !== "/chat") return;
+      // Returning by menu creates a fresh Chat entry. Other routes never carry this link.
+      if (pendingView.current && history.state?.conversation === undefined && !history.state?.chatView) {
+        history.replaceState({ ...history.state, creationKey: pendingView.current, conversation: null }, "");
+      }
       const id = restoreConversationId();
       if (id === undefined) {
-        if (active) select(active);
+        if (history.state?.chatView) {
+          if (event && !active && !loading && !issue && !listError && !known.current.size) {
+            // A new account with a verified empty list stays on a fresh chat.
+            select();
+            setIssue({ text: "Chưa thể xác định hội thoại. Đang ở cuộc trò chuyện mới.", reload: true });
+          } else if (event || !issue?.blocking || lastReadView.current !== currentViewRef()) {
+            // A blocked entry must not prevent restoration through another route.
+            void open();
+          }
+        } else if (active) select(active);
       } else if (id === null) {
         const pending = history.state?.creationKey;
         if (pending && pending === operation.current?.creationKey) {
@@ -286,7 +318,9 @@ export function useChat(
             unresolved();
           }
         } else if (active || (event && issue?.blocking)) startNew();
-      } else if (id !== active?.conversation_id) {
+      } else if (id === active?.conversation_id) {
+        if (history.state?.creationKey) select(active);
+      } else {
         const owned = known.current.get(id);
         if (owned) void open(owned);
         else if (active || loading || target.current) {
@@ -424,7 +458,10 @@ export function useChat(
     setProgress(op.phase === "creating" ? "Đang tạo hội thoại…" : "Đang gửi câu hỏi…");
     const { creationKey } = op;
     try {
-      if (creationKey) history.replaceState({ creationKey, conversation: null }, "");
+      if (creationKey) {
+        pendingView.current = creationKey;
+        history.replaceState({ creationKey, conversation: null }, "");
+      }
 
       const conversation = active ?? await chat.createConversation(user.id, signal);
       if (signal.aborted) return;
@@ -432,12 +469,13 @@ export function useChat(
       op.conversationId = destination;
       op.phase = "known";
       known.current.set(destination, conversation);
-      if (creationKey && history.state?.creationKey === creationKey && normalizeHashPath(location.hash) === "/chat") {
-        select(conversation);
-      } else if (creationKey) {
-        // The pending entry may be several Back/Forward steps away.
+      if (creationKey) {
+        // Both the original Chat entry and a return by menu can refer to this creation.
         conversationViews.bind(creationKey, destination);
         void conversationViews.flush(creationKey);
+        if (history.state?.creationKey === creationKey && normalizeHashPath(location.hash) === "/chat") {
+          select(conversation);
+        }
       }
       if (retry.current?.destination !== destination || retry.current.question !== question) {
         retry.current = { destination, question, key: crypto.randomUUID() };

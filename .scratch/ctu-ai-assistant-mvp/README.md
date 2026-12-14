@@ -1,25 +1,25 @@
 # CTU AI Assistant · Thứ tự triển khai MVP P1–P6
 
-**13/12/2026 · 55 ticket · 119 user story · 246 tiêu chí gốc · 102 cạnh cứng.** Bản đồ đã được tác giả duyệt theo [báo cáo ownership](reviews/ticket-ownership-audit.md#owner). Báo cáo giữ nguyên mốc rà soát trước phê duyệt. Dùng Status trong từng ticket để điều hành. Xem [kiểm kê file và bằng chứng](reviews/repository-file-audit.md).
+**14/12/2026 · 55 ticket · 119 user story · 246 tiêu chí gốc · 102 cạnh cứng.** Bản đồ đã được tác giả duyệt theo [báo cáo ownership](reviews/ticket-ownership-audit.md#owner). Báo cáo giữ nguyên mốc rà soát trước phê duyệt. Dùng Status trong từng ticket để điều hành. Xem [kiểm kê file và bằng chứng](reviews/repository-file-audit.md).
 
 [UI First](#ui-only) · [Backend và tích hợp](#integration) · [Nghiệm thu](#acceptance) · [Ownership Map](#ownership-map) · [DAG và lộ trình](#dag) · [Dữ liệu](#dataset-gates) · [01–50](#functional) · [Yêu cầu](#đối-chiếu-yêu-cầu)
 
 | Trạng thái tại lần đồng bộ | Số lượng | Phạm vi |
 |---|---:|---|
-| done | 3 | 01, 02, 51 theo bằng chứng gốc. 51 còn hai việc về lịch sử và tên nút. |
-| needs-triage | 1 | [52](issues/52-ui-user.md) còn P2 và cần thiết kế lại trạng thái. Chưa mở 55. |
-| ready-for-agent | 45 | 53 và 54 có thể làm song song ngay. 55 còn chờ. 42 ticket chức năng chỉ bắt đầu sau UI First và khi đủ tiền đề. |
+| done | 7 | 01, 02 và phạm vi UI của 51–55. |
+| ready-for-agent | 42 | 03–50 trừ sáu ticket thiếu đầu vào. Vẫn phải chờ đóng UI First và đủ điều kiện theo DAG. |
 | needs-info | 6 | 12, 13, 14, 40, 41, 50 còn chờ đầu vào thật. |
+| needs-triage, ready-for-human, wontfix, in-progress | 0 | Không có ticket ở bốn trạng thái này. |
 
 01–50 giữ 216 tiêu chí và 95 cạnh. 51–55 giữ 30 tiêu chí và 7 cạnh. Các nhóm UI, ranh giới tích hợp và điều kiện nghiệm thu diễn giải phạm vi đã duyệt. Không thêm hay đánh số lại ô nghiệm thu.
 
 ## Thứ tự ưu tiên
 
 1. [01 · Đăng nhập Web](issues/01-dang-nhap-web.md) và [02 · Hỏi đáp Web](issues/02-hoi-dap-dau-tien.md) **đã hoàn thành trên `master`**. Tái sử dụng phiên, hồ sơ, chat REST/SSE và lịch sử đã có.
-2. **Làm 51 trước.** Trên khung đã có của 51, có thể làm 52, 53 và 54 song song. 55 chờ 51 và 52, không cần chờ 53 hoặc 54. Nếu làm tuần tự, đi theo **51 → 52 → 53 → 54 → 55**.
+2. **UI First đạt Gate trên bản đã review.** 51–55 đã merge vào `master` đến `876135c`. Thời điểm merge [bản tổng nghiệm thu](reviews/ui-first-final-acceptance.md) vào `master` là mốc đóng chính thức UI First và chuyển sang Backend.
 3. **Chỉ mở Backend và tiếp tục 03–50 khi hoàn tất UI First.** Từng ticket 51–55 phải đạt [UI Acceptance](#acceptance) cho toàn bộ phạm vi đã duyệt và có đủ bằng chứng trong `Comments`. Mọi lỗi P2 chặn UI Acceptance phải được xử lý và kiểm lại hoặc có quyết định ngoại lệ do tác giả phê duyệt, ghi rõ trong ticket. Giữ nguyên `Blocked by` và điều kiện dữ liệu của từng ticket chức năng.
 
-**Status `done`** ghi nhận phạm vi ticket đã nghiệm thu tại thời điểm đó. Trạng thái cũ không thay thế bằng chứng UI Acceptance. [51](issues/51-khung-ung-dung-va-dieu-huong.md#comments) vẫn còn P2 về UUID trong lịch sử và P3 về tên nút hồ sơ. [52](issues/52-ui-user.md#review-52) đang `needs-triage`. Chưa mở 55 hoặc Backend.
+**Status `done`** ghi nhận phạm vi đã nghiệm thu. UI Acceptance trên bản nghiệm thu đạt **30/30 tiêu chí, 28/28 nhóm**. Đã kiểm lại [51](issues/51-khung-ung-dung-va-dieu-huong.md#follow-up-51) sau sửa UUID và tên nút hồ sơ, cùng [điều hướng 52](issues/52-ui-user.md#final-52) và các luồng 53–55. [Mất phản hồi refresh khi F5](issues/01-dang-nhap-web.md#refresh-f5) đã được tác giả chấp nhận là giới hạn trải nghiệm, còn mở để đánh giá tự khôi phục tại 29. Đối soát lượt hỏi và khóa phiên vẫn thuộc 04 và 29. Android APK Acceptance chưa kiểm, thuộc 30 và 39. Xem [chạy Web](../../README.md#chạy-web-trên-windows) và [xem trước Mobile](../../README.md#xem-trước-web-và-mobile).
 
 **Functional Acceptance** được kiểm riêng tại ticket chức năng tương ứng và có thể ở mức `DEFERRED` cho đến khi Backend hoàn thành. UI Acceptance không thay thế nghiệm thu chức năng.
 

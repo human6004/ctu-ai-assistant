@@ -129,6 +129,63 @@ export function normalizeHashPath(hash: string): string {
   return cleaned || "/chat";
 }
 
+// Only legacy entries can carry an ID. Never use it to address a request.
+let candidate: { ref: string; id: string } | undefined;
+
+// A second reload can interrupt verification. This per-entry digest only
+// matches IDs from the current owner's list. It cannot address a GET.
+async function fingerprint(ref: string, id: string) {
+  const bytes = new TextEncoder().encode(ref + ":" + id);
+  const digest = await crypto.subtle.digest("SHA-256", bytes);
+  return btoa(String.fromCharCode(...new Uint8Array(digest)));
+}
+
+export async function rememberConversation(ref: string, id: string) {
+  const chatMatch = await fingerprint(ref, id);
+  if (history.state?.chatView === ref && normalizeHashPath(location.hash) === "/chat") {
+    history.replaceState({ ...history.state, chatMatch }, "");
+  }
+}
+
+export async function matchConversation(ref: string, ids: Iterable<string>) {
+  const expected = history.state?.chatMatch;
+  if (!expected) return;
+  const matches = await Promise.all(Array.from(ids, async id =>
+    await fingerprint(ref, id) === expected ? id : undefined));
+  return matches.find(Boolean);
+}
+
+export function visitHistoryEntry(signedOut: boolean, event?: PopStateEvent) {
+  candidate = undefined;
+  if (!history.state) return;
+  const state = { ...history.state };
+  // replaceState alone does not change the snapshot delivered to later listeners.
+  if (typeof event?.state?.conversation === "string") delete event.state.conversation;
+  if (signedOut) {
+    history.replaceState(null, "");
+    return;
+  }
+  delete state.documentResults;
+  delete state.completedCreation;
+  if (normalizeHashPath(location.hash) !== "/chat") {
+    delete state.conversation;
+    delete state.chatView;
+    delete state.chatMatch;
+    delete state.creationKey;
+  } else if (typeof state.conversation === "string") {
+    state.chatView ??= crypto.randomUUID();
+    candidate = { ref: state.chatView, id: state.conversation };
+    delete state.conversation;
+    void rememberConversation(candidate.ref, candidate.id);
+  }
+  history.replaceState(state, "");
+}
+
+export function conversationHint(): string | null | undefined {
+  if (candidate && history.state?.chatView === candidate.ref) return candidate.id;
+  return history.state?.conversation === null ? null : undefined;
+}
+
 export function resolveRoute(
   hash: string,
   role: Role,

@@ -8,7 +8,7 @@ Giai đoạn: UI First · [Quy ước UI-only](../README.md#ui-only)
 
 User story: 2–5, 29, 32, 41–46, 48, 51, 54, 55, 58, 62, 63, 67–70
 
-**UI Acceptance: PASS · Functional Acceptance: DEFERRED.** Đủ điều kiện bàn giao giao diện USER cho 55 theo phạm vi UI First (6/6 tiêu chí gốc, 8/8 nhóm giao diện, E1–E7 đã xử lý trong giới hạn 01–02 và fixture cô lập). Nghiệm thu tích hợp đầy đủ chờ 04, 22, 28, 29. Kết luận nghiệm thu cũ trong Comments chỉ phản ánh từng lần kiểm.
+**UI Acceptance: PASS · Functional Acceptance: DEFERRED.** 55 đã dùng chung giao diện USER của 52. [Kết quả kiểm lại](#final-52) giữ nguyên phạm vi UI First (6/6 tiêu chí gốc, 8/8 nhóm giao diện, E1–E7 đã xử lý trong giới hạn 01–02 và fixture cô lập). Nghiệm thu tích hợp đầy đủ chờ 04, 22, 28, 29. Kết luận nghiệm thu cũ trong Comments chỉ phản ánh từng lần kiểm.
 
 ## Mục tiêu
 
@@ -283,3 +283,9 @@ Theo [review §7.1](../reviews/ticket-ownership-audit.md#state), còn các trư�
 **Bằng chứng & đối chiếu SHA-256.** [40 tệp trước sửa](../evidence/52/acceptance-20261213/before-40.sha256) · [61 tệp đầu vào](../evidence/52/acceptance-20261213/inputs.sha256) · [51 ảnh & SHA-256](../evidence/52/acceptance-20261213/results.sha256) · [28 tệp mã/tài liệu xuất bản](../evidence/52/acceptance-20261213/release-files.sha256).
 
 **Xác nhận mức nghiệm thu.** **UI Acceptance: PASS** (6/6 tiêu chí gốc, 8/8 nhóm giao diện). **Functional Acceptance: DEFERRED** — chưa hoàn thành chống trùng hai POST thật và GET đối soát thật (Ticket 04), phân trang lịch sử thật và lấy đủ cặp (Ticket 22), API Feedback thật (Ticket 28), và `login_session_id` + IndexedDB mã hóa thật (Ticket 29).
+
+<a id="final-52"></a>
+
+### 14/12/2026 · Kiểm lại trong bản tổng nghiệm thu UI First
+
+**UI Acceptance PASS** · 6/6 tiêu chí, 8/8 nhóm. Đã kiểm lại Chat và USER với các ca đăng nhập lại cùng chủ, đối chiếu danh sách khi Back và Forward qua Lịch sử sau F5 ở mục khác chủ. Đọc đúng bản lưu, không tự POST lại khi 201, 202 hoặc SSE bị gián đoạn. Kiểm về qua menu, Back, Forward, F5, đổi chủ và lỗi danh sách sau sửa 51. Đối soát, lịch sử đầy đủ, Feedback và khóa phiên thật chờ 04, 22, 28, 29. [Báo cáo chung](../reviews/ui-first-final-acceptance.md) ghi kết quả sau [sửa P2/P3 của 51](51-khung-ung-dung-va-dieu-huong.md#follow-up-51). Functional Acceptance của phần chưa tích hợp DEFERRED.

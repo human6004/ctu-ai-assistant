@@ -136,3 +136,7 @@ Base `origin/master` tại `f3cd6bd5a24a82383e91d6f1f2b0e00f6f7c1eb4`. [51](51-k
   - Production mặc định (`VITE_UI_PREVIEW=0`, hạn mức mặc định 120/IP, 60/tài khoản): TypeScript và Vite build đạt; `client/dist` và `/srv` trong container `proxy` có đúng **23 tệp**, **0 chuỗi/chunk fixture**; `shell.spec.ts` đạt **5/5**.
   - Accessibility `axe-core` 4.14.1: **36 lượt quét** (13 trang/tuyến gồm tuyến lỗi + 5 hộp thoại × 1440px và 390px), **0 vi phạm mới** (chỉ còn 13 lần ghi nhận lỗi sẵn có `label-content-name-mismatch` trên `.shell-account` thuộc Ticket 51).
   - `npm audit` và `npm audit --omit=dev`: **0 lỗ hổng**. `git diff --check`: sạch.
+
+### 14/12/2026 · Kiểm lại trong bản tổng nghiệm thu UI First
+
+**UI Acceptance PASS** · 6/6 tiêu chí, 6/6 nhóm, pháp chế 20/20. Kiểm phân quyền UI, cùng đề xuất CC-04 với 54, duy nhất hàng đợi J5 và trang Graph Release J6. Chỉ dùng mẫu, không chạy Builder hoặc ghi nghiệp vụ. [Báo cáo chung](../reviews/ui-first-final-acceptance.md) ghi kết quả sau [sửa P2/P3 của 51](51-khung-ung-dung-va-dieu-huong.md#follow-up-51). Functional Acceptance của phần chưa tích hợp DEFERRED.

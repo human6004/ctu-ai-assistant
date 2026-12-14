@@ -199,11 +199,14 @@ test.describe("Mobile · Giao diện cảm ứng và năm nhóm UI", () => {
     });
 
     for (const role of ["USER", "LEGAL_OFFICER", "ADMIN"] as const) {
-      await signInMobile(page, role);
+      const email = await signInMobile(page, role);
+      await expect(page.locator(".shell-account")).toHaveAccessibleName("Hồ sơ cá nhân");
 
       await menuButton(page).tap();
       const drawer = page.getByRole("dialog", { name: "Điều hướng" });
       await expect(drawer).toBeVisible();
+      const roleLabel = await drawer.locator(".drawer-profile small").innerText();
+      await expect(drawer.locator(".drawer-profile")).toHaveAccessibleName(`Hồ sơ cá nhân ${email} ${roleLabel}`);
       for (const label of ["Hỏi đáp", "Lịch sử", "Tra cứu văn bản", "Tài khoản"]) {
         await expect(drawer.getByRole("link", { name: label, exact: true })).toBeVisible();
       }
@@ -283,8 +286,10 @@ test.describe("Mobile · Giao diện cảm ứng và năm nhóm UI", () => {
     await signInMobile(page, "USER");
 
     const longFirst = "Trợ lý làm được gì? " + "QuyĐịnhChiTiếtVềThanhToánCôngTácPhíHộiThảoKhoaHọcCTU2026".repeat(2);
+    const firstIdResponse = page.waitForResponse(r => r.url().endsWith("/conversations") && r.status() === 201);
     await askByTap(page, longFirst, "chưa thể kiểm tra căn cứ");
-    const firstId = await page.evaluate(() => history.state?.conversation);
+    const firstId = (await (await firstIdResponse).json()).conversation_id;
+    expect(await page.evaluate(() => JSON.stringify(history.state))).not.toContain(firstId);
     expect(firstId).toBeTruthy();
 
     // Open drawer by touch, close by X button, reopen and close by backdrop tap
@@ -305,8 +310,10 @@ test.describe("Mobile · Giao diện cảm ứng và năm nhóm UI", () => {
     await expect(drawer).toHaveCount(0);
     await expect(thread(page)).toHaveCount(0);
 
+    const secondIdResponse = page.waitForResponse(r => r.url().endsWith("/conversations") && r.status() === 201);
     await askByTap(page, "Trợ lý làm được gì?", "Đại học Cần Thơ");
-    const secondId = await page.evaluate(() => history.state?.conversation);
+    const secondId = (await (await secondIdResponse).json()).conversation_id;
+    expect(await page.evaluate(() => JSON.stringify(history.state))).not.toContain(secondId);
     expect(secondId).not.toBe(firstId);
 
     // Select previous conversation via drawer touch
@@ -320,9 +327,11 @@ test.describe("Mobile · Giao diện cảm ứng và năm nhóm UI", () => {
     await expect(thread(page)).toContainText("Đại học Cần Thơ");
     await page.goForward();
     await expect(thread(page)).toContainText("QuyĐịnhChiTiết");
+    const restored = page.waitForRequest("**/conversations/*/messages");
     await page.reload();
     await expect(thread(page)).toContainText("QuyĐịnhChiTiết");
-    expect(await page.evaluate(() => history.state?.conversation)).toBe(firstId);
+    expect(new URL((await restored).url()).pathname).toBe("/api/v1/conversations/" + firstId + "/messages");
+    expect(await page.evaluate(() => JSON.stringify(history.state))).not.toContain(firstId);
 
     // Zero horizontal scroll across 320×640, 390×844, 844×390
     for (const [width, height] of [[320, 640], [390, 844], [844, 390]] as const) {
@@ -480,7 +489,9 @@ test.describe("Mobile · Giao diện cảm ứng và năm nhóm UI", () => {
     for (let i = 1; i <= 4; i++) {
       await askByTap(page, `Tôi hỏi về quy định nghỉ phép lần ${i}`, "chưa thể kiểm tra căn cứ");
     }
-    const conversationId = await page.evaluate(() => history.state?.conversation);
+    const selected = await page.evaluate(() => history.state);
+    expect(selected.chatView).toBeTruthy();
+    expect(selected.chatMatch).toBeTruthy();
 
     const draftText = "Bản nháp tiếng Việt nhiều dòng\nGiữ nguyên khi xoay và bật bàn phím";
     await input(page).fill(draftText);
@@ -542,7 +553,7 @@ test.describe("Mobile · Giao diện cảm ứng và năm nhóm UI", () => {
 
     await page.setViewportSize({ width: 844, height: 390 });
     await expect(input(page)).toHaveValue(draftText);
-    expect(await page.evaluate(() => history.state?.conversation)).toBe(conversationId);
+    expect(await page.evaluate(() => history.state)).toEqual(selected);
     const scrollAfterRotate = await thread(page).evaluate(el => el.scrollTop);
     expect(scrollAfterRotate).toBeGreaterThan(0);
     expect(scrollAfterRotate).toBeLessThan(await thread(page).evaluate(el => el.scrollHeight - el.clientHeight));

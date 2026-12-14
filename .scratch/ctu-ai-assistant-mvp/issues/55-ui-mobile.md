@@ -38,7 +38,7 @@ Chuẩn bị giao diện React + TypeScript dùng chung cho Web và WebView Andr
 - Không có ticket phụ thuộc trực tiếp.
 - Đối chiếu UI và chức năng theo [§4](../reviews/ticket-ownership-audit.md#cap) với [01](01-dang-nhap-web.md), [02](02-hoi-dap-dau-tien.md), [04](04-noi-lai-va-huy.md), [11](11-tra-truc-tiep-co-trich-dan.md), [19](19-hoi-lam-ro-va-tiep-tuc.md), [22](22-lich-su-va-xuat-hoi-thoai.md), [24](24-ghi-nho-va-xoa-giua-hoi-thoai.md), [25](25-xoa-hoi-thoai-va-checkpoint.md), [28](28-phan-hoi-va-tim-lai-can-cu.md), [29](29-cap-va-quan-ly-tai-khoan.md), [30](30-hoi-dap-tren-apk.md), [32](32-tra-cuu-va-mo-nguon.md), [39](39-dong-bo-web-android.md), [47](47-kiem-tra-quyen-va-an-toan.md), [50](50-doi-chieu-nghiep-vu-tren-tap-that.md).
 
-51 và 52 đã đạt UI Acceptance trên `origin/master` (`e214bb0`, Functional Acceptance của 52 là DEFERRED chờ 04, 22, 28, 29; hai follow-up P2/P3 của 51 giữ riêng và không chặn trực tiếp 6 tiêu chí của 55). Đủ điều kiện mở 55. Giữ safe area, chạm, bàn phím, vị trí đọc và điều hướng cho toàn bộ trạng thái USER. Biểu mẫu địa chỉ chỉ là đề xuất nếu cần. 30 quyết định cấu hình thực tế và kiểm APK, 39 kiểm liên thông.
+55 đã dùng khung 51 và giao diện USER của 52 từ `e214bb0`. [Tổng nghiệm thu](../reviews/ui-first-final-acceptance.md) kiểm lại sau sửa P2/P3 của 51, gồm safe area, chạm, bàn phím, vị trí đọc và điều hướng. Biểu mẫu địa chỉ chỉ là đề xuất. 30 quyết định cấu hình thực tế và kiểm APK, 39 kiểm liên thông. Functional Acceptance của phần chưa tích hợp vẫn DEFERRED.
 
 ### Phạm vi UI đã duyệt
 
@@ -141,3 +141,7 @@ Không tạo ứng dụng hay luồng chat riêng. Đóng gói APK, cấu hình 
 - Chat dọc & ngang (`320×640`, `390×844`, `844×390`): [mobile-chat-320.png](../evidence/55/mobile-chat-320.png), [mobile-chat-390.png](../evidence/55/mobile-chat-390.png), [mobile-chat-844x390.png](../evidence/55/mobile-chat-844x390.png).
 - Mô phỏng bàn phím & safe area: [mobile-safe-area-390.png](../evidence/55/mobile-safe-area-390.png), [mobile-keyboard-390.png](../evidence/55/mobile-keyboard-390.png), [mobile-safe-area-844x390.png](../evidence/55/mobile-safe-area-844x390.png), [mobile-feedback-keyboard-390.png](../evidence/55/mobile-feedback-keyboard-390.png).
 - Tra cứu, trích dẫn, tài khoản & đề xuất địa chỉ Backend: [mobile-documents-390.png](../evidence/55/mobile-documents-390.png), [mobile-detail-390.png](../evidence/55/mobile-detail-390.png), [mobile-citation-844x390.png](../evidence/55/mobile-citation-844x390.png), [mobile-account-390.png](../evidence/55/mobile-account-390.png).
+
+### 14/12/2026 · Kiểm lại trong bản tổng nghiệm thu UI First
+
+**UI Acceptance PASS** · 6/6 tiêu chí, 5/5 nhóm, Mobile và Web hẹp 14/14. Kiểm ba vai trò, Back/Forward/F5, chạm, IME, safe area và tên nút hồ sơ ở 320×640, 390×844, 844×390. [Mất phản hồi refresh khi F5](01-dang-nhap-web.md#refresh-f5) đã được tác giả chấp nhận là giới hạn trải nghiệm, còn mở để đánh giá ở 29. Android APK Acceptance chưa kiểm. [Báo cáo chung](../reviews/ui-first-final-acceptance.md) ghi kết quả sau [sửa P2/P3 của 51](51-khung-ung-dung-va-dieu-huong.md#follow-up-51). Functional Acceptance của phần chưa tích hợp DEFERRED.

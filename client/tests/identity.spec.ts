@@ -1,5 +1,5 @@
 import { expect, type Page } from "@playwright/test";
-import { enterAccount, password, provision, signIn, test } from "./browser";
+import { enterAccount, password, provision, signIn, signInAndAccept, test } from "./browser";
 
 async function openProfile(page: Page) {
   if ((page.viewportSize()?.width ?? 1280) <= 900) {
@@ -215,6 +215,45 @@ test("Đồng bộ đăng nhập và đổi tài khoản mà không truyền d�
   await expect(signIn(second)).toBeVisible();
   expect(events).toEqual(["signed-in", "signed-in", "signed-out"]);
 });
+
+for (const role of ["USER", "LEGAL_OFFICER", "ADMIN"] as const) {
+  test(`Mất phản hồi refresh khi F5 từ chối cookie cũ và cho đăng nhập lại · ${role}`, async ({ page, context, request }) => {
+    const email = provision(role);
+    const initialList = page.waitForResponse("**/api/v1/conversations");
+    await signInAndAccept(page, email);
+    await expect(page.locator("header")).toContainText(email);
+    expect((await initialList).status()).toBe(200);
+    const path = "**/api/v1/auth/refresh";
+    const [original] = await context.cookies();
+    const protectedReads: string[] = [];
+    page.on("request", req => {
+      const path = new URL(req.url()).pathname;
+      if (path === "/api/v1/me" || path.startsWith("/api/v1/conversations")) protectedReads.push(path);
+    });
+    const held = page.waitForRequest(path);
+    await page.route(path, () => {}, { times: 1 });
+    await page.reload();
+    const first = await held;
+    // Separate cookie jar: the server rotates, but the old document never gets Set-Cookie.
+    const rotated = await request.fetch(first, { headers: await first.allHeaders() });
+    expect(rotated.status()).toBe(200);
+    expect(Boolean(rotated.headers()["set-cookie"])).toBe(true);
+    expect((await context.cookies())[0].value === original.value).toBe(true);
+    const locked = await page.evaluate(async () =>
+      (await navigator.locks.query()).held?.some(lock => lock.name === "ctu-session"));
+    expect(locked).toBe(true);
+    const next = page.waitForResponse(path);
+    await page.reload();
+    expect((await next).status()).toBe(401);
+    await expect(signIn(page)).toBeVisible();
+    await expect(page.getByText(email)).toHaveCount(0);
+    expect(protectedReads).toEqual([]);
+    await enterAccount(page, email);
+    await expect(page.locator("header")).toContainText(email);
+    await page.reload();
+    await expect(page.locator("header")).toContainText(email);
+  });
+}
 
 test("Hai tab cùng tải vẫn khôi phục đúng hồ sơ", async ({ page, context, email }) => {
   await page.goto("/");
