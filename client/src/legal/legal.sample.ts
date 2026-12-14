@@ -68,6 +68,8 @@ export const organizationProposal = {
   history: ["12/11/2026 · ADMIN gửi đề xuất đổi tên.", "13/11/2026 · Chuyển Pháp chế xem xét."],
 };
 
+export type ProposalDraft = Pick<typeof organizationProposal, "proposed" | "basis">;
+
 export const checks = [
   {
     key: "lech", document: charter, location: "Điều 2, khoản 1", status: "Nguyên văn không khớp",
@@ -134,6 +136,7 @@ export const releases = [
   { id: "GR-05", state: "Failed", date: "09/12/2026", report: null, reason: "Thiếu đích quan hệ tại Điều 3 của 02/QĐ-M." },
   { id: "GR-04", state: "Retired", date: "04/12/2026", report: previous, reason: "Bản này đã ngừng phục vụ." },
   { id: "GR-03", state: "Approved", date: "01/12/2026", report: previous, reason: "Nội dung đã được xác nhận trong mẫu." },
+  { id: "GR-02", state: "Retired", date: "22/11/2026", report: previous, reason: "Bản này đã ngừng phục vụ." },
 ] as const;
 export type Release = typeof releases[number];
 export const active = releases.filter(release => release.state === "Active");

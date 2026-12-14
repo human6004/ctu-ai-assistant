@@ -1,7 +1,13 @@
-import { useState } from "react";
+import { lazy, Suspense, useState } from "react";
+import { StateView } from "../app/StateView";
 import { ChevronRight, GitBranch, Play } from "lucide-react";
 import { Back, Filter, Missing, SampleDialog } from "./Controls";
 import { active, releases, type Release } from "./legal.sample";
+
+const ReleaseOperations = lazy(() => import("../admin/ReleaseOperations").catch(() => ({
+  default: () => <StateView kind="error" title="Không tải được thao tác vận hành"
+    actions={<button type="button" className="btn-secondary" onClick={() => location.reload()}>Thử lại</button>} />,
+})));
 
 function Builder({ close }: { close: () => void }) {
   const [result, setResult] = useState("Đang dựng");
@@ -56,7 +62,7 @@ function Comparison({ release }: { release: Release }) {
   </section>;
 }
 
-function ReleaseDetail({ release }: { release: Release }) {
+function ReleaseDetail({ release, canOperate }: { release: Release; canOperate: boolean }) {
   const [preview, setPreview] = useState(false);
   const report = release.report;
   return <>
@@ -87,15 +93,18 @@ function ReleaseDetail({ release }: { release: Release }) {
         </SampleDialog>}
       </> : <p>Không thể duyệt. {release.state === "Failed" ? "Kiểm tra bắt buộc không đạt." : release.reason} Chỉ bản Verified có thể xem trước phê duyệt.</p>}
     </section>
+    {canOperate && <Suspense fallback={<StateView kind="loading" title="Đang tải điều kiện vận hành" />}>
+      <ReleaseOperations release={release} />
+    </Suspense>}
   </>;
 }
 
-export function Releases({ selected }: { selected?: string }) {
+export function Releases({ selected, canOperate }: { selected?: string; canOperate: boolean }) {
   const [filter, setFilter] = useState("");
   const [building, setBuilding] = useState(false);
   if (selected) {
     const release = releases.find(item => item.id.toLowerCase() === selected);
-    return release ? <ReleaseDetail release={release} /> : <Missing />;
+    return release ? <ReleaseDetail release={release} canOperate={canOperate} /> : <Missing />;
   }
   return <>
     <div className="page-tools">

@@ -1,7 +1,7 @@
 import { useRef, useState } from "react";
 import { ChevronRight } from "lucide-react";
 import { Back, Missing, SampleDialog } from "./Controls";
-import { checks, isVerified, pendingChecks } from "./legal.sample";
+import { checks, isVerified, pendingChecks, type ProposalDraft } from "./legal.sample";
 
 function Decision({ check }: { check: typeof checks[number] }) {
   const [basis, setBasis] = useState("");
@@ -38,7 +38,7 @@ function Decision({ check }: { check: typeof checks[number] }) {
   </section>;
 }
 
-export function Review({ selected }: { selected?: string }) {
+export function Review({ selected, proposal }: { selected?: string; proposal?: ProposalDraft }) {
   if (!selected || selected === "pending") {
     const items = selected ? pendingChecks : checks;
     return <>
@@ -78,7 +78,10 @@ export function Review({ selected }: { selected?: string }) {
         </div>
         <div>
           <h3>{check.key === "lech" ? "Nội dung trên hệ thống" : "Nội dung đề xuất"}</h3>
-          {check.proposal.map(line => <p key={line}>{line}</p>)}
+          {org && proposal ? <>
+            <p>Đổi tên thành {proposal.proposed}.</p>
+            <p>Căn cứ nhập thử · {proposal.basis}</p>
+          </> : check.proposal.map(line => <p key={line}>{line}</p>)}
         </div>
       </div>
       {org && <div>
