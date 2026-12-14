@@ -14,7 +14,7 @@ Sau khi đăng nhập và đồng ý xử lý dữ liệu, người dùng vào m
 
 ## Phạm vi
 
-Áp dụng [FUNCTIONAL_DESIGN §2 và §5](../../../docs/FUNCTIONAL_DESIGN.md) tại `client/src/app`. Giữ luồng phiên của [01](01-dang-nhap-web.md) trong [main.tsx](../../../client/src/app/main.tsx). Tận dụng thanh bên, header, ngăn kéo và hộp thoại hồ sơ của [Chat.tsx](../../../client/src/chat/Chat.tsx) từ [02](02-hoi-dap-dau-tien.md). Với khu vực chờ 52–54, chỉ hiển thị tên và trạng thái chưa có giao diện.
+Áp dụng [FUNCTIONAL_DESIGN §2 và §5](../../../docs/FUNCTIONAL_DESIGN.md) tại `client/src/app`. Giữ luồng phiên của [01](01-dang-nhap-web.md) trong [main.tsx](../../../client/src/app/main.tsx). Tận dụng thanh bên, header, ngăn kéo và hộp thoại hồ sơ của [Chat.tsx](../../../client/src/chat/Chat.tsx) từ [02](02-hoi-dap-dau-tien.md). Các khu vực chờ khi triển khai 51 đã có giao diện mẫu 52–54 trong bản xem trước. Bản production giữ các luồng thật 01–02 và loại fixture.
 
 ## Thành phần giao diện
 
@@ -37,7 +37,7 @@ Sau khi đăng nhập và đồng ý xử lý dữ liệu, người dùng vào m
 - Ticket phụ thuộc trực tiếp gồm [52](52-ui-user.md), [53](53-ui-legal-officer.md), [54](54-ui-admin.md), [55](55-ui-mobile.md).
 - Đối chiếu UI và chức năng theo [§4](../reviews/ticket-ownership-audit.md#cap) với [01](01-dang-nhap-web.md), [02](02-hoi-dap-dau-tien.md), [29](29-cap-va-quan-ly-tai-khoan.md), [30](30-hoi-dap-tren-apk.md), [39](39-dong-bo-web-android.md), [47](47-kiem-tra-quyen-va-an-toan.md).
 
-Giữ done cho phạm vi gốc có bằng chứng. Hai việc còn mở của khung là vô hiệu hóa tham chiếu UUID cũ kể cả khi đã rời khung và sửa tên hỗ trợ nút hồ sơ desktop. Kiểm lại sau đổi tài khoản, Back, Forward, F5 và khi dùng bàn phím. 52 giữ dữ liệu riêng từng trang.
+Xem [kiểm lại UUID cũ và tên nút hồ sơ](#follow-up-51) trong bản tổng nghiệm thu. 52 giữ dữ liệu riêng từng trang, 04 đối soát lượt hỏi và 29 quản lý khóa phiên.
 
 ### Phạm vi UI đã duyệt
 
@@ -113,3 +113,17 @@ Hai phát hiện có từ bản 51 tại `1e1c03c`. Ghi nhận để xử lý ri
 
 - **P2 · UUID hội thoại còn trong lịch sử trình duyệt khi đổi tài khoản.** USER A gửi câu hỏi → Lịch sử → Tài khoản → đăng xuất → USER B đăng nhập cùng tab → Back về Lịch sử → F5. `history.state.conversation` của mục cũ có thể còn UUID của A. Rủi ro lộ định danh trên cùng trình duyệt. Kiểm tra không thấy B đọc được tiêu đề hoặc tin nhắn của A. [AppShell.tsx](../../../client/src/app/AppShell.tsx) sao chép trạng thái khi điều hướng, [main.tsx](../../../client/src/app/main.tsx) chỉ xóa mục hiện tại. Khi xử lý, giới hạn thông tin theo phiên, tránh mang UUID qua tuyến khác và vô hiệu hóa tham chiếu cũ khi đổi tài khoản. Nghiệm thu bằng Back, Forward và F5 sau đổi chủ, kiểm cả trạng thái, giao diện và yêu cầu mạng. Giữ nguyên kiểm tra khác chủ ở Backend.
 - **P3 · Tên nút hồ sơ desktop.** [AppShell.tsx](../../../client/src/app/AppShell.tsx), `.shell-account` hiện email và vai trò nhưng tên hỗ trợ chỉ là “Hồ sơ cá nhân”. Axe-core 4.14.1 báo `label-content-name-mismatch`. Khi xử lý, cho tên hỗ trợ chứa định danh đang hiển thị, giữ tên ngắn ở chế độ chỉ có avatar. Kiểm lại bằng bàn phím, cây accessibility và axe trên desktop lẫn màn hình hẹp.
+
+<a id="follow-up-51"></a>
+
+### 14/12/2026 · Kiểm lại P2 và P3 trong UI First
+
+**UI Acceptance PASS trên bản đã review.** 5/5 tiêu chí và 3/3 nhóm. [Báo cáo, môi trường và kết quả liên ticket](../reviews/ui-first-final-acceptance.md). Không dùng ngoại lệ.
+
+- **P2 · Red.** Trên mã chạy của `876135c`, USER A gửi câu hỏi, qua Lịch sử, Tài khoản, đăng xuất rồi USER B đăng nhập. Lặp cả cùng tab lẫn đổi từ tab khác, mỗi cách hai lần. [user.spec.ts](../../../client/tests/user.spec.ts) thất bại 4/4 khi kiểm UUID trong trạng thái đang mở, kể cả Back, F5 và Forward. Không quan sát thấy B đọc được nội dung của A.
+- **Green.** [main.tsx](../../../client/src/app/main.tsx) xử lý khi khởi tạo và khi duyệt lịch sử, kể cả ngoài AppShell. [navigation.ts](../../../client/src/app/navigation.ts) bỏ UUID chưa xác minh khỏi mục hiện tại. [AppShell.tsx](../../../client/src/app/AppShell.tsx) không sao chép trạng thái Chat sang tuyến khác. [Chat.tsx](../../../client/src/chat/Chat.tsx) chỉ đọc hội thoại đã biết trong phiên hoặc khớp danh sách của chủ hiện tại. Kiểm lại không còn UUID cũ trong mục đang mở, URL, Web Storage hay đường dẫn request của B, không có tiêu đề hoặc tin của A. Nếu không xác định được đích, UI cho đọc lại hoặc chọn lại. Khi chủ mới đã có danh sách rỗng và chưa chọn hội thoại, UI có thể giữ ô soạn mới, tách hẳn khỏi đích cũ. History API chỉ sửa được mục đang hoạt động. Không tuyên bố đã xóa mọi mục cũ.
+- **Refactor và hồi quy.** Gom cách lấy tham chiếu trang Chat, giữ liên kết tạo muộn trong bộ nhớ. Đã tái hiện và sửa bốn trường hợp phát hiện khi review. Năm ca gồm về qua menu trước và sau 201, Back/Forward nhanh khi GET chậm, F5 lần hai sau lỗi danh sách và chọn Hỏi đáp từ đường dẫn gốc đều đạt. Nếu phải xác minh lại sau lỗi, chỉ so dấu băm theo mục với ID từ danh sách hiện tại. Không dùng dấu băm để gọi API hay xác thực. Không bổ sung kho dữ liệu, cơ chế đối soát 04 hoặc khóa phiên 29.
+- **P3 · Red → Green.** Trước sửa, axe-core 4.14.1 báo `label-content-name-mismatch` 10 lần trong 16 lượt kiểm hai nút. Sau sửa, avatar dùng chung mang tên “Hồ sơ cá nhân”. Email và vai trò tham gia tên nút khi hiện. Kiểm cây accessibility, Tab, Enter, Escape và trả focus qua [shell](../../../client/tests/shell.spec.ts) và [mobile](../../../client/tests/mobile.spec.ts). 0 vi phạm trong 16 lượt kiểm lại và 48 lượt mở rộng. Giữ giao diện cũ.
+- **Review trước khi xuất bản.** Tái hiện thêm UUID của A trong `PopStateEvent.state` khi B Back dù `history.state` đã sạch. Mục Chat mới chỉ lưu tham chiếu ngẫu nhiên và dấu băm theo mục để so với danh sách đã xác minh. Với mục cũ, dọn UUID khi truy cập cả ở mục hiện tại và trong sự kiện trước các listener phía sau. Không gửi UUID chưa xác minh hoặc đưa nháp sang phiên khác. Đăng nhập lại cùng chủ, Back và F5 đọc lại đúng bản lưu.
+- **Hai hồi quy điều hướng.** Khi đã xác minh danh sách rồi, Back dùng bản trong bộ nhớ ngay cả khi lần tải danh sách tiếp theo lỗi. Sau F5 ở mục khác chủ, Forward qua Lịch sử không bị cảnh báo cũ chặn hội thoại hợp lệ. Ca kiểm riêng ghi nhận một GET tin của B, không có GET theo ID của A.
+- **Kiểm chung.** Kết quả Playwright Compose và production được ghi trong [báo cáo cuối](../reviews/ui-first-final-acceptance.md). Hai follow-up 51 đã xử lý trong phạm vi UI của bản này. [Follow-up 01](01-dang-nhap-web.md#refresh-f5) đã được tác giả chấp nhận là giới hạn trải nghiệm, còn mở để đánh giá ở 29. Functional Acceptance của phần chưa tích hợp DEFERRED. Android APK chưa kiểm.

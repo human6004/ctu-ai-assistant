@@ -85,3 +85,22 @@ Chuyển từ `done` về `in-progress` trên `codex/01-dang-nhap-web`. Kiểm t
 - **Hồi quy.** `pytest -q --tb=short` đạt 18/18 trong 13,08 giây, chạy đảo thứ tự đạt 18/18. [Playwright](../../../client/tests/identity.spec.ts) trên Compose mới qua `deploy/test-web.ps1` với hạn mức mặc định đạt 13/13 trong 21,7 giây. Chạy từng nhóm từ cuối lên đầu đạt 13/13, `--repeat-each=2` đạt 26/26 trong 43,6 giây. Từng ca dùng tài khoản riêng. Trong các lượt lặp và đảo nhóm, nâng riêng hạn mức IP của stack thử lên 1.200/60 giây để tránh cộng dồn lưu lượng trên loopback.
 - **Vận hành.** Ruff, kiểm định dạng, mypy, sinh SDK, TypeScript, Vite, Docker build và `git diff --check` đạt. `npm audit` báo 0 lỗ hổng. Xác minh CA của proxy thử nhận HTTPS 200. Không thấy ba bí mật thử trong log Compose và lịch sử image. Đã dọn môi trường thử.
 - **Giới hạn.** Đã thử Chromium nền, chưa thử thiết bị Android thật. Trình duyệt thiếu Web Locks hoặc BroadcastChannel có thể không đồng bộ tức thời. Vite còn hai cảnh báo `MODULE_LEVEL_DIRECTIVE` của lucide-react. Chưa có API hỏi đáp trong phạm vi ticket này.
+
+<a id="refresh-f5"></a>
+
+### 14/12/2026 · F5 khi đang xoay refresh cookie · CÒN MỞ
+
+Đánh giá follow-up từ 54 và 55 trên nền `876135c`. Giữ `done` cho 5 tiêu chí gốc. Lần này chỉ kiểm cơ chế từ chối an toàn và khả năng đăng nhập lại.
+
+- **Tái hiện.** Chromium qua Compose riêng, giữ POST `/api/v1/auth/refresh` của trang cũ. Dùng ngữ cảnh HTTP độc lập chuyển đúng request đến API, nhận 200 và `Set-Cookie` nhưng không giao phản hồi cho trang. Xác nhận cookie trình duyệt chưa đổi và Web Lock đang được giữ. F5 lần nữa trả 401. Kỳ vọng tự giữ đăng nhập thất bại 6/6 lần, mỗi vai trò USER, LEGAL_OFFICER, ADMIN hai lần.
+- **Nguyên nhân.** [identity.py](../../../src/ctu_assistant/backend/identity.py) tiêu thụ phiên cũ bằng `DELETE … RETURNING` và cấp phiên thay thế trong cùng giao dịch. Sau khi giao dịch hoàn tất, mất phản hồi khiến trình duyệt chỉ còn cookie đã tiêu thụ. [main.tsx](../../../client/src/app/main.tsx) khởi tạo lại, [session.ts](../../../client/src/transport/session.ts) gửi refresh và dừng tại 401 trước khi gọi `/me`. [Web Locks §2.6](https://www.w3.org/TR/web-locks/) mô tả việc nhả khóa khi trang bị dỡ. Khóa tuần tự hóa các tab còn hoạt động, không bảo đảm giao cookie sau khi trang bị hủy. Tab dùng cùng cookie cũ cũng có thể phải đăng nhập lại khi cần xác thực.
+- **Đối chứng.** [identity.spec.ts](../../../client/tests/identity.spec.ts) kiểm cả ba vai trò, hai tab tải đồng thời và lỗi lấy hồ sơ. Sau 401 trang chỉ hiện đăng nhập, không gọi hồ sơ hoặc hội thoại, không hiện email cũ. Đăng nhập lại ngay rồi F5 bình thường đúng chủ. Nhóm năm ca chạy hai vòng đạt 10/10. Đợi danh sách đầu tiên của phiên hợp lệ hoàn tất trước khi đếm request trong cửa sổ lỗi. [test_identity.py](../../../tests/api/test_identity.py) kiểm CSRF, thu hồi, phát lại và hai lần refresh đồng thời chỉ có một lần thành công.
+- **Đề xuất cho tác giả.** Giữ cơ chế dùng một lần, chấp nhận phải đăng nhập lại khi phản hồi đã mất. Phương án này giữ hợp đồng và chống phát lại, có chi phí gián đoạn thao tác. Nếu cần khôi phục tự động, cân nhắc thiết kế giao thức xác nhận xoay gắn với phiên và bằng chứng độc lập khi phân tích 29. Phải kiểm thêm thu hồi, nhiều tab, phản hồi muộn và đổi chủ. Chỉ cookie cũ không đủ phân biệt mất phản hồi với phát lại. Chưa duyệt phương án mới. Không đổi token, thời hạn, CSRF, Web Locks, HttpOnly hoặc cách lưu. Không đóng lỗi chỉ vì 401 an toàn.
+
+Xem [bản tổng nghiệm thu UI First](../reviews/ui-first-final-acceptance.md).
+
+### 14/12/2026 · Quyết định của tác giả về giới hạn khi F5
+
+Tác giả chấp nhận việc phải đăng nhập lại nếu F5 sau khi server đã xoay refresh token nhưng trước khi trình duyệt nhận cookie mới. Giữ xoay token một lần, từ chối phát lại token cũ, giữ CSRF, cookie HttpOnly và Web Locks. Không thiết kế lại xác thực trong giai đoạn UI First.
+
+**Giới hạn trải nghiệm đã được chấp nhận. Lỗi mất phiên chưa được sửa.** Giữ follow-up để đánh giá khả năng tự khôi phục phiên khi triển khai [Ticket 29](29-cap-va-quan-ly-tai-khoan.md). Quyết định này không cho phép dùng lại refresh token đã tiêu thụ.

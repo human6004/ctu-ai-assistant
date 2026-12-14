@@ -6,8 +6,10 @@ Trợ lý AI hỏi đáp văn bản pháp luật, quy định, quy chế và quy
 
 ## Trạng thái dự án
 
-- Dự án đang **lập trình theo [50 ticket MVP](.scratch/ctu-ai-assistant-mvp/README.md)**. [Ticket 01](.scratch/ctu-ai-assistant-mvp/issues/01-dang-nhap-web.md) cung cấp đăng nhập Web, hồ sơ, đồng ý xử lý dữ liệu, đổi mật khẩu và đăng xuất.
+- Dự án có [55 ticket MVP](.scratch/ctu-ai-assistant-mvp/README.md). 01, 02 và 51–55 đã merge. Mốc đóng chính thức UI First là khi [bản nghiệm thu cuối](.scratch/ctu-ai-assistant-mvp/reviews/ui-first-final-acceptance.md) được merge vào `master`. Từ mốc đó, giai đoạn tiếp theo là Backend và tích hợp theo DAG. Chưa bắt đầu 03–50 trong đợt nghiệm thu.
+- [Ticket 01](.scratch/ctu-ai-assistant-mvp/issues/01-dang-nhap-web.md) cung cấp đăng nhập Web, hồ sơ, đồng ý xử lý dữ liệu, đổi mật khẩu và đăng xuất. Tác giả chấp nhận phải đăng nhập lại nếu F5 làm mất phản hồi xoay cookie. [Follow-up 01](.scratch/ctu-ai-assistant-mvp/issues/01-dang-nhap-web.md#refresh-f5) vẫn mở để đánh giá tự khôi phục ở 29.
 - [Ticket 02](.scratch/ctu-ai-assistant-mvp/issues/02-hoi-dap-dau-tien.md) cung cấp hỏi đáp Web qua REST và SSE, lưu hội thoại riêng trong PostgreSQL. P1 chưa kết nối nguồn văn bản.
+- 51–55 dùng chung khung điều hướng cho USER, LEGAL_OFFICER và ADMIN trên Web, cùng giao diện cá nhân trên Mobile. [UI Acceptance](.scratch/ctu-ai-assistant-mvp/reviews/ui-first-final-acceptance.md) trên bản nghiệm thu đạt 30/30 tiêu chí và 28/28 nhóm sau khi sửa UUID cũ trong lịch sử và tên hai nút hồ sơ của 51. **Functional Acceptance của phần chưa tích hợp vẫn DEFERRED. Android APK Acceptance chưa kiểm, thuộc 30 và 39.**
 - Các nhãn quyết định trong spec, tài liệu thiết kế và ADR vẫn có hiệu lực. Việc triển khai thử một phương án không làm thay đổi nhãn của phương án đó.
 - Dataset văn bản đang được xây dựng riêng, nằm ngoài phạm vi repo này ở giai đoạn hiện tại (xem [SCOPE.md](docs/SCOPE.md#dataset-là-phụ-thuộc-bên-ngoài)).
 
@@ -33,7 +35,7 @@ Các giá trị thử nghiệm dưới đây thuộc phương án PROPOSED. Có 
 
 ## Hỏi đáp Web ở Ticket 02
 
-Sau khi chạy lệnh trên, đăng nhập và đồng ý xử lý dữ liệu để mở chat. Chọn một câu gợi ý hoặc nhập câu hỏi. Nhấn Enter để gửi, Shift + Enter để xuống dòng. Mở hồ sơ ở cuối thanh bên để đổi mật khẩu hoặc đăng xuất. Trên điện thoại, mở danh sách hội thoại bằng nút ở góc trên bên trái.
+Sau khi chạy lệnh trên, đăng nhập và đồng ý xử lý dữ liệu để mở chat. Chọn một câu gợi ý hoặc nhập câu hỏi. Nhấn Enter để gửi, Shift + Enter để xuống dòng. Mở hồ sơ ở góc trên bên phải hoặc chọn Tài khoản để đổi mật khẩu hoặc đăng xuất. Trên điện thoại, mở danh sách hội thoại bằng nút ở góc trên bên trái.
 
 - Thử “Trợ lý làm được gì?” để nhận giới thiệu (`ANSWERED`), “Tôi được nghỉ phép bao nhiêu ngày?” để kiểm tra khi nguồn chưa sẵn sàng (`UNAVAILABLE`) và “Hôm nay thời tiết thế nào?” để xem từ chối ngoài phạm vi (`ABSTAINED`, `out_of_scope`).
 - LangGraph chạy trong API, dùng quy tắc tiếng Việt và mẫu cố định đã kiểm tra. Bộ nhận diện còn giới hạn, câu chưa nhận diện được chuyển sang nhánh cần nguồn. Chưa có tra cứu pháp lý, Graph Release hay LLM thật. `release_id` để trống theo phương án PROPOSED. Chỉ kiểm thử mới lắp adapter giả vào `ChatModelPort`.
@@ -47,14 +49,30 @@ Sau khi chạy lệnh trên, đăng nhập và đồng ý xử lý dữ liệu �
 
 **Xem trước khi phát triển.** Vite dev và `deploy/test-web.ps1` bật sẵn bản mẫu. Dùng `deploy/test-web.ps1` để kiểm thử trên project Compose riêng. Giữ mặc định `VITE_UI_PREVIEW=0` khi chạy thật.
 
-Để tự chạy bản mẫu, đặt `$env:VITE_UI_PREVIEW = '1'` trước khi chạy `deploy/start.ps1`. Cờ này chỉ cấu hình bản dựng giao diện. Nếu chưa cấu hình riêng, script vẫn dùng project Compose, volume và secrets mặc định. Hãy đặt riêng `COMPOSE_PROJECT_NAME`, `CTU_SECRET_DIR` và `CTU_PORT` cho môi trường thử. Đặt `VITE_UI_PREVIEW` về `0` và build lại để tắt bản mẫu.
+### Xem trước Web và Mobile
+
+Mở PowerShell riêng ở gốc repo để tách project Compose, volume, bí mật và cổng khỏi bản chạy thường.
+
+```powershell
+$env:COMPOSE_PROJECT_NAME = 'ctu-ui-preview'
+$env:CTU_SECRET_DIR = '../.secrets/preview'
+$env:CTU_PORT = '9444'
+$env:VITE_UI_PREVIEW = '1'
+powershell -NoProfile -ExecutionPolicy Bypass -File .\deploy\start.ps1
+```
+
+Dùng hồ sơ trình duyệt thử riêng và tài khoản ADMIN thử. Với cài đặt mới, email mặc định là `admin@example.org` và mật khẩu khởi tạo nằm ở `.secrets/preview/admin_password`. Đăng nhập, đồng ý xử lý dữ liệu rồi chọn kênh.
+
+- [Web](https://localhost:9444/) giữ menu theo vai trò cả khi cửa sổ hẹp. ADMIN mở **Pháp chế** hoặc **Quản trị** để xem mẫu, chọn **Chuyển sang chế độ USER** để thử điều hướng cá nhân. Quyền API giữ nguyên.
+- [Mobile](https://localhost:9444/?channel=mobile) chỉ hiện bốn mục cá nhân cho cả ba vai trò. Bật mô phỏng cảm ứng ở 320×640, 390×844 hoặc 844×390. Đây là React chạy trong trình duyệt. Cấu hình máy chủ, phiên native và APK thuộc 30, liên thông hai kênh thuộc 39.
+- Dừng bằng `docker compose -f deploy/compose.yaml down` trong cửa sổ PowerShell đó rồi đóng cửa sổ. Bản chạy thường dùng cổng 8443 và build mặc định `VITE_UI_PREVIEW=0`. Tham số URL không bật được fixture trong bản này.
 
 - Trong **Tra cứu văn bản**, chọn 01/QĐ-MẪU và so sánh 30/06/2025 với 01/07/2025. **Xem trích dẫn mẫu** mở một hội thoại minh họa riêng. Nguồn thật chưa kết nối.
 - Thao tác đổi tên, xuất, xóa lịch sử, báo sai, sửa thông tin công tác, xưng hô và xóa bộ nhớ chỉ cho xem trước. Đăng nhập, gửi câu hỏi, đổi mật khẩu và đăng xuất vẫn dùng API thật. Nút Dừng bị vô hiệu hóa cho đến Ticket 04.
 
 ## Kiểm thử ticket 01
 
-Cần Docker, uv với Python 3.12, Node.js 24 và npm. Các lệnh sau chạy từ gốc repo.
+Cần Docker, uv với Python 3.12, Node.js 24 và npm. Các lệnh sau chạy từ gốc repo trong PowerShell mới, bao gồm hồi quy 01–02 và 51–55.
 
 ```powershell
 uv sync --frozen --python 3.12
@@ -64,7 +82,9 @@ uv run mypy src tests
 npm --prefix client ci
 uv run python src/export_openapi.py
 npm --prefix client run generate
+node --test client/tests/navigation.unit.ts client/tests/sessionViews.test.ts client/tests/mobile.unit.ts
 npm --prefix client run build
+npm --prefix client audit
 $env:PLAYWRIGHT_SKIP_BROWSER_GC = '1'
 npm --prefix client exec -- playwright install chromium --only-shell
 powershell -NoProfile -ExecutionPolicy Bypass -File .\deploy\test-web.ps1
@@ -78,7 +98,7 @@ Ca `uv run pytest -k integration_security_events` đối soát riêng đầu ra 
 
 Các lệnh kiểm thử ở mục trên chạy cả hai ticket. Chạy riêng API hỏi đáp bằng `uv run pytest -q tests/api/test_conversations.py`. Bộ thử dựng image API từ Dockerfile, gắn adapter trong `tests/fakes` vào container thử, dùng Caddy và PostgreSQL testcontainers trên mạng riêng. Kịch bản chậm kiểm tra heartbeat, thứ tự trong hội thoại và việc lưu sau khi đóng kết nối. Các ca lỗi chủ động chặn ghi trên PostgreSQL thử. Không cần tải mô hình.
 
-[Kiểm thử Web](client/tests/chat.spec.ts) dùng cùng môi trường Playwright với Ticket 01. Riêng `test-web.ps1` cấp 600 yêu cầu/IP mỗi 60 giây vì bốn bộ kiểm thử 01, 02, 51 và 52 dùng chung loopback. Hạn mức mặc định khi chạy Web vẫn là 120. [Ảnh nghiệm thu](.scratch/ctu-ai-assistant-mvp/evidence/02/) dùng tài khoản thử. Hợp đồng hiện có ở `/openapi.json`, các tuyến hỏi đáp có tiền tố `/api/v1` và yêu cầu phiên đã đồng ý xử lý dữ liệu.
+[Kiểm thử Web](client/tests/chat.spec.ts) dùng cùng môi trường Playwright với Ticket 01. Riêng `test-web.ps1` cấp 600 yêu cầu/IP mỗi 60 giây vì các bộ kiểm thử 01, 02 và 51–55 dùng chung loopback. Hạn mức mặc định khi chạy Web vẫn là 120. [Ảnh nghiệm thu](.scratch/ctu-ai-assistant-mvp/evidence/02/) dùng tài khoản thử. Hợp đồng hiện có ở `/openapi.json`, các tuyến hỏi đáp có tiền tố `/api/v1` và yêu cầu phiên đã đồng ý xử lý dữ liệu.
 
 1. `POST /conversations` với `{}` tạo hội thoại. `GET /conversations` liệt kê hội thoại của mình.
 2. `POST /conversations/{conversation_id}/messages` với `{"question":"Trợ lý làm được gì?"}` và header `Idempotency-Key` trả `202` cùng `run_id`.

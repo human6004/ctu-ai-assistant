@@ -1,5 +1,20 @@
 import { expect, type Page } from "@playwright/test";
-import { enterAndAccept, provision, signInAndAccept, test } from "./browser";
+import { createHash } from "node:crypto";
+import { enterAccount, enterAndAccept, provision, signInAndAccept, test } from "./browser";
+
+// Check the selected ID against actual message requests, without requiring
+// the product to persist an account's UUID in session history.
+async function selectedConversation(page: Page) {
+  const state = await page.evaluate(() => history.state);
+  expect(state?.conversation).toBeUndefined();
+  expect(state?.chatView).toBeTruthy();
+  const ids = (await page.requests()).map(request =>
+    new URL(request.url()).pathname.match(/^\/api\/v1\/conversations\/([^/]+)\/messages$/)?.[1]);
+  const id = ids.find(id => id && createHash("sha256").update(state.chatView + ":" + id).digest("base64") === state.chatMatch);
+  if (!id) throw Error("Mục đang mở không khớp hội thoại đã gửi hoặc đọc");
+  expect(JSON.stringify(state)).not.toContain(id);
+  return id;
+}
 
 async function openUser(page: Page) {
   const email = provision("USER");
@@ -89,10 +104,10 @@ test("Báo sai chỉ xem trước lượt được chọn và không gửi nội
 test("Báo sai tại B rồi Back về A đóng phản hồi, Forward không trộn lượt", async ({ page }) => {
   await openUser(page);
   await ask(page, "Xin chào", "Đại học Cần Thơ");
-  const a = await page.evaluate(() => history.state.conversation);
+  const a = await selectedConversation(page);
   await page.getByRole("button", { name: "Hội thoại mới" }).click();
   await ask(page, "Nghỉ phép", "chưa thể kiểm tra căn cứ");
-  const b = await page.evaluate(() => history.state.conversation);
+  const b = await selectedConversation(page);
   expect(b).not.toBe(a);
   const requests = trackApi(page);
   const report = page.getByRole("button", { name: "Báo sai" });
@@ -110,7 +125,7 @@ test("Báo sai tại B rồi Back về A đóng phản hồi, Forward không tr�
   await page.goBack();
   await expect(page.getByRole("log")).toContainText("Xin chào");
   await expect(dialog).toHaveCount(0);
-  expect(await page.evaluate(() => history.state.conversation)).toBe(a);
+  expect(await selectedConversation(page)).toBe(a);
   await report.click();
   await expect(dialog.locator("dd").first()).toHaveText("Xin chào");
   await expect(dialog.locator("dd").nth(2)).toContainText("Đại học Cần Thơ");
@@ -120,7 +135,7 @@ test("Báo sai tại B rồi Back về A đóng phản hồi, Forward không tr�
   await page.goForward();
   await expect(page.getByRole("log")).toContainText("Nghỉ phép");
   await expect(dialog).toHaveCount(0);
-  expect(await page.evaluate(() => history.state.conversation)).toBe(b);
+  expect(await selectedConversation(page)).toBe(b);
   await checkB();
   await expect(dialog.getByLabel("Ghi chú")).toHaveValue("");
   expect(requests).toEqual([
@@ -135,7 +150,7 @@ async function expectSavedConversation(page: Page, id: string) {
   await expect(log.getByRole("article")).toHaveText([/Nghỉ phép/, /chưa thể kiểm tra căn cứ/]);
   await expect(log).not.toContainText("Xin chào");
   await expect(page.getByRole("navigation").locator('button[aria-current="true"]')).toHaveText("Nghỉ phép");
-  expect(await page.evaluate(() => history.state.conversation)).toBe(id);
+  expect(await selectedConversation(page)).toBe(id);
 }
 
 const go = (page: Page, name: string) =>
@@ -340,25 +355,25 @@ test("Review52 E4 Mất phản hồi 202 và lỗi tải danh sách khi Forward,
   });
   await loseFirstResponse(page);
   await expect(page.getByRole("textbox", { name: "Câu hỏi" })).toBeEditable();
-  const b = await page.evaluate(() => history.state.conversation);
+  const b = await selectedConversation(page);
   expect(b).toBeTruthy();
   await page.goBack();
   const log = page.getByRole("log");
   await expect(log).toContainText("Xin chào");
   await page.goForward();
   expect(failed).toBeGreaterThan(0);
-  expect(await page.evaluate(() => history.state.conversation)).toBe(b);
+  expect(await selectedConversation(page)).toBe(b);
   await expect(log).toContainText("Nghỉ phép");
   await expect(log).not.toContainText("Xin chào");
   await expect(page.getByRole("navigation").locator('button[aria-current="true"]')).toHaveText("Nghỉ phép");
-  expect(await page.evaluate(() => history.state.conversation)).toBe(b);
+  expect(await selectedConversation(page)).toBe(b);
   expectOneConversationAndMessage(requests, b);
 });
 
 test("Mất phản hồi 202 rồi Back, Forward và F5 vẫn mở đúng hội thoại, không gửi lại", async ({ page }) => {
   await openUser(page);
   await ask(page, "Xin chào", "Đại học Cần Thơ");
-  const selected = () => page.evaluate(() => history.state.conversation);
+  const selected = () => selectedConversation(page);
   const a = await selected();
   await page.getByRole("button", { name: "Hội thoại mới" }).click();
   const requests = trackApi(page);
@@ -459,6 +474,32 @@ for (const { timing, early, reloadHistory } of [
   });
 }
 
+for (const early of [true, false]) {
+  test(`Về Hỏi đáp bằng menu ${early ? "trước" : "sau"} 201 không mất lượt hay mang khóa qua Lịch sử`, async ({ page }) => {
+    await openUser(page);
+    const requests = trackApi(page);
+    const stream = page.waitForResponse("**/runs/*/events");
+    const id = await sendDuringCreation(page, async () => {
+      await go(page, "Lịch sử");
+      expect(await page.evaluate(() => history.state?.creationKey)).toBeUndefined();
+      if (early) await go(page, "Hỏi đáp");
+    });
+    await (await stream).finished();
+    if (!early) await go(page, "Hỏi đáp");
+    await expectSavedConversation(page, id);
+    await page.goBack();
+    await expect(page).toHaveURL(/#\/history$/);
+    await page.goBack();
+    await expect(page.getByRole("log")).toContainText("Nghỉ phép");
+    await page.goForward();
+    await page.goForward();
+    await expectSavedConversation(page, id);
+    await page.reload();
+    await expectSavedConversation(page, id);
+    expectOneConversationAndMessage(requests, id);
+  });
+}
+
 test("F5 tại Tài khoản sau POST chờ rồi Back cần chọn lại đúng B", async ({ page }) => {
   await openUser(page);
   await go(page, "Hỏi đáp");
@@ -486,7 +527,7 @@ test("F5 tại A trước Forward yêu cầu chọn lại B khi thiếu khóa", 
   await openUser(page);
   await go(page, "Hỏi đáp");
   await ask(page, "Xin chào", "Đại học Cần Thơ");
-  const selected = () => page.evaluate(() => history.state.conversation);
+  const selected = () => selectedConversation(page);
   const a = await selected();
   expect(a).toBeTruthy();
   await page.getByRole("button", { name: "Hội thoại mới" }).click();
@@ -540,7 +581,7 @@ for (const { title, backTwice } of [
     await openUser(page);
     await go(page, "Hỏi đáp");
     await ask(page, "Trợ lý làm được gì?", "Đại học Cần Thơ");
-    const selected = () => page.evaluate(() => history.state.conversation);
+    const selected = () => selectedConversation(page);
     const x = await selected();
     const create = page.getByRole("button", { name: "Hội thoại mới" });
     await create.click();
@@ -584,28 +625,28 @@ for (const { title, backTwice } of [
 test("Back khi POST tạo hội thoại đang chờ không ghi đè lựa chọn vừa khôi phục", async ({ page }) => {
   await openUser(page);
   await ask(page, "Xin chào", "Đại học Cần Thơ");
-  const saved = await page.evaluate(() => history.state.conversation);
+  const saved = await selectedConversation(page);
   await page.getByRole("button", { name: "Hội thoại mới" }).click();
   const requests = trackApi(page);
   const created = await sendDuringCreation(page, async () => {
     await page.goBack();
-    expect(await page.evaluate(() => history.state.conversation)).toBe(saved);
+    expect(await selectedConversation(page)).toBe(saved);
   });
   const recent = page.getByRole("navigation");
   await expect(recent.getByRole("button", { name: "Nghỉ phép" })).toBeEnabled();
   await expect(page.getByRole("log")).toContainText("Xin chào");
   await expect(recent.locator('button[aria-current="true"]')).toHaveText("Xin chào");
-  expect(await page.evaluate(() => history.state.conversation)).toBe(saved);
+  expect(await selectedConversation(page)).toBe(saved);
   await page.goForward();
   await expect(page.getByRole("log")).toContainText("Nghỉ phép");
   await expect(recent.locator('button[aria-current="true"]')).toHaveText("Nghỉ phép");
-  expect(await page.evaluate(() => history.state.conversation)).toBe(created);
+  expect(await selectedConversation(page)).toBe(created);
   await page.reload();
   await expect(page.getByRole("log")).toContainText("Nghỉ phép");
-  expect(await page.evaluate(() => history.state.conversation)).toBe(created);
+  expect(await selectedConversation(page)).toBe(created);
   await page.goBack();
   await expect(page.getByRole("log")).toContainText("Xin chào");
-  expect(await page.evaluate(() => history.state.conversation)).toBe(saved);
+  expect(await selectedConversation(page)).toBe(saved);
   await page.reload();
   await expect(page.getByRole("log")).toContainText("Xin chào");
   expect(requests.filter(req => req === "POST /api/v1/conversations")).toHaveLength(1);
@@ -640,11 +681,11 @@ test("Thử lại danh sách không xóa cảnh báo mất SSE của hội tho�
 test("Đổi tài khoản không dùng liên kết tạo muộn của chủ cũ khi Back về A", async ({ page }) => {
   await openUser(page);
   await ask(page, "Xin chào", "Đại học Cần Thơ");
-  const a = await page.evaluate(() => history.state.conversation);
+  const a = await selectedConversation(page);
   await page.getByRole("button", { name: "Hội thoại mới" }).click();
   const b = await sendDuringCreation(page, async () => {
     await page.goBack();
-    expect(await page.evaluate(() => history.state.conversation)).toBe(a);
+    expect(await selectedConversation(page)).toBe(a);
   });
   await expect(page.getByRole("navigation").getByRole("button", { name: "Nghỉ phép" })).toBeEnabled();
   await expect(page.getByRole("log")).toContainText("Xin chào");
@@ -663,29 +704,193 @@ test("Đổi tài khoản không dùng liên kết tạo muộn của chủ cũ 
   expect(requests.filter(request => request.includes(a) || request.includes(b))).toEqual([]);
 });
 
-test("Đổi tài khoản rồi Back và F5 không mở hay đọc tin nhắn của chủ cũ", async ({ page }) => {
+test("Chọn lại Hỏi đáp ở đường dẫn gốc rồi F5 giữ hội thoại đã xác minh", async ({ page }) => {
   await openUser(page);
   await ask(page, "Xin chào", "Đại học Cần Thơ");
-  const oldId = await page.evaluate(() => history.state.conversation);
+  const id = await selectedConversation(page);
+  await go(page, "Hỏi đáp");
+  await expect(page).toHaveURL(/#\/chat$/);
+  await page.reload();
+  await expect(page.getByRole("log")).toContainText("Xin chào");
+  expect(await selectedConversation(page)).toBe(id);
+});
+
+test("Back khớp hội thoại đã xác minh dù GET danh sách tiếp theo bị lỗi", async ({ page }) => {
+  await openUser(page);
+  const created = page.waitForResponse(r => r.url().endsWith("/conversations") && r.status() === 201);
+  await ask(page, "Xin chào", "Đại học Cần Thơ");
+  const id = (await (await created).json()).conversation_id;
+  await page.route("**/api/v1/conversations", route => route.abort(), { times: 1 });
+  await page.reload();
+  await expect(page.getByRole("alert")).toContainText("Không thể tải hội thoại");
+  await go(page, "Lịch sử");
+  await page.getByRole("button", { name: "Thử lại" }).click();
+  await expect(page.getByRole("main").getByRole("button", { name: /Xin chào/ })).toBeEnabled();
+  const requests = trackApi(page);
+  await page.route("**/api/v1/conversations", route => route.abort());
+  await page.goBack();
+  await expect(page.getByRole("log")).toContainText("Xin chào");
+  expect(requests).toEqual(["GET /api/v1/conversations/" + id + "/messages"]);
+});
+
+test("F5 lần hai sau lỗi danh sách vẫn xác minh đúng hội thoại mà không lưu UUID chưa kiểm", async ({ page }) => {
+  await openUser(page);
+  await ask(page, "Xin chào", "Đại học Cần Thơ");
+  const id = await selectedConversation(page);
+  expect(id).toBeTruthy();
+  const requests = trackApi(page);
+  await page.route("**/api/v1/conversations", route => route.abort(), { times: 1 });
+  await page.reload();
+  await expect(page.getByRole("alert")).toContainText("Không thể tải hội thoại");
+  expect(await page.evaluate(() => JSON.stringify(history.state))).not.toContain(id);
+  expect(requests.some(path => path.includes(id))).toBe(false);
+  await page.reload();
+  await expect(page.getByRole("log")).toContainText("Xin chào");
+  expect(await selectedConversation(page)).toBe(id);
+  expect(requests.filter(path => path.endsWith("/messages"))).toEqual([`GET /api/v1/conversations/${id}/messages`]);
+});
+
+test("Back và Forward nhanh khi tải B không làm mất liên kết A đã biết trong tab", async ({ page }) => {
+  await openUser(page);
+  await ask(page, "Nghỉ phép", "chưa thể kiểm tra căn cứ");
+  await page.getByRole("button", { name: "Hội thoại mới" }).click();
+  await ask(page, "Xin chào", "Đại học Cần Thơ");
+  const a = await selectedConversation(page);
+  await go(page, "Lịch sử");
+  const path = "**/conversations/*/messages";
+  const held = page.waitForRequest(path);
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  await page.route(path, async route => {
+    await gate;
+    await route.continue().catch(() => {});
+  }, { times: 1 });
+  await page.getByRole("main").getByRole("button", { name: /Nghỉ phép/ }).click();
+  await held;
+  try {
+    await page.goBack();
+    await expect(page.locator("h1")).toHaveText("Lịch sử");
+    await page.goBack();
+    await expect(page.locator("h1")).toHaveText("Hỏi đáp");
+    await page.goForward();
+    await expect(page.locator("h1")).toHaveText("Lịch sử");
+  } finally { release(); }
+  await expect(page.getByRole("main").getByRole("button", { name: /Nghỉ phép/ })).toBeEnabled();
+  await page.goBack();
+  await expect(page.getByRole("log")).toContainText("Xin chào");
+  expect(await selectedConversation(page)).toBe(a);
+});
+
+test("Back và Forward khi đã đăng xuất vô hiệu hóa cả mục Chat lẫn Lịch sử cũ của 51", async ({ page }) => {
+  await openUser(page);
+  await ask(page, "Xin chào", "Đại học Cần Thơ");
+  const oldId = await selectedConversation(page);
   expect(oldId).toBeTruthy();
   await go(page, "Lịch sử");
+  // Entries created before the fix copied this ID onto unrelated routes.
+  await page.evaluate(id => history.replaceState({ conversation: id }, ""), oldId);
   await go(page, "Tài khoản");
   await page.getByRole("main").getByRole("button", { name: "Đăng xuất" }).click();
+  const login = page.getByRole("button", { name: "Đăng nhập", exact: true });
+  await expect(login).toBeVisible();
   const requests = trackApi(page);
-  await enterAndAccept(page, provision("USER"));
-  await expect(page.getByText("Chưa có hội thoại nào.")).toBeVisible();
-  await page.goBack();
-  await expect(page).toHaveURL(/#\/history$/);
-  const main = page.getByRole("main");
-  await expect(main.getByText("Chưa có hội thoại nào.")).toBeVisible();
-  await page.reload();
-  await expect(main.getByText("Chưa có hội thoại nào.")).toBeVisible();
-  await page.goBack();
-  await expect(page.getByRole("alert")).toContainText("Chưa thể xác định");
-  await expect(page.getByRole("log")).toHaveCount(0);
-  await expect(page.getByRole("navigation").getByText("Xin chào", { exact: true })).toHaveCount(0);
-  expect(requests.filter(request => request.includes(oldId))).toEqual([]);
+  const legacy = await nextPopState(page);
+  for (const action of ["goBack", "goBack", "goForward", "reload"] as const) {
+    await page[action]();
+    await expect(login).toBeVisible();
+    expect(await page.evaluate(() => history.state)).toBeNull();
+    if (action === "goBack") expect(await legacy()).not.toContain(oldId);
+  }
+  expect(requests).toEqual(["POST /api/v1/auth/refresh"]);
 });
+
+async function nextPopState(page: Page) {
+  await page.evaluate(() => {
+    window.addEventListener("popstate", event => {
+      Object.assign(window, { lastPopState: event.state });
+    }, { once: true });
+  });
+  return () => page.evaluate(() => JSON.stringify(Reflect.get(window, "lastPopState")));
+}
+
+test("Đăng nhập lại cùng tài khoản chỉ mở bản lưu đã xác minh, không mang nháp hay UUID qua popstate", async ({ page }) => {
+  const email = await openUser(page);
+  const created = page.waitForResponse(r => r.url().endsWith("/conversations") && r.status() === 201);
+  await ask(page, "Xin chào", "Đại học Cần Thơ");
+  const id = (await (await created).json()).conversation_id;
+  expect(id).toBeTruthy();
+  const input = page.getByRole("textbox", { name: "Câu hỏi" });
+  await input.fill("Nháp của phiên đầu");
+  await go(page, "Tài khoản");
+  await page.getByRole("main").getByRole("button", { name: "Đăng xuất" }).click();
+  await enterAccount(page, email);
+  await expect(page.getByRole("navigation").getByRole("button", { name: "Xin chào" })).toBeEnabled();
+  const requests = trackApi(page);
+  const snapshot = await nextPopState(page);
+  await page.goBack();
+  await expect(page.getByRole("log")).toContainText("Xin chào");
+  expect(await snapshot()).not.toContain(id);
+  await expect(input).toHaveValue("");
+  expect(requests).toEqual(["GET /api/v1/conversations/" + id + "/messages"]);
+  requests.length = 0;
+  await page.reload();
+  await expect(page.getByRole("log")).toContainText("Xin chào");
+  await expect(input).toHaveValue("");
+  expect(requests.filter(r => r.includes("/conversations"))).toEqual([
+    "GET /api/v1/conversations", "GET /api/v1/conversations/" + id + "/messages",
+  ]);
+  await page.goForward();
+  await expect(page.getByRole("log")).toHaveCount(0);
+  expect(requests.filter(r => r.startsWith("POST"))).toEqual(["POST /api/v1/auth/refresh"]);
+});
+
+for (const otherTab of [false, true]) {
+  test(`Đổi tài khoản rồi Back và F5 không mở hay đọc tin nhắn của chủ cũ (${otherTab ? "khác tab" : "cùng tab"})`, async ({ page, context }) => {
+    await openUser(page);
+    await ask(page, "Xin chào", "Đại học Cần Thơ");
+    const oldId = await selectedConversation(page);
+    expect(oldId).toBeTruthy();
+    const checkPrivacy = async (step: string) => {
+      const exposed = await page.evaluate(id =>
+        JSON.stringify([history.state, location.href, { ...localStorage }, { ...sessionStorage }]).includes(id), oldId);
+      expect.soft(exposed, step).toBe(false);
+    };
+    await go(page, "Lịch sử");
+    await checkPrivacy("Lịch sử");
+    await go(page, "Tài khoản");
+    await checkPrivacy("Tài khoản");
+    const login = otherTab ? await context.newPage() : page;
+    if (otherTab) await login.goto("/#/account");
+    await login.getByRole("main").getByRole("button", { name: "Đăng xuất" }).click();
+    await expect(page.getByRole("button", { name: "Đăng nhập", exact: true })).toBeVisible();
+    const requests = trackApi(page);
+    const next = provision("USER");
+    await enterAndAccept(login, next);
+    await expect(login.locator("header")).toContainText(next);
+    if (otherTab) await page.reload();
+    await expect(page.locator("header")).toContainText(next);
+    await expect(page.getByText("Chưa có hội thoại nào.")).toBeVisible();
+    await page.goBack();
+    await expect(page).toHaveURL(/#\/history$/);
+    const main = page.getByRole("main");
+    await expect(main.getByText("Chưa có hội thoại nào.")).toBeVisible();
+    await checkPrivacy("Back");
+    await page.reload();
+    await expect(main.getByText("Chưa có hội thoại nào.")).toBeVisible();
+    await checkPrivacy("F5");
+    const snapshot = await nextPopState(page);
+    await page.goBack();
+    expect(await snapshot()).not.toContain(oldId);
+    await expect(page.getByRole("alert")).toContainText("Chưa thể xác định");
+    await checkPrivacy("Back tới Chat");
+    await expect(page.getByRole("log")).toHaveCount(0);
+    await expect(page.getByRole("navigation").getByText("Xin chào", { exact: true })).toHaveCount(0);
+    await page.goForward();
+    await expect(main.getByText("Chưa có hội thoại nào.")).toBeVisible();
+    await checkPrivacy("Forward");
+    expect(requests.filter(request => request.includes(oldId))).toEqual([]);
+  });
+}
 
 test("Thử lại lịch sử vẫn giữ hội thoại vừa gửi, bản nháp và các mục đã hiện", async ({ page }) => {
   await openUser(page);
@@ -814,7 +1019,7 @@ test("Back hai lần và Forward mở đúng hội thoại đã chọn, kể c�
   await recent.getByRole("button", { name: "Hội thoại mới" }).click();
   await ask(page, "Nghỉ phép", "chưa thể kiểm tra căn cứ");
   const atB = page.url();
-  const selectedId = () => page.evaluate(() => history.state.conversation);
+  const selectedId = () => selectedConversation(page);
   const b = await selectedId();
   await go(page, "Lịch sử");
   await page.getByRole("main").getByRole("button", { name: /Xin chào/ }).click();
@@ -853,7 +1058,7 @@ test("Back hai lần và Forward mở đúng hội thoại đã chọn, kể c�
   await checkSelected(a, "Xin chào", "Nghỉ phép");
   await page.goBack();
   await expect(page.getByText("Xin chào Anh/Chị!", { exact: true })).toBeVisible();
-  expect(await selectedId()).toBeNull();
+  expect(await page.evaluate(() => history.state)).toEqual({ conversation: null });
   await page.goBack();
   await checkSelected(b, "Nghỉ phép", "Xin chào");
 });
@@ -1599,7 +1804,7 @@ test("Revisit52 Back A rồi Forward B trước khi 201 về vẫn tiếp tục 
 test("Switch52 E3 Back đến mục chưa xác minh không hiện hội thoại đang xem thay thế", async ({ page }) => {
   await openUser(page);
   await ask(page, "Xin chào", "Đại học Cần Thơ");
-  const oldId = await page.evaluate(() => history.state.conversation);
+  const oldId = await selectedConversation(page);
   await go(page, "Tài khoản");
   await page.getByRole("main").getByRole("button", { name: "Đăng xuất" }).click();
   await enterAndAccept(page, provision("USER"));
@@ -1615,7 +1820,44 @@ test("Switch52 E3 Back đến mục chưa xác minh không hiện hội thoại 
   await page.goForward();
   await expect(page.getByRole("log")).toContainText("Nghỉ phép");
   await expect(page.getByRole("log")).not.toContainText("Xin chào");
+  await page.goBack();
+  await expect(page.getByRole("alert")).toContainText("Chưa thể xác định");
+  await expect(page.getByRole("log")).toHaveCount(0);
   expect(requests.filter(r => r.includes(oldId) || r.startsWith("POST"))).toEqual([]);
+  await page.reload();
+  await expect(page.getByRole("alert")).toContainText("Chưa thể xác định");
+  await page.goForward();
+  await expect(page.getByRole("log")).toContainText("Nghỉ phép");
+  expect(requests.filter(r => r.startsWith("POST"))).toEqual(["POST /api/v1/auth/refresh"]);
+  expect(requests.some(r => r.includes(oldId))).toBe(false);
+});
+
+test("Forward qua Lịch sử sau F5 ở mục khác chủ mở lại đúng hội thoại của chủ hiện tại", async ({ page }) => {
+  await openUser(page);
+  await ask(page, "Xin chào", "Đại học Cần Thơ");
+  const a = await selectedConversation(page);
+  await go(page, "Lịch sử");
+  await go(page, "Tài khoản");
+  await page.getByRole("main").getByRole("button", { name: "Đăng xuất" }).click();
+  await enterAndAccept(page, provision("USER"));
+  await ask(page, "Nghỉ phép", "chưa thể kiểm tra căn cứ");
+  const b = await selectedConversation(page);
+  const requests = trackApi(page);
+  await page.goBack();
+  await expect(page.locator("h1")).toHaveText("Lịch sử");
+  await page.goBack();
+  await expect(page.getByRole("alert")).toContainText("Chưa thể xác định");
+  await page.reload();
+  await expect(page.getByRole("alert")).toContainText("Chưa thể xác định");
+  await page.goForward();
+  await expect(page.locator("h1")).toHaveText("Lịch sử");
+  await page.goForward();
+  await expect(page.getByRole("log")).toContainText("Nghỉ phép");
+  await expect(page.getByRole("log")).not.toContainText("Xin chào");
+  expect(await selectedConversation(page)).toBe(b);
+  expect(requests.some(path => path.includes(a))).toBe(false);
+  expect(requests.filter(path => path.endsWith("/messages"))).toEqual(["GET /api/v1/conversations/" + b + "/messages"]);
+  expect(requests.filter(path => path.startsWith("POST"))).toEqual(["POST /api/v1/auth/refresh"]);
 });
 
 test("Switch52 E6 đăng xuất thật khi luồng SSE còn chờ dữ liệu", async ({ page }) => {
@@ -1668,7 +1910,7 @@ test("Switch52 E5 không áp dụng số hiệu và ngày xét cũ từ đườn
 test("Scope52 E4 không dùng lại khóa tin B khi chủ động hỏi cùng nội dung ở A", async ({ page }) => {
   await openUser(page);
   await ask(page, "Xin chào", "Đại học Cần Thơ");
-  const a = await page.evaluate(() => history.state.conversation);
+  const a = await selectedConversation(page);
   await page.getByRole("button", { name: "Hội thoại mới" }).click();
   const keys: string[] = [];
   await page.route("**/conversations/*/messages", async route => {
@@ -1683,7 +1925,7 @@ test("Scope52 E4 không dùng lại khóa tin B khi chủ động hỏi cùng n�
     await expect(page.getByRole("log")).toContainText("Xin chào");
   });
   await expect(page.getByRole("textbox", { name: "Câu hỏi" })).toBeEditable();
-  expect(await page.evaluate(() => history.state.conversation)).toBe(a);
+  expect(await selectedConversation(page)).toBe(a);
   await ask(page, "Nghỉ phép", "chưa thể kiểm tra căn cứ");
   expect(keys).toHaveLength(2);
   expect(keys.every(Boolean)).toBe(true);

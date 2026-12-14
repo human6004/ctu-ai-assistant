@@ -185,7 +185,10 @@ test("ADMIN chuyển sang chế độ USER và quay lại không gọi API đổ
 
 test("Responsive 320–1440, thu gọn sidebar, ngăn kéo, bàn phím, focus và giảm chuyển động", async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
-  await signInAs(page, "ADMIN");
+  const email = await signInAs(page, "ADMIN");
+  const fullName = `Hồ sơ cá nhân ${email} Quản trị viên`;
+  const profile = page.locator(".shell-account");
+  await expect(profile).toHaveAccessibleName(fullName);
 
   // B1: Skip link moves focus to #main-content without changing hash or causing 404
   await page.keyboard.press("Tab");
@@ -196,6 +199,13 @@ test("Responsive 320–1440, thu gọn sidebar, ngăn kéo, bàn phím, focus v�
   expect(await page.evaluate(() => window.location.hash)).not.toBe("#main-content");
   await expect(page.getByRole("heading", { level: 1, name: "Hỏi đáp" })).toBeVisible();
   await expect(page.getByText("Không tìm thấy khu vực")).toHaveCount(0);
+
+  await profile.focus();
+  await page.keyboard.press("Enter");
+  await page.keyboard.press("Tab");
+  await expect(page.getByRole("dialog", { name: "Tài khoản" }).locator(":focus")).toHaveCount(1);
+  await page.keyboard.press("Escape");
+  await expect(profile).toBeFocused();
 
   // Hash navigation keeps working after skip link, and skip link preserves non-chat hash
   const nav = page.getByRole("navigation", { name: "Điều hướng chính" });
@@ -238,10 +248,12 @@ test("Responsive 320–1440, thu gọn sidebar, ngăn kéo, bàn phím, focus v�
     const menuBtn = page.getByRole("button", { name: /Mở điều hướng/ });
     await expect(menuBtn).toBeInViewport();
     await expect(page.getByRole("button", { name: "Hồ sơ cá nhân" })).toBeInViewport();
+    await expect(profile).toHaveAccessibleName(fullName);
     if (width === 820) {
       await menuBtn.focus();
       await page.keyboard.press("Enter");
       await expect(page.getByRole("dialog", { name: "Điều hướng" })).toBeVisible();
+      await expect(page.locator(".drawer-profile")).toHaveAccessibleName(fullName);
       await page.keyboard.press("Escape");
       await expect(page.getByRole("dialog", { name: "Điều hướng" })).toHaveCount(0);
       await expect(menuBtn).toBeFocused();
@@ -259,6 +271,7 @@ test("Responsive 320–1440, thu gọn sidebar, ngăn kéo, bàn phím, focus v�
   const shellColumn = page.locator(".shell-column");
   const menuBtn = page.getByRole("button", { name: /Mở điều hướng/ });
   const accountBtn = page.getByRole("button", { name: "Hồ sơ cá nhân" });
+  await expect(accountBtn).toHaveAccessibleName("Hồ sơ cá nhân");
   const drawer = page.getByRole("dialog", { name: "Điều hướng" });
   const accountDialog = page.getByRole("dialog", { name: "Tài khoản" });
 
@@ -266,6 +279,7 @@ test("Responsive 320–1440, thu gọn sidebar, ngăn kéo, bàn phím, focus v�
   await menuBtn.focus();
   await page.keyboard.press("Enter");
   await expect(drawer).toBeVisible();
+  await expect(drawer.locator(".drawer-profile")).toHaveAccessibleName(fullName);
   await expect(shellColumn).toHaveAttribute("inert", "");
   await page.screenshot({ path: shot("shell-drawer-390.png"), animations: "disabled" });
   await page.keyboard.press("Tab");

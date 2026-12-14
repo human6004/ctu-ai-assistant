@@ -3,12 +3,13 @@ import "@fontsource/be-vietnam-pro/600.css";
 import "@fontsource/be-vietnam-pro/700.css";
 import "./tokens.css";
 import "./page.css";
-import { useEffect, useState } from "react";
+import { useEffect, useLayoutEffect, useState } from "react";
 import { LoaderCircle } from "lucide-react";
 import { createRoot } from "react-dom/client";
 import { Account } from "../account/Account";
 import { Login } from "../account/Login";
 import { AppShell } from "./AppShell";
+import { visitHistoryEntry } from "./navigation";
 import { detectChannel, parsePreviewChannel, previewChannelSearch, readNativeBridge } from "./channel";
 import { uiPreview } from "./preview";
 import { Stars } from "./Stars";
@@ -32,6 +33,13 @@ function App() {
   const channel = currentChannel();
   const [user, setUser] = useState<UserProfile | ProfileUnavailable | null>();
   const [message, setMessage] = useState<{ text: string; success: boolean }>();
+  const signedOut = user === null || (user !== undefined && !(user instanceof ProfileUnavailable) && !user.terms_accepted_at);
+  useLayoutEffect(() => {
+    const visit = (event?: PopStateEvent) => visitHistoryEntry(signedOut, event);
+    visit();
+    window.addEventListener("popstate", visit, true);
+    return () => window.removeEventListener("popstate", visit, true);
+  }, [signedOut]);
   useEffect(() => bindVisualViewport(document.documentElement), []);
   function resume(retry?: ProfileUnavailable) {
     setMessage(undefined);

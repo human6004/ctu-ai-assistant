@@ -113,6 +113,7 @@ export function AppShell(props: AccountProps & { channel?: AppChannel }) {
   const activeRouteId = resolution.kind === "allowed" ? resolution.item.id : null;
   const isChat = activeRouteId === "chat";
   const groups = groupedNavItems(user.role, userMode, channel);
+  const avatar = <span className="avatar" role="img" aria-label="Hồ sơ cá nhân">{user.email[0].toUpperCase()}</span>;
 
   function syncUserModeState() {
     const active = userModeRef.current;
@@ -138,17 +139,7 @@ export function AppShell(props: AccountProps & { channel?: AppChannel }) {
 
   useEffect(() => {
     let mounted = true;
-    const sync = () => {
-      // Discard legacy page data on every visit, even after a same-account login.
-      const foreign = ["documentResults", "completedCreation"].filter(key =>
-        history.state?.[key]);
-      if (foreign.length) {
-        const state = { ...history.state };
-        for (const key of foreign) delete state[key];
-        history.replaceState(state, "");
-      }
-      setHash(window.location.hash);
-    };
+    const sync = () => setHash(window.location.hash);
     const onPopState = () => {
       sync();
       queueMicrotask(() => { if (mounted) syncUserModeState(); });
@@ -218,12 +209,12 @@ export function AppShell(props: AccountProps & { channel?: AppChannel }) {
   function navigate(path: string, replace = false) {
     const nextHash = `#${path}`;
     if (window.location.hash !== nextHash) {
-      if (replace) history.replaceState(history.state, "", nextHash);
-      else {
-        const state = history.state ? { ...history.state } : null;
-        if (state && !path.startsWith("/documents")) delete state.documentView;
-        history.pushState(state, "", nextHash);
-      }
+      const state = isChat && path === "/chat" ? history.state : {
+        ...(userMode && { viewAsUser: true }),
+        ...(path.startsWith("/documents") && { documentView: history.state?.documentView }),
+      };
+      if (replace) history.replaceState(state, "", nextHash);
+      else history.pushState(state, "", nextHash);
     }
     setHash(nextHash);
   }
@@ -337,10 +328,9 @@ export function AppShell(props: AccountProps & { channel?: AppChannel }) {
           <button
             type="button"
             className="drawer-profile"
-            aria-label="Hồ sơ cá nhân"
             onClick={() => openAccountModal("drawer")}
           >
-            <span className="avatar" aria-hidden="true">{user.email[0].toUpperCase()}</span>
+            {avatar}
             <span className="identity">
               <span>{user.email}</span>
               <small>{roles[user.role]}</small>
@@ -655,11 +645,10 @@ export function AppShell(props: AccountProps & { channel?: AppChannel }) {
               type="button"
               ref={headerAccountRef}
               className="shell-account"
-              aria-label="Hồ sơ cá nhân"
               title={`${user.email} (${roles[user.role]})`}
               onClick={() => openAccountModal("header")}
             >
-              <span className="avatar" aria-hidden="true">{user.email[0].toUpperCase()}</span>
+              {avatar}
               <span className="shell-account-meta">
                 <span className="shell-account-email">{user.email}</span>
                 <small>{roles[user.role]}</small>
