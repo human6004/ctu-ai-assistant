@@ -212,3 +212,9 @@ dd + dt { margin-top: var(--space-4); }
   .hero { margin: var(--space-4) 0; }
   .hero p { font-size: .8125rem; }
 }
+.page[data-channel="mobile"] {
+  padding-top: max(var(--space-6), var(--safe-top));
+  padding-right: max(var(--space-4), var(--safe-right));
+  padding-bottom: max(var(--space-8), calc(var(--space-6) + var(--safe-bottom)));
+  padding-left: max(var(--space-4), var(--safe-left));
+}

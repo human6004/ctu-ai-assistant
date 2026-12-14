@@ -34,6 +34,7 @@
 }
 .citation-link {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   justify-content: start;
   text-align: left;
   width: 100%;
@@ -44,6 +45,7 @@
   background: var(--canvas);
   font-size: var(--text-small);
   gap: var(--space-2);
+  overflow-wrap: anywhere;
 }
 .citation-link:hover {
   border-color: var(--ctu-blue);
@@ -53,6 +55,13 @@
   align-items: center;
   color: var(--ctu-blue);
   font-weight: var(--semibold);
+}
+.document-detail {
+  overflow-wrap: anywhere;
+}
+.document-detail .page-tools > div {
+  min-width: 0;
+  max-width: 100%;
 }
 .document-detail h2 {
   margin-top: var(--space-1);
@@ -92,4 +101,8 @@
   .document-filters label:first-child {
     grid-column: auto;
   }
+}
+.shell-mobile .file-link,
+.shell-mobile .citation-link {
+  min-height: 44px;
 }

@@ -26,11 +26,13 @@ import {
   X,
 } from "lucide-react";
 import { Account, roles, type AccountProps } from "../account/Account";
+import { BackendUrlPreview } from "../account/BackendUrlPreview";
 import { SettingsPreview } from "../account/SettingsPreview";
 import { ChatMain, ChatRecents, useChat } from "../chat/Chat";
 import { HistoryPage, HistoryPreview } from "../chat/HistoryPage";
 import { Documents, createDocumentViews } from "../documents/Documents";
 import type { ProposalDraft } from "../legal/legal.sample";
+import type { AppChannel } from "./channel";
 import { uiPreview } from "./preview";
 import {
   groupedNavItems,
@@ -82,8 +84,10 @@ function isBackdropClick(event: MouseEvent<HTMLDialogElement>) {
   );
 }
 
-export function AppShell(props: AccountProps) {
-  const { user } = props;
+export function AppShell(props: AccountProps & { channel?: AppChannel }) {
+  const { user, onChange, onExit, channel = "web" } = props;
+  const accountProps: AccountProps = { user, onChange, onExit };
+  const isMobile = channel === "mobile";
   const [proposal, setProposal] = useState<ProposalDraft>();
   const [hash, setHash] = useState(() => window.location.hash);
   const [collapsed, setCollapsed] = useState(false);
@@ -102,13 +106,13 @@ export function AppShell(props: AccountProps) {
   const showAccount = activeModal === "account";
   const modalOpen = activeModal !== null;
 
-  const userMode = isUserModeActive(user.role, viewAsUser);
+  const userMode = isUserModeActive(user.role, viewAsUser, channel);
   const userModeRef = useRef(userMode);
   userModeRef.current = userMode;
-  const resolution = resolveRoute(hash, user.role, userMode);
+  const resolution = resolveRoute(hash, user.role, userMode, channel);
   const activeRouteId = resolution.kind === "allowed" ? resolution.item.id : null;
   const isChat = activeRouteId === "chat";
-  const groups = groupedNavItems(user.role, userMode);
+  const groups = groupedNavItems(user.role, userMode, channel);
 
   function syncUserModeState() {
     const active = userModeRef.current;
@@ -122,7 +126,7 @@ export function AppShell(props: AccountProps) {
   const documentViews = useMemo(createDocumentViews, [user.id]);
   useEffect(() => () => documentViews.invalidate(), [documentViews]);
   const chatView = isChat || activeRouteId === "history" ? activeRouteId : null;
-  const chatController = useChat(props, chatView, focusTarget => {
+  const chatController = useChat(accountProps, chatView, focusTarget => {
     if (activeModal === "drawer") {
       closeModal(focusTarget ?? undefined);
     }
@@ -160,7 +164,7 @@ export function AppShell(props: AccountProps) {
   }, [user.id]);
 
   useEffect(() => {
-    if (typeof window.matchMedia !== "function") return;
+    if (isMobile || typeof window.matchMedia !== "function") return;
     const query = window.matchMedia("(min-width: 901px)");
     const handleResize = (event: MediaQueryListEvent) => {
       if (event.matches) {
@@ -173,7 +177,7 @@ export function AppShell(props: AccountProps) {
     };
     query.addEventListener("change", handleResize);
     return () => query.removeEventListener("change", handleResize);
-  }, []);
+  }, [isMobile]);
 
   useLayoutEffect(() => {
     const drawer = drawerRef.current;
@@ -260,7 +264,9 @@ export function AppShell(props: AccountProps) {
       : resolution.kind === "denied"
         ? resolution.reason === "user-mode"
           ? "Khu vực đang ẩn"
-          : "Không có quyền truy cập"
+          : resolution.reason === "channel"
+            ? "Không khả dụng trên Mobile"
+            : "Không có quyền truy cập"
         : "Không tìm thấy khu vực";
 
   function renderNav(inDrawer: boolean) {
@@ -361,7 +367,7 @@ export function AppShell(props: AccountProps) {
             <section className="shell-card">
               <StateView kind="empty" title="Chưa kết nối nguồn văn bản" icon={<BookOpen />}
                 description="Chưa thể tra cứu hoặc kiểm tra hiệu lực văn bản."
-                actions={<button className="btn-secondary" onClick={() => navigate("/chat")}>Về Hỏi đáp</button>} />
+                actions={<button type="button" className="btn-secondary" onClick={() => navigate("/chat")}>Về Hỏi đáp</button>} />
             </section>
           </div>
         );
@@ -371,12 +377,13 @@ export function AppShell(props: AccountProps) {
           <div className="shell-page">
             <div className={uiPreview ? "shell-account-grid" : "shell-stack"}>
               <section className="shell-card">
-                <Account {...props} />
+                <Account {...accountProps} />
                 <div className="account-history">
                   <a className="user-link" href="#/history">Xem lịch sử hội thoại</a>
                 </div>
               </section>
               {uiPreview && <SettingsPreview />}
+              {uiPreview && isMobile && <BackendUrlPreview />}
               {uiPreview && <HistoryPreview account />}
             </div>
           </div>
@@ -477,6 +484,26 @@ export function AppShell(props: AccountProps) {
           </div>
         );
       }
+      if (resolution.reason === "channel") {
+        return (
+          <div className="shell-page">
+            <section className="shell-card">
+              <StateView
+                kind="error"
+                badge="Chỉ hỗ trợ trên Web"
+                title={`Khu vực "${resolution.item.label}" không khả dụng trên Mobile`}
+                description="Giao diện Mobile chỉ hỗ trợ Hỏi đáp, Lịch sử, Tra cứu văn bản và Tài khoản cá nhân. Vui lòng dùng trình duyệt Web cho khu vực pháp chế và quản trị."
+                icon={<ShieldAlert />}
+                actions={
+                  <button type="button" className="btn-primary" onClick={() => navigate("/chat")}>
+                    Về Hỏi đáp
+                  </button>
+                }
+              />
+            </section>
+          </div>
+        );
+      }
       return (
         <div className="shell-page">
           <section className="shell-card">
@@ -517,7 +544,7 @@ export function AppShell(props: AccountProps) {
   }
 
   return (
-    <div className="shell">
+    <div className={isMobile ? "shell shell-mobile" : "shell"} data-channel={channel}>
       <a
         className="skip-link"
         href="#main-content"
@@ -576,7 +603,7 @@ export function AppShell(props: AccountProps) {
         >
           <X />
         </button>
-        {showAccount && <Account {...props} />}
+        {showAccount && <Account {...accountProps} />}
       </dialog>
 
       <div
