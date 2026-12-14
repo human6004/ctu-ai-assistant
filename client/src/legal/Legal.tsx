@@ -10,7 +10,7 @@ import { Missing } from "./Controls";
 import { Review } from "./Review";
 import { Releases } from "./Releases";
 import { Feedback } from "./Feedback";
-import { active, documents, pendingChecks, waiting } from "./legal.sample";
+import { active, documents, pendingChecks, waiting, type ProposalDraft } from "./legal.sample";
 import "./legal.css";
 
 const sections = [
@@ -84,7 +84,9 @@ function Dashboard({ onChat }: { onChat: () => void }) {
   </>;
 }
 
-export default function Legal({ hash, navigate }: { hash: string; navigate: (path: string) => void }) {
+export default function Legal({ hash, navigate, proposal, canOperate }: {
+  hash: string; navigate: (path: string) => void; proposal?: ProposalDraft; canOperate: boolean;
+}) {
   const [, , section = "", key, ...extra] = normalizeHashPath(hash).split("/");
   const invalid = extra.length > 0 || (section === "" && key !== undefined) || !sections.some(item => item.path === section);
   const page = useRef<HTMLDivElement>(null);
@@ -112,8 +114,8 @@ export default function Legal({ hash, navigate }: { hash: string; navigate: (pat
       </div>
       {invalid ? <Missing /> :
         section === "documents" ? <Documents selected={key} /> :
-        section === "review" ? <Review key={key} selected={key} /> :
-        section === "releases" ? <Releases key={key} selected={key} /> :
+        section === "review" ? <Review key={key} selected={key} proposal={proposal} /> :
+        section === "releases" ? <Releases key={key} selected={key} canOperate={canOperate} /> :
         section === "feedback" ? <Feedback key={key} selected={key} /> :
         <Dashboard onChat={() => navigate("/chat")} />}
     </div>

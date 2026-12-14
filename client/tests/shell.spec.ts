@@ -106,7 +106,13 @@ test("Điều hướng theo 3 vai trò và chặn truy cập trực tiếp ngoà
   await nav.getByRole("link", { name: "Quản trị" }).click();
   await expect(page.getByRole("heading", { level: 1, name: "Quản trị" })).toBeVisible();
   await expect(nav.getByRole("link", { name: "Quản trị" })).toHaveAttribute("aria-current", "page");
-  await expect(page.getByText("Chưa có giao diện · Ticket 54")).toBeVisible();
+  if (process.env.VITE_UI_PREVIEW === "1") {
+    await expect(page.getByRole("heading", { name: "Tổng quan quản trị" })).toBeVisible();
+    await expect(page.getByText("Dữ liệu mẫu", { exact: true })).toBeVisible();
+    await expect(page.getByText("Chưa có giao diện · Ticket 54")).toHaveCount(0);
+  } else {
+    await expect(page.getByText("Chưa có giao diện · Ticket 54")).toBeVisible();
+  }
   await expect(page.getByRole("button", { name: "Chuyển sang chế độ USER" })).toBeVisible();
   await expectSingleShellLandmarks(page, true);
   await page.screenshot({ path: shot("admin-panel-1440.png"), animations: "disabled" });

@@ -30,6 +30,7 @@ import { SettingsPreview } from "../account/SettingsPreview";
 import { ChatMain, ChatRecents, useChat } from "../chat/Chat";
 import { HistoryPage, HistoryPreview } from "../chat/HistoryPage";
 import { Documents, createDocumentViews } from "../documents/Documents";
+import type { ProposalDraft } from "../legal/legal.sample";
 import { uiPreview } from "./preview";
 import {
   groupedNavItems,
@@ -52,17 +53,23 @@ const ROUTE_ICONS: Record<RouteId, ReactNode> = {
 
 type ActiveModal = "drawer" | "account" | null;
 
+function areaState(area: string, kind: "error" | "loading") {
+  return <div className="shell-page">
+    <section className="shell-card">
+      <StateView kind={kind} title={(kind === "error" ? "Không tải được" : "Đang tải") + " khu vực " + area}
+        actions={kind === "error" && <button type="button" className="btn-secondary" onClick={() => location.reload()}>Thử lại</button>} />
+    </section>
+  </div>;
+}
+
+function areaError(area: string) {
+  return { default: () => areaState(area, "error") };
+}
+
 const loadLegal = uiPreview?.legal;
-const Legal = loadLegal && lazy(() => loadLegal().catch(() => ({
-  default: () => (
-    <div className="shell-page">
-      <section className="shell-card">
-        <StateView kind="error" title="Không tải được khu vực pháp chế"
-          actions={<button type="button" className="btn-secondary" onClick={() => location.reload()}>Thử lại</button>} />
-      </section>
-    </div>
-  ),
-})));
+const Legal = loadLegal && lazy(() => loadLegal().catch(() => areaError("pháp chế")));
+const loadAdmin = uiPreview?.admin;
+const Admin = loadAdmin && lazy(() => loadAdmin().catch(() => areaError("quản trị")));
 
 function isBackdropClick(event: MouseEvent<HTMLDialogElement>) {
   if (event.target !== event.currentTarget) return false;
@@ -77,6 +84,7 @@ function isBackdropClick(event: MouseEvent<HTMLDialogElement>) {
 
 export function AppShell(props: AccountProps) {
   const { user } = props;
+  const [proposal, setProposal] = useState<ProposalDraft>();
   const [hash, setHash] = useState(() => window.location.hash);
   const [collapsed, setCollapsed] = useState(false);
   const [viewAsUser, setViewAsUser] = useState(() => history.state?.viewAsUser === true);
@@ -236,6 +244,7 @@ export function AppShell(props: AccountProps) {
 
   function enterUserMode() {
     if (user.role !== "ADMIN") return;
+    setProposal(undefined);
     setViewAsUser(true);
     navigate("/chat");
   }
@@ -375,14 +384,15 @@ export function AppShell(props: AccountProps) {
       }
       if (item.id === "legal" && Legal) {
         return (
-          <Suspense fallback={
-            <div className="shell-page">
-              <section className="shell-card">
-                <StateView kind="loading" title="Đang tải khu vực pháp chế" />
-              </section>
-            </div>
-          }>
-            <Legal hash={hash} navigate={navigate} />
+          <Suspense fallback={areaState("pháp chế", "loading")}>
+            <Legal hash={hash} navigate={navigate} proposal={proposal} canOperate={user.role === "ADMIN"} />
+          </Suspense>
+        );
+      }
+      if (item.id === "admin" && Admin) {
+        return (
+          <Suspense fallback={areaState("quản trị", "loading")}>
+            <Admin hash={hash} enterUserMode={enterUserMode} proposal={proposal} setProposal={setProposal} />
           </Suspense>
         );
       }

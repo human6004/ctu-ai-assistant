@@ -497,7 +497,8 @@ test("53 · Chặn tuyến kể cả khi trình duyệt chặn sessionStorage", 
   await page.reload();
   await expect(heading(page, "Khu vực đang ẩn")).toBeVisible();
   await button(page, "Thoát chế độ USER").click();
-  await expect(heading(page, "Quản trị")).toHaveCount(2);
+  await expect(page.getByRole("heading", { level: 1, name: "Quản trị", exact: true })).toBeVisible();
+  await expect(page.getByRole("heading", { level: 2, name: "Tổng quan quản trị", exact: true })).toBeVisible();
 });
 
 test("53 · Điều hướng 320px đủ năm mục trên một hàng và chạm tới hàng đợi", async ({ page }) => {
