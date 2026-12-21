@@ -16,6 +16,9 @@ $env:LOCK_SECONDS = '300'
 $compose = Join-Path $PSScriptRoot 'compose.yaml'
 try {
     & (Join-Path $PSScriptRoot 'start.ps1')
+    # Exercise the real API with the controllable inference port only in this disposable stack.
+    docker compose -f $compose -f (Join-Path $PSScriptRoot '../tests/fakes/compose.yaml') up --detach --wait
+    if ($LASTEXITCODE -ne 0) { throw 'Test adapter failed.' }
     npm.cmd --prefix (Join-Path $PSScriptRoot '../client') test
     if ($LASTEXITCODE -ne 0) { throw 'Playwright failed.' }
 } finally {

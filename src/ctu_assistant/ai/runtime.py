@@ -2,7 +2,8 @@ import asyncio
 import re
 import unicodedata
 from collections.abc import AsyncIterator
-from typing import Literal, TypedDict
+from typing import Any, Literal, TypedDict
+from uuid import UUID
 
 from langgraph.config import get_stream_writer
 from langgraph.graph import END, START, StateGraph
@@ -80,6 +81,7 @@ class Runtime:
     ):
         if model_timeout <= 0:
             raise ValueError("Thời gian chờ mô hình phải lớn hơn 0.")
+        self.active: dict[UUID, asyncio.Task[Any]] = {}
         self.model = model
         self.model_timeout = model_timeout
         graph = StateGraph(State)
@@ -127,11 +129,21 @@ class Runtime:
         return {}
 
     async def start_run(self, run: Run) -> AsyncIterator[Stage | Answer]:
-        async for event in self.graph.astream(
-            State(run=run),
-            {"configurable": {"thread_id": str(run.thread_id)}},
-            stream_mode="custom",
-        ):
-            if isinstance(event, dict):
-                raise TypeError("Sự kiện không hợp lệ.")
-            yield event
+        task = asyncio.current_task()
+        assert task
+        self.active[run.run_id] = task
+        try:
+            async for event in self.graph.astream(
+                State(run=run),
+                {"configurable": {"thread_id": str(run.thread_id)}},
+                stream_mode="custom",
+            ):
+                if isinstance(event, dict):
+                    raise TypeError("Sự kiện không hợp lệ.")
+                yield event
+        finally:
+            self.active.pop(run.run_id, None)
+
+    def cancel_run(self, run_id: UUID) -> None:
+        if task := self.active.pop(run_id, None):
+            task.cancel()

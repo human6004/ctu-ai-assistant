@@ -6,8 +6,8 @@
 
 | Trạng thái tại lần đồng bộ | Số lượng | Phạm vi |
 |---|---:|---|
-| done | 7 | 01, 02 và phạm vi UI của 51–55. |
-| ready-for-agent | 42 | 03–50 trừ sáu ticket thiếu đầu vào. Vẫn phải chờ đóng UI First và đủ điều kiện theo DAG. |
+| done | 8 | 01, 02, [04](issues/04-noi-lai-va-huy.md#comments) và phạm vi UI của 51–55. |
+| ready-for-agent | 41 | 03–50 trừ 04 và sáu ticket thiếu đầu vào. Kiểm điều kiện theo DAG. |
 | needs-info | 6 | 12, 13, 14, 40, 41, 50 còn chờ đầu vào thật. |
 | needs-triage, ready-for-human, wontfix, in-progress | 0 | Không có ticket ở bốn trạng thái này. |
 
@@ -16,7 +16,7 @@
 ## Thứ tự ưu tiên
 
 1. [01 · Đăng nhập Web](issues/01-dang-nhap-web.md) và [02 · Hỏi đáp Web](issues/02-hoi-dap-dau-tien.md) **đã hoàn thành trên `master`**. Tái sử dụng phiên, hồ sơ, chat REST/SSE và lịch sử đã có.
-2. **UI First đạt Gate trên bản đã review.** 51–55 đã merge vào `master` đến `876135c`. Thời điểm merge [bản tổng nghiệm thu](reviews/ui-first-final-acceptance.md) vào `master` là mốc đóng chính thức UI First và chuyển sang Backend.
+2. **UI First đạt Gate trên bản đã review.** 51–55 đã merge vào `master` đến `876135c`. [Bản tổng nghiệm thu](reviews/ui-first-final-acceptance.md) đã vào `master` qua PR #9 tại `aedc71e`, chính thức đóng UI First và chuyển sang Backend.
 3. **Chỉ mở Backend và tiếp tục 03–50 khi hoàn tất UI First.** Từng ticket 51–55 phải đạt [UI Acceptance](#acceptance) cho toàn bộ phạm vi đã duyệt và có đủ bằng chứng trong `Comments`. Mọi lỗi P2 chặn UI Acceptance phải được xử lý và kiểm lại hoặc có quyết định ngoại lệ do tác giả phê duyệt, ghi rõ trong ticket. Giữ nguyên `Blocked by` và điều kiện dữ liệu của từng ticket chức năng.
 
 **Status `done`** ghi nhận phạm vi đã nghiệm thu. UI Acceptance trên bản nghiệm thu đạt **30/30 tiêu chí, 28/28 nhóm**. Đã kiểm lại [51](issues/51-khung-ung-dung-va-dieu-huong.md#follow-up-51) sau sửa UUID và tên nút hồ sơ, cùng [điều hướng 52](issues/52-ui-user.md#final-52) và các luồng 53–55. [Mất phản hồi refresh khi F5](issues/01-dang-nhap-web.md#refresh-f5) đã được tác giả chấp nhận là giới hạn trải nghiệm, còn mở để đánh giá tự khôi phục tại 29. Đối soát lượt hỏi và khóa phiên vẫn thuộc 04 và 29. Android APK Acceptance chưa kiểm, thuộc 30 và 39. Xem [chạy Web](../../README.md#chạy-web-trên-windows) và [xem trước Mobile](../../README.md#xem-trước-web-và-mobile).
@@ -71,7 +71,7 @@ Sau khi [hoàn tất UI First](#thứ-tự-ưu-tiên), mở 03–49 theo DAG. Ti
 
 | Luồng | UI | Nghiệp vụ và tích hợp |
 |---|---|---|
-| [Khôi phục giao dịch](reviews/ticket-ownership-audit.md#tach-52) | 51 giữ tuyến. 52 giữ trạng thái trang, Back, Forward, F5, năm bộ lọc, đọc đúng ID đã biết và báo chưa xác nhận. 55 giữ tương tác Mobile. | 04 chống trùng hai POST bằng hai khóa riêng, một GET chỉ đọc có kiểm chủ khi mất 201/202. 29 giữ `login_session_id` qua refresh, cấp và thu hồi khóa theo lần đăng nhập. 52 chỉ giữ khóa trong RAM. Hợp đồng và kỹ thuật mật mã TBD. |
+| [Khôi phục giao dịch](reviews/ticket-ownership-audit.md#tach-52) | 51 giữ tuyến. 52 giữ trạng thái trang, Back, Forward, F5, năm bộ lọc, đọc đúng ID đã biết và báo chưa xác nhận. 55 giữ tương tác Mobile. | 04 chống trùng hai POST bằng hai khóa riêng, một GET chỉ đọc có kiểm chủ khi mất 201/202. 29 giữ `login_session_id` qua refresh, cấp và thu hồi khóa theo lần đăng nhập. 52 chỉ giữ khóa chống trùng trong RAM. [Hợp đồng 04](../../docs/API_DESIGN.md#42-vòng-đời-một-lượt-hỏi) đã duyệt. Kỹ thuật mật mã của 29 còn TBD. |
 | [J5 · Phản hồi](reviews/ticket-ownership-audit.md#tich-hop-j5) | 52 xem trước và gửi. 53 giữ duy nhất hàng đợi và số chờ. 54 mở hàng đợi đó, mặc định lọc mục chuyển ADMIN. | 28 tiếp nhận và giới hạn một lượt theo C-05, G-04 của OPEN_QUESTIONS. 37 tích hợp xử lý, phân loại dữ liệu, truy xuất, diễn giải hoặc ngoài phạm vi, chuyển tiếp, trạng thái, người xử lý và lịch sử. 42 chỉ giám sát kỹ thuật. 47 kiểm quyền và cách ly. Không chép hội thoại hay Memory vào log. |
 | [J6 · Graph Release](reviews/ticket-ownership-audit.md#graph-release-web) | 53 giữ một danh sách, bộ lọc, chi tiết, chạy Builder, báo cáo, so sánh và phê duyệt nội dung cho LEGAL_OFFICER và ADMIN. 54 gắn điều kiện vận hành, kích hoạt, rollback dành riêng cho ADMIN, giữ trang tác vụ, log kỹ thuật và giám sát. | 35 nối toàn bộ J6 Web vào 06–10. Hai lối vào cùng release_id và nguồn trạng thái. Kiểm hai dấu riêng, quyền, lý do chặn và đọc lại sau tải trang. Chỉ 10 chặn 35. |
 | [Cơ cấu tổ chức](reviews/ticket-ownership-audit.md#co-cau-36) | 54 tạo và theo dõi đề xuất có nguồn. 53 xem xét, xác minh cùng đề xuất. Cây pháp lý chỉ đọc. | 36 điều phối vòng đời, kiểm cây sau kích hoạt và rollback. 34 xác minh từng mục, 13 đối chiếu org_id và lịch sử thật, 35 tích hợp phát hành, 41 kiểm nguồn thật. Không ghi trực tiếp Neo4j. |

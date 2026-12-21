@@ -36,7 +36,7 @@ test("Tiến trình đúng từng lượt SSE, không thêm bước kiểm chứ
   await openUser(page);
   await page.route("**/runs/*/events", async route => {
     await expect(page.getByRole("status")).toContainText("Đang chờ Trợ lý");
-    await expect(page.getByRole("button", { name: "Dừng" })).toBeDisabled();
+    await expect(page.getByRole("button", { name: "Dừng" })).toBeEnabled();
     await route.continue();
   }, { times: 1 });
   await ask(page, "Trợ lý làm được gì?", "Đại học Cần Thơ");
@@ -1687,7 +1687,8 @@ test("Guard52 mất 201 không cho gửi trùng", async ({page}) => {
   await expect(page.getByRole("button",{name:"Gửi câu hỏi"})).toBeDisabled({timeout:2000});
   await input.press("Enter");
   await page.getByRole("button",{name:"Tải lại hội thoại"}).click();
-  await expect(page.getByRole("alert")).toContainText("Chưa thể xác định");
+  await expect(page.getByRole("log")).toContainText("Hội thoại đã tạo");
+  expect(requests.filter(r=>r==="GET /api/v1/requests/reconcile")).toHaveLength(1);
   expect(requests.filter(r=>r.startsWith("POST /api/v1/conversations"))).toHaveLength(1);
 });
 
@@ -1931,3 +1932,35 @@ test("Scope52 E4 không dùng lại khóa tin B khi chủ động hỏi cùng n�
   expect(keys.every(Boolean)).toBe(true);
   expect(new Set(keys).size).toBe(2);
 });
+
+for (const retrySend of [false, true]) {
+  test("04 · lịch sử sau khi mất 202 và " + (retrySend ? "mất 202 lần nữa" : "đối soát lỗi"), async ({ page }) => {
+    await openUser(page);
+    const requests = trackApi(page);
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    await page.route("**/api/v1/conversations", async route => {
+      if (route.request().method() === "GET") await gate;
+      await route.continue();
+    });
+    try {
+      await loseFirstResponse(page);
+      if (retrySend) {
+        await loseFirstResponse(page);
+      } else {
+        await page.route("**/requests/reconcile", route => route.abort(), { times: 1 });
+        await page.getByRole("button", { name: "Tải lại hội thoại" }).click();
+        await expect(page.getByRole("alert")).toContainText("Chưa xác nhận giao dịch");
+      }
+      await go(page, "Lịch sử");
+      await expect(page.getByRole("heading", { name: "Hội thoại của tôi" })).toBeVisible();
+    } finally {
+      release();
+    }
+    await expect(page.getByRole("listitem")).toHaveText([/Nghỉ phép/]);
+    await page.getByRole("main").getByRole("button", { name: /Nghỉ phép/ }).click();
+    await expect(page.getByRole("log").getByRole("article")).toHaveCount(2);
+    expect(requests.filter(r => r === "POST /api/v1/conversations")).toHaveLength(1);
+    expect(requests.filter(r => r.startsWith("POST ") && r.endsWith("/messages"))).toHaveLength(retrySend ? 2 : 1);
+  });
+}

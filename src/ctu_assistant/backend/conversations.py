@@ -22,10 +22,10 @@ from ctu_assistant.ai import public
 from . import identity
 from .events import (
     DEFAULT_HEARTBEAT_SECONDS,
+    Cancelled,
     Completed,
     Delta,
     Failure,
-    Progress,
     Started,
     Stream,
     StreamEvent,
@@ -66,7 +66,7 @@ class Content(BaseModel):
 
 
 class Outcome(BaseModel):
-    execution: Literal["running", "completed", "failed"]
+    execution: Literal["running", "completed", "failed", "cancelled", "interrupted"]
     status: public.Status | None
     abstain_reason: str | None
     model_profile: str | None
@@ -82,6 +82,7 @@ class Message(Content, Outcome):
 
 
 class RunInfo(Outcome):
+    queued: bool = False
     run_id: UUID
     request_id: UUID
     first_progress_ms: float | None
@@ -102,16 +103,85 @@ def read(cipher: AESGCM, context: bytes, content: bytes) -> Content:
     return Content.model_validate_json(cipher.decrypt(content[:12], content[12:], context))
 
 
+Key = Annotated[str, Header(min_length=1, max_length=128, pattern=r"^[!-~]+$")]
+
+
+def lock_key(db: identity.DB, owner: UUID, key: bytes) -> None:
+    # Serialize the two operations even when the conversation does not yet exist.
+    lock = int.from_bytes(key[:8], signed=True) ^ int.from_bytes(owner.bytes[:8], signed=True)
+    db.execute("SELECT pg_advisory_xact_lock(%s::bigint)", (lock,))
+
+
 @router.post("/conversations", operation_id="createConversation", status_code=201)
-def create(request: Request, user: Owner, body: NewConversation) -> Conversation:
+def create(
+    request: Request, user: Owner, body: NewConversation, idempotency_key: Key
+) -> Conversation:
     pool: identity.Pool = request.app.state.pool
+    key = identity.digest(idempotency_key)
     with pool.connection() as db:
+        lock_key(db, user.id, key)
+        if db.execute(
+            """SELECT 1 FROM app.runs JOIN app.conversations USING (conversation_id)
+               WHERE user_id=%s AND key_hash=%s""",
+            (user.id, key),
+        ).fetchone():
+            raise HTTPException(409, "Khóa đã dùng để gửi câu hỏi.")
         row = db.execute(
-            "INSERT INTO app.conversations (user_id) VALUES (%s) RETURNING conversation_id, updated_at",
-            (user.id,),
+            """INSERT INTO app.conversations (user_id, creation_hash, created_at, updated_at)
+               VALUES (%s, %s, statement_timestamp(), statement_timestamp())
+               ON CONFLICT (user_id, creation_hash) DO NOTHING
+               RETURNING conversation_id, updated_at""",
+            (user.id, key),
         ).fetchone()
+        if not row:
+            row = db.execute(
+                """SELECT conversation_id, created_at AS updated_at FROM app.conversations
+                   WHERE user_id=%s AND creation_hash=%s""",
+                (user.id, key),
+            ).fetchone()
         assert row
         return Conversation(**row)
+
+
+class Unknown(BaseModel):
+    status: Literal["unknown"] = "unknown"
+
+
+class Recorded(BaseModel):
+    status: Literal["recorded"] = "recorded"
+    conversation_id: UUID
+    run_id: UUID | None = None
+
+
+@router.get(
+    "/requests/reconcile", operation_id="reconcileRequest", response_model_exclude_none=True
+)
+def reconcile(
+    request: Request,
+    user: Owner,
+    idempotency_key: Key,
+    x_operation: Annotated[Literal["create_conversation", "send_message"], Header()],
+    x_conversation_id: Annotated[UUID | None, Header()] = None,
+) -> Recorded | Unknown:
+    sending = x_operation == "send_message"
+    if sending != (x_conversation_id is not None):
+        raise HTTPException(422, "Mã hội thoại chỉ dùng khi đối soát câu hỏi.")
+    key = identity.digest(idempotency_key)
+    pool: identity.Pool = request.app.state.pool
+    with pool.connection() as db:
+        if sending:
+            row = db.execute(
+                """SELECT conversation_id, run_id FROM app.conversations
+                   JOIN app.runs USING (conversation_id)
+                   WHERE user_id=%s AND conversation_id=%s AND key_hash=%s""",
+                (user.id, x_conversation_id, key),
+            ).fetchone()
+        else:
+            row = db.execute(
+                "SELECT conversation_id FROM app.conversations WHERE user_id=%s AND creation_hash=%s",
+                (user.id, key),
+            ).fetchone()
+    return Recorded(**row) if row else Unknown()
 
 
 @router.get("/conversations", operation_id="listConversations")
@@ -193,6 +263,12 @@ def record_question(pool: identity.Pool, cipher: AESGCM, run: public.Run, key: b
             (user.user_id, conversation_id),
         ).fetchone():
             raise HTTPException(404, "Không tìm thấy hội thoại.")
+        lock_key(db, user.user_id, key)
+        if db.execute(
+            "SELECT 1 FROM app.conversations WHERE user_id=%s AND creation_hash=%s",
+            (user.user_id, key),
+        ).fetchone():
+            raise HTTPException(409, "Khóa đã dùng để tạo hội thoại.")
         previous = db.execute(
             """SELECT run_id, content FROM app.runs JOIN app.messages USING (run_id)
                JOIN app.conversations USING (conversation_id)
@@ -233,6 +309,9 @@ class Runs:
         tasks: asyncio.TaskGroup,
         event_ttl: int,
         heartbeat_seconds: float = DEFAULT_HEARTBEAT_SECONDS,
+        concurrency: int = 1,
+        queue_size: int = 4,
+        queue_timeout: float = 30,
     ):
         self.pool = pool
         self.cipher = cipher
@@ -242,23 +321,103 @@ class Runs:
         self.heartbeat_seconds = heartbeat_seconds
         self.streams: dict[UUID, Stream] = {}
         self.admissions: WeakValueDictionary[UUID, asyncio.Lock] = WeakValueDictionary()
-        self.threads: WeakValueDictionary[UUID, asyncio.Lock] = WeakValueDictionary()
+        self.concurrency = concurrency
+        self.queue_size = queue_size
+        self.queue_timeout = queue_timeout
+        self.active: dict[UUID, UUID] = {}
+        self.waiting: dict[UUID, tuple[UUID, asyncio.Event, float]] = {}
         self.pending_failures: dict[UUID, tuple[UUID, float | None, float]] = {}
 
     async def submit(self, run: public.Run, key: bytes) -> UUID:
         start = perf_counter()
         admission = self.admissions.setdefault(run.conversation_id, asyncio.Lock())
         async with admission:
-            existing = await run_in_threadpool(record_question, self.pool, self.cipher, run, key)
-            if existing != run.run_id:
-                return existing
+            # The receipt is visible to other requests as soon as PostgreSQL commits.
             stream = self.streams[run.run_id] = Stream(self.heartbeat_seconds)
             stream.emit(Started(run_id=run.run_id))
-            lock = self.threads.setdefault(run.thread_id, asyncio.Lock())
-            self.tasks.create_task(self.produce(run, lock, stream, start))
+            existing = None
+            try:
+                existing = await run_in_threadpool(
+                    record_question, self.pool, self.cipher, run, key
+                )
+            finally:
+                if existing != run.run_id:
+                    self.streams.pop(run.run_id, None)
+            if existing != run.run_id:
+                return existing
+            self.tasks.create_task(self.dispatch(run, stream, start))
         return run.run_id
 
-    def save(self, run: public.Run, answer: public.Answer, progress: float, start: float) -> None:
+    def available(self, thread: UUID) -> bool:
+        return len(self.active) < self.concurrency and thread not in self.active
+
+    def release(self, thread: UUID) -> None:
+        self.active.pop(thread)
+        for run_id, (next_thread, ready, deadline) in self.waiting.items():
+            if self.available(next_thread) and asyncio.get_running_loop().time() < deadline:
+                self.waiting.pop(run_id)
+                self.active[next_thread] = run_id
+                ready.set()
+                break
+
+    def cancel(self, run_id: UUID) -> None:
+        if stream := self.streams.get(run_id):
+            stream.emit(Cancelled())
+        if entry := self.waiting.pop(run_id, None):
+            entry[1].set()
+        self.ai.cancel_run(run_id)
+
+    async def dispatch(self, run: public.Run, stream: Stream, start: float) -> None:
+        if stream.closed:
+            self.expire(run.run_id)
+            return
+        thread = run.thread_id
+        deadline = None
+        if self.available(thread):
+            self.active[thread] = run.run_id
+        elif len(self.waiting) >= self.queue_size:
+            await self.produce(run, stream, start, "queue_full")
+            return
+        else:
+            ready = asyncio.Event()
+            deadline = asyncio.get_running_loop().time() + self.queue_timeout
+            self.waiting[run.run_id] = (thread, ready, deadline)
+            stream.progress("queued", start)
+            try:
+                async with asyncio.timeout_at(deadline):
+                    await ready.wait()
+            except TimeoutError:
+                if self.waiting.pop(run.run_id, None):
+                    await self.produce(run, stream, start, "queue_timeout")
+                    return
+            if self.active.get(thread) != run.run_id:
+                self.expire(run.run_id)
+                return
+        try:
+            # A cancellation may be committing while a predecessor releases the slot.
+            async with stream.transition:
+                expired = deadline is not None and asyncio.get_running_loop().time() >= deadline
+            await self.produce(run, stream, start, "queue_timeout" if expired else None)
+        finally:
+            self.release(thread)
+
+    def expire(self, run_id: UUID) -> None:
+        asyncio.get_running_loop().call_later(self.event_ttl, self.streams.pop, run_id, None)
+
+    def record_cancel(self, run_id: UUID, owner: UUID, progress: float | None) -> bool:
+        with self.pool.connection() as db:
+            result = db.execute(
+                """UPDATE app.runs r SET execution='cancelled', first_progress_ms=%s,
+                          duration_ms=EXTRACT(EPOCH FROM clock_timestamp()-started_at)*1000
+                   FROM app.conversations c WHERE r.conversation_id=c.conversation_id
+                   AND r.run_id=%s AND c.user_id=%s AND r.execution='running'""",
+                (progress, run_id, owner),
+            )
+            return result.rowcount == 1
+
+    def save(
+        self, run: public.Run, answer: public.Answer, progress: float | None, start: float
+    ) -> None:
         user_id = run.user_context.user_id
         context = message_context(user_id, run.conversation_id, run.run_id, "assistant")
         content = Content(text=answer.text, question_standalone=answer.question_standalone)
@@ -328,51 +487,68 @@ class Runs:
             self.pending_failures.pop(run_id, None)
 
     async def produce(
-        self, run: public.Run, lock: asyncio.Lock, stream: Stream, start: float
+        self, run: public.Run, stream: Stream, start: float, busy: str | None = None
     ) -> None:
-        progress: float | None = None
         try:
-            async with lock:
-                answer = None
+            answer = None
+            if stream.closed:
+                return
+            if busy:
+                answer = public.Answer(
+                    "Hệ thống đang bận. Anh/Chị vui lòng thử lại sau.",
+                    "UNAVAILABLE",
+                    "ctu-templates-v1",
+                    busy,
+                )
+            else:
                 async for event in self.ai.start_run(run):
                     if isinstance(event, public.Answer):
                         answer = event
                     else:
-                        stream.emit(Progress(stage=event))
-                        if progress is None:
-                            progress = (perf_counter() - start) * 1000
-                if answer is None or progress is None:
-                    raise ValueError("Thiếu kết quả.")
-                await run_in_threadpool(self.save, run, answer, progress, start)
-                stream.emit(Delta(text=answer.text, segment_id="s1", claim_ids=[]))
-                stream.emit(Completed(status=answer.status, abstain_reason=answer.reason))
+                        stream.progress(event, start)
+            if answer is None or (not busy and stream.first_progress is None):
+                raise ValueError("Thiếu kết quả.")
+            await run_in_threadpool(self.save, run, answer, stream.first_progress, start)
+            stream.emit(Delta(text=answer.text, segment_id="s1", claim_ids=[]))
+            stream.emit(Completed(status=answer.status, abstain_reason=answer.reason))
         except asyncio.CancelledError:
+            if stream.closed:
+                raise
+            progress = stream.first_progress
             duration = (perf_counter() - start) * 1000
             self.pending_failures[run.run_id] = (run.user_context.user_id, progress, duration)
             stream.close()
             raise
         except Exception:  # noqa: BLE001 - contain producer failures without leaking a draft or breaking TaskGroup
-            duration = (perf_counter() - start) * 1000
-            try:
-                await run_in_threadpool(self.mark_failed, run, start, progress)
-            except Exception:  # noqa: BLE001 - never let mark_failed crash TaskGroup or other runs
-                self.pending_failures[run.run_id] = (run.user_context.user_id, progress, duration)
-                logger.error(
-                    json.dumps({"request_id": run.request_id, "event": "run_state_write_failed"})
+            async with stream.transition:
+                if stream.closed:
+                    return
+                progress = stream.first_progress
+                duration = (perf_counter() - start) * 1000
+                try:
+                    await run_in_threadpool(self.mark_failed, run, start, progress)
+                except Exception:  # noqa: BLE001 - never let mark_failed crash TaskGroup or other runs
+                    self.pending_failures[run.run_id] = (
+                        run.user_context.user_id,
+                        progress,
+                        duration,
+                    )
+                    logger.error(
+                        json.dumps(
+                            {"request_id": run.request_id, "event": "run_state_write_failed"}
+                        )
+                    )
+                stream.emit(
+                    Failure(
+                        title="Internal Server Error",
+                        status=500,
+                        detail="Không thể hoàn tất lượt hỏi.",
+                        request_id=run.request_id,
+                    )
                 )
-            stream.emit(
-                Failure(
-                    title="Internal Server Error",
-                    status=500,
-                    detail="Không thể hoàn tất lượt hỏi.",
-                    request_id=run.request_id,
-                )
-            )
         finally:
             stream.close()
-            asyncio.get_running_loop().call_later(
-                self.event_ttl, self.streams.pop, run.run_id, None
-            )
+            self.expire(run.run_id)
 
 
 @router.post(
@@ -383,7 +559,7 @@ async def send(
     user: Owner,
     conversation_id: UUID,
     body: Question,
-    idempotency_key: Annotated[str, Header(min_length=1, max_length=128, pattern=r"^[!-~]+$")],
+    idempotency_key: Key,
 ) -> Accepted:
     runs: Runs = request.app.state.runs
     timezone: ZoneInfo = request.app.state.timezone
@@ -414,15 +590,34 @@ def get_run(request: Request, user: Owner, run_id: UUID) -> RunInfo:
         ).fetchone()
         if not row:
             raise HTTPException(404, "Không tìm thấy lượt hỏi.")
-        return RunInfo(**row)
+        return RunInfo(**row, queued=run_id in runs.waiting)
 
 
-def require_stream(request: Request, run: Annotated[RunInfo, Depends(get_run)]) -> Stream:
+@router.post("/runs/{run_id}/cancel", operation_id="cancelRun")
+async def cancel(request: Request, user: Owner, run_id: UUID) -> RunInfo:
+    runs: Runs = request.app.state.runs
+    stream = runs.streams.get(run_id)
+    if stream:
+        async with stream.transition:
+            if not stream.closed and await run_in_threadpool(
+                runs.record_cancel, run_id, user.id, stream.first_progress
+            ):
+                runs.cancel(run_id)
+    return await run_in_threadpool(get_run, request, user, run_id)
+
+
+def require_stream(
+    request: Request,
+    run: Annotated[RunInfo, Depends(get_run)],
+    last_event_id: Annotated[str | None, Header()] = None,
+) -> tuple[Stream, int]:
     runs: Runs = request.app.state.runs
     stream = runs.streams.get(run.run_id)
-    if stream is None:
-        raise HTTPException(410, "Luồng đã đóng. Vui lòng tải lại hội thoại.")
-    return stream
+    raw = last_event_id or ""
+    after_id = int(raw) if raw.isascii() and raw.isdigit() and len(raw) <= 9 else 0
+    if stream is None or after_id > len(stream.items):
+        raise HTTPException(410, "Không thể nối lại luồng. Vui lòng tải lại hội thoại.")
+    return stream, after_id
 
 
 @router.get(
@@ -432,11 +627,8 @@ def require_stream(request: Request, run: Annotated[RunInfo, Depends(get_run)]) 
     operation_id="runEvents",
 )
 async def events(
-    stream: Annotated[Stream, Depends(require_stream)],
-    last_event_id: Annotated[str | None, Header()] = None,
+    subscription: Annotated[tuple[Stream, int], Depends(require_stream)],
 ) -> AsyncIterator[ServerSentEvent]:
-    # Unusable IDs (non-ASCII digits, oversized) replay the whole run instead of failing.
-    raw = last_event_id or ""
-    after_id = int(raw) if raw.isascii() and raw.isdigit() and len(raw) <= 9 else 0
+    stream, after_id = subscription
     async for event in stream.subscribe(after_id):
         yield event

@@ -60,9 +60,9 @@ export function HistoryPage({ controller, onChat }: { controller: ChatController
                     onClick={() => { onChat(); void open(item); }}>
                     <MessageCircle />
                     <span>{titleOf(item)}
-                      <time dateTime={item.updated_at}>{new Date(item.updated_at).toLocaleString("vi-VN", {
+                      {item.updated_at && <time dateTime={item.updated_at}>{new Date(item.updated_at).toLocaleString("vi-VN", {
                         dateStyle: "short", timeStyle: "short",
-                      })}</time>
+                      })}</time>}
                     </span>
                   </button>
                 </li>

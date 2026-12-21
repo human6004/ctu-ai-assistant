@@ -63,11 +63,16 @@ def create_app(
     origin: str = "https://localhost:8443",
     model: ChatModelPort | None = None,
     event_ttl: int = 30,
+    concurrency: int = 1,
+    queue_size: int = 4,
+    queue_timeout: float = 30,
     heartbeat_seconds: float = DEFAULT_HEARTBEAT_SECONDS,
     model_timeout: float = DEFAULT_MODEL_TIMEOUT,
     timezone: str = conversations.DEFAULT_TIMEZONE,
     limits: Limits | None = None,
 ) -> FastAPI:
+    if concurrency < 1 or queue_size < 0 or not 0 < queue_timeout < float("inf"):
+        raise ValueError("Cấu hình hàng đợi không hợp lệ.")
     if event_ttl <= 0:
         raise ValueError("Thời gian giữ sự kiện phải lớn hơn 0.")
     if heartbeat_seconds <= 0:
@@ -81,6 +86,11 @@ def create_app(
         with ConnectionPool[identity.DB](
             dsn, min_size=1, max_size=6, kwargs={"row_factory": dict_row}, open=False
         ) as pool:
+            # One API worker owns all live tasks. Reconcile before accepting requests.
+            with pool.connection() as db:
+                db.execute("""UPDATE app.runs SET execution='interrupted',
+                               duration_ms=EXTRACT(EPOCH FROM clock_timestamp()-started_at)*1000
+                               WHERE execution='running'""")
             app.state.pool = pool
             async with asyncio.TaskGroup() as tasks:
                 app.state.runs = conversations.Runs(
@@ -90,6 +100,9 @@ def create_app(
                     tasks,
                     event_ttl,
                     heartbeat_seconds,
+                    concurrency,
+                    queue_size,
+                    queue_timeout,
                 )
                 yield
 
@@ -147,13 +160,17 @@ def create_app(
     return app
 
 
-def from_env() -> FastAPI:
+def from_env(*, model: ChatModelPort | None = None) -> FastAPI:
     logger.addHandler(logging.StreamHandler())
     logger.setLevel(logging.INFO)
     password = Path("/run/secrets/api_password").read_text().strip()
     return create_app(
         make_conninfo(host="postgres", dbname="ctu", user="ctu_api", password=password),
+        model=model,
         origin=os.environ["WEB_ORIGIN"],
+        concurrency=int(os.environ.get("RUN_CONCURRENCY", "1")),
+        queue_size=int(os.environ.get("RUN_QUEUE_SIZE", "4")),
+        queue_timeout=float(os.environ.get("RUN_QUEUE_SECONDS", "30")),
         event_ttl=int(os.environ.get("SSE_KEEP_SECONDS", "30")),
         heartbeat_seconds=float(
             os.environ.get("SSE_HEARTBEAT_SECONDS", str(DEFAULT_HEARTBEAT_SECONDS))
