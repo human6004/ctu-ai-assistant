@@ -606,7 +606,7 @@ test.describe("Mobile · Giao diện cảm ứng và năm nhóm UI", () => {
     await expect(input(page)).toHaveValue("Nháp dòng một\nDòng hai");
   });
 
-  test("AC4 · Luồng thật 02 một lần gửi, tiến trình SSE, dừng mẫu, mất kết nối và chưa xác nhận 202", async ({ page }) => {
+  test("AC4 · Luồng thật 02 một lần gửi, tiến trình SSE, dừng thật, mất kết nối và chưa xác nhận 202", async ({ page }) => {
     await enableNativeMobileChannel(page);
     await page.setViewportSize({ width: 390, height: 844 });
     await signInMobile(page, "USER");
@@ -618,10 +618,10 @@ test.describe("Mobile · Giao diện cảm ứng và năm nhóm UI", () => {
       }
     });
 
-    // 1. Single real turn via 02 with SSE progress & disabled Stop preview
+    // 1. Single real turn via 02 with SSE progress & active Stop control
     await page.route("**/runs/*/events", async route => {
       await expect(page.getByRole("status")).toContainText("Đang chờ Trợ lý");
-      await expect(page.getByRole("button", { name: "Dừng" })).toBeDisabled();
+      await expect(page.getByRole("button", { name: "Dừng" })).toBeEnabled();
       await route.continue();
     }, { times: 1 });
 
@@ -673,6 +673,12 @@ test.describe("Mobile · Giao diện cảm ứng và năm nhóm UI", () => {
     await page.getByRole("button", { name: "Tải lại hội thoại" }).tap();
     await expect(thread(page)).toContainText("Ngoài phạm vi hỗ trợ");
     expect(messagePosts).toHaveLength(3);
+    await input(page).fill("Chào trợ lý");
+    await sendButton(page).tap();
+    await expect(page.getByRole("status")).toContainText("soạn câu trả lời");
+    await page.getByRole("button",{name:"Dừng"}).tap();
+    await expect(thread(page)).toContainText("Đã dừng");
+    expect(messagePosts).toHaveLength(4);
   });
 
   test("AC5 · Tra cứu văn bản, trích dẫn, vị trí đọc, đổi ngày độc lập và đủ trạng thái đang tải/trống/lỗi/thiếu nguồn", async ({ page }) => {

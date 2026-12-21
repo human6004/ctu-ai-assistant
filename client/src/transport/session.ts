@@ -104,6 +104,25 @@ export function authorized<T>(owner: string, send: (auth: string) => Promise<T>)
   });
 }
 
+// A slow chat POST must not hold the cookie rotation lock across its network round trip.
+export async function authorizedChat<T>(owner: string, send: (auth: string, retry: boolean) => Promise<T>) {
+  // A verified token can start another request while a retry holds the rotation lock.
+  const token = session?.owner === owner ? session.auth : await withSessionLock(async () => {
+    if (session?.owner !== owner) throw new Unauthorized("Vui lòng xác minh lại phiên đăng nhập.");
+    return session.auth;
+  });
+  try {
+    return await send(token, false);
+  } catch (error) {
+    if (!(error instanceof Unauthorized)) throw error;
+    return withSessionLock(async () => {
+      if (session?.owner !== owner) throw error;
+      if (session.auth === token) await refresh({id:owner});
+      return send(session.auth, true);
+    });
+  }
+}
+
 export function accept(owner: string) {
   return authorized(owner, async (auth) =>
     (await api.acceptTerms({ auth, body: { accepted: true }, throwOnError: true })).data

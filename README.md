@@ -6,7 +6,7 @@ Trợ lý AI hỏi đáp văn bản pháp luật, quy định, quy chế và quy
 
 ## Trạng thái dự án
 
-- Dự án có [55 ticket MVP](.scratch/ctu-ai-assistant-mvp/README.md). 01, 02 và 51–55 đã merge. Mốc đóng chính thức UI First là khi [bản nghiệm thu cuối](.scratch/ctu-ai-assistant-mvp/reviews/ui-first-final-acceptance.md) được merge vào `master`. Từ mốc đó, giai đoạn tiếp theo là Backend và tích hợp theo DAG. Chưa bắt đầu 03–50 trong đợt nghiệm thu.
+- Dự án có [55 ticket MVP](.scratch/ctu-ai-assistant-mvp/README.md). 01, 02 và 51–55 đã merge. [UI First](.scratch/ctu-ai-assistant-mvp/reviews/ui-first-final-acceptance.md) đã đóng qua PR #9. Ticket 04 thuộc giai đoạn Backend và tích hợp theo DAG.
 - [Ticket 01](.scratch/ctu-ai-assistant-mvp/issues/01-dang-nhap-web.md) cung cấp đăng nhập Web, hồ sơ, đồng ý xử lý dữ liệu, đổi mật khẩu và đăng xuất. Tác giả chấp nhận phải đăng nhập lại nếu F5 làm mất phản hồi xoay cookie. [Follow-up 01](.scratch/ctu-ai-assistant-mvp/issues/01-dang-nhap-web.md#refresh-f5) vẫn mở để đánh giá tự khôi phục ở 29.
 - [Ticket 02](.scratch/ctu-ai-assistant-mvp/issues/02-hoi-dap-dau-tien.md) cung cấp hỏi đáp Web qua REST và SSE, lưu hội thoại riêng trong PostgreSQL. P1 chưa kết nối nguồn văn bản.
 - 51–55 dùng chung khung điều hướng cho USER, LEGAL_OFFICER và ADMIN trên Web, cùng giao diện cá nhân trên Mobile. [UI Acceptance](.scratch/ctu-ai-assistant-mvp/reviews/ui-first-final-acceptance.md) trên bản nghiệm thu đạt 30/30 tiêu chí và 28/28 nhóm sau khi sửa UUID cũ trong lịch sử và tên hai nút hồ sơ của 51. **Functional Acceptance của phần chưa tích hợp vẫn DEFERRED. Android APK Acceptance chưa kiểm, thuộc 30 và 39.**
@@ -33,14 +33,18 @@ Các giá trị thử nghiệm dưới đây thuộc phương án PROPOSED. Có 
 - Nếu xác thực thành công nhưng chưa tải được hồ sơ, chọn **Thử tải lại hồ sơ**. Trang chỉ mở lại thao tác sau khi xác minh danh tính. Nếu phát hiện tài khoản đã đổi, tải lại trang để xem phiên hiện tại.
 - Mật khẩu mới từ 15 đến 256 ký tự. Access token 10 phút trong bộ nhớ, refresh cookie 7 ngày, xoay khi làm mới. Đổi mật khẩu thu hồi mọi phiên của tài khoản. Câu chữ thông báo lần đầu vẫn là TBD. Chức năng thao tác trên lịch sử và bộ nhớ thuộc các ticket sau.
 
-## Hỏi đáp Web ở Ticket 02
+<a id="hỏi-đáp-web-ở-ticket-02"></a>
+
+## Hỏi đáp Web ở Ticket 02 và 04
 
 Sau khi chạy lệnh trên, đăng nhập và đồng ý xử lý dữ liệu để mở chat. Chọn một câu gợi ý hoặc nhập câu hỏi. Nhấn Enter để gửi, Shift + Enter để xuống dòng. Mở hồ sơ ở góc trên bên phải hoặc chọn Tài khoản để đổi mật khẩu hoặc đăng xuất. Trên điện thoại, mở danh sách hội thoại bằng nút ở góc trên bên trái.
 
 - Thử “Trợ lý làm được gì?” để nhận giới thiệu (`ANSWERED`), “Tôi được nghỉ phép bao nhiêu ngày?” để kiểm tra khi nguồn chưa sẵn sàng (`UNAVAILABLE`) và “Hôm nay thời tiết thế nào?” để xem từ chối ngoài phạm vi (`ABSTAINED`, `out_of_scope`).
 - LangGraph chạy trong API, dùng quy tắc tiếng Việt và mẫu cố định đã kiểm tra. Bộ nhận diện còn giới hạn, câu chưa nhận diện được chuyển sang nhánh cần nguồn. Chưa có tra cứu pháp lý, Graph Release hay LLM thật. `release_id` để trống theo phương án PROPOSED. Chỉ kiểm thử mới lắp adapter giả vào `ChatModelPort`.
-- Tải lại trang để đọc bản lưu. Nếu mất SSE, chọn **Tải lại hội thoại**. Nếu chưa nhận được phản hồi gửi, gửi lại cùng nội dung trong ô đang mở để dùng lại khóa. Không tự chạy lại lượt hỏi. Bản này chưa có dừng hoặc tự nối lại luồng.
+- [Ticket 04](.scratch/ctu-ai-assistant-mvp/issues/04-noi-lai-va-huy.md) nối lại SSE sau mốc đã đọc. Chọn **Dừng** để hủy lượt đang chờ hoặc đang chạy. Đóng tab vẫn để máy chủ xử lý.
+- Mất 201 hoặc 202 thì chọn **Tải lại hội thoại** để đối soát. Nếu chưa chắc chắn, thử đọc lại. Không tự gửi lại. Khi biết hội thoại, gửi lại thủ công cùng câu chưa xác nhận trong phiên này dùng lại khóa. F5 làm mất khóa trong RAM. Chỉ đọc bản lưu nếu đã biết đích, giữ cảnh báo chưa xác nhận. Khôi phục khóa an toàn qua F5 chờ Ticket 29.
 - Nội dung tin nhắn được mã hóa ở tầng ứng dụng. Giữ riêng khóa `.secrets/message_key` do script tạo và bảo quản cùng thông tin khôi phục môi trường. Mất hoặc thay khóa sẽ khiến lịch sử cũ không thể giải mã.
+- Khi thử lại POST hỏi đáp sau 401, Web giữ khóa xoay phiên và giới hạn lần thử đó ở 10 giây để tab khác có thể tiếp tục. Hết hạn không chứng minh giao dịch thất bại. Nếu chưa biết kết quả tạo hoặc gửi, dùng GET đối soát. Mốc này độc lập với hạn chờ hàng đợi.
 - Cấu hình thử nghiệm PROPOSED gồm 2.000 ký tự mỗi câu, một worker API, `SSE_HEARTBEAT_SECONDS` mặc định 5 giây im lặng, `SSE_KEEP_SECONDS` mặc định 30 giây giữ sự kiện tạm sau khi kết thúc, `MODEL_TIMEOUT_SECONDS` mặc định 30 giây và `APP_TIMEZONE` mặc định `Asia/Ho_Chi_Minh`. Không lưu bản ghi SSE lâu dài và không giữ heartbeat trong bộ đệm phát lại. Danh sách hội thoại và tin nhắn giới hạn tạm ở 100/200 mục trước khi bổ sung phân trang cursor. Tiến trình có thể trôi qua rất nhanh khi dùng mẫu cố định.
 
 ## Giao diện USER trên Web
@@ -68,7 +72,7 @@ Dùng hồ sơ trình duyệt thử riêng và tài khoản ADMIN thử. Với c
 - Dừng bằng `docker compose -f deploy/compose.yaml down` trong cửa sổ PowerShell đó rồi đóng cửa sổ. Bản chạy thường dùng cổng 8443 và build mặc định `VITE_UI_PREVIEW=0`. Tham số URL không bật được fixture trong bản này.
 
 - Trong **Tra cứu văn bản**, chọn 01/QĐ-MẪU và so sánh 30/06/2025 với 01/07/2025. **Xem trích dẫn mẫu** mở một hội thoại minh họa riêng. Nguồn thật chưa kết nối.
-- Thao tác đổi tên, xuất, xóa lịch sử, báo sai, sửa thông tin công tác, xưng hô và xóa bộ nhớ chỉ cho xem trước. Đăng nhập, gửi câu hỏi, đổi mật khẩu và đăng xuất vẫn dùng API thật. Nút Dừng bị vô hiệu hóa cho đến Ticket 04.
+- Thao tác đổi tên, xuất, xóa lịch sử, báo sai, sửa thông tin công tác, xưng hô và xóa bộ nhớ chỉ cho xem trước. Đăng nhập, gửi câu hỏi, đổi mật khẩu và đăng xuất vẫn dùng API thật. Nút Dừng khả dụng khi xác định được lượt đang xử lý.
 
 ## Kiểm thử ticket 01
 
@@ -94,16 +98,21 @@ Pytest dùng PostgreSQL testcontainers. Playwright dùng Compose riêng ở cổ
 
 Ca `uv run pytest -k integration_security_events` đối soát riêng đầu ra audit của các yêu cầu HTTP theo `X-Request-ID`. Chỉ tài khoản chủ PostgreSQL trong testcontainers đọc nhật ký thử. Kiểm tra này chạy cùng bộ hồi quy, không cần thêm API xem audit vào sản phẩm.
 
-## Kiểm thử ticket 02
+## Kiểm thử ticket 02 và 04
 
-Các lệnh kiểm thử ở mục trên chạy cả hai ticket. Chạy riêng API hỏi đáp bằng `uv run pytest -q tests/api/test_conversations.py`. Bộ thử dựng image API từ Dockerfile, gắn adapter trong `tests/fakes` vào container thử, dùng Caddy và PostgreSQL testcontainers trên mạng riêng. Kịch bản chậm kiểm tra heartbeat, thứ tự trong hội thoại và việc lưu sau khi đóng kết nối. Các ca lỗi chủ động chặn ghi trên PostgreSQL thử. Không cần tải mô hình.
+Bootstrap áp dụng cả `migrations/003_run_lifecycle.sql`. Dùng một worker API trên một cơ sở dữ liệu. Khi khởi động, API đánh dấu lượt còn chạy là `interrupted`, không tự suy luận lại. Cấu hình Compose gồm `RUN_CONCURRENCY=1`, `RUN_QUEUE_SIZE=4`, `RUN_QUEUE_SECONDS=30` và `SSE_KEEP_SECONDS=30`. Đây là mặc định demo. Khi đầy hoặc quá hạn, kiểm 202 và thông báo bận trong bản lưu. 429 dành cho giới hạn yêu cầu.
 
-[Kiểm thử Web](client/tests/chat.spec.ts) dùng cùng môi trường Playwright với Ticket 01. Riêng `test-web.ps1` cấp 600 yêu cầu/IP mỗi 60 giây vì các bộ kiểm thử 01, 02 và 51–55 dùng chung loopback. Hạn mức mặc định khi chạy Web vẫn là 120. [Ảnh nghiệm thu](.scratch/ctu-ai-assistant-mvp/evidence/02/) dùng tài khoản thử. Hợp đồng hiện có ở `/openapi.json`, các tuyến hỏi đáp có tiền tố `/api/v1` và yêu cầu phiên đã đồng ý xử lý dữ liệu.
+Trong Compose thử, `deploy/test-web.ps1` gắn riêng `tests/fakes/compose.yaml` để thay ChatModelPort. Dùng “Chào trợ lý” để thử Dừng và “Chào bạn” để thử nối lại. Không áp dụng tệp này cho production. Để kiểm bản production trên project Compose thử mới ở cổng 9443, giữ các biến cô lập của script, đặt `VITE_UI_PREVIEW=0` và `IP_LIMIT=120`. Dùng `deploy/start.ps1` không kèm override, rồi chạy `npm --prefix client test -- shell.spec.ts production04.spec.ts`. Chỉ dùng tài khoản và dữ liệu thử.
 
-1. `POST /conversations` với `{}` tạo hội thoại. `GET /conversations` liệt kê hội thoại của mình.
+Chạy riêng API hỏi đáp bằng `uv run pytest -q tests/api/test_conversations.py`. Bộ thử dựng image API từ Dockerfile, gắn adapter trong `tests/fakes` vào container thử, dùng Caddy và PostgreSQL testcontainers trên mạng riêng. Kịch bản chậm kiểm tra heartbeat, thứ tự trong hội thoại và việc lưu sau khi đóng kết nối. Các ca lỗi chủ động chặn ghi trên PostgreSQL thử. Không cần tải mô hình.
+
+[Kiểm thử Web](client/tests/chat.spec.ts) dùng cùng môi trường Playwright với Ticket 01. Riêng `test-web.ps1` cấp 600 yêu cầu/IP mỗi 60 giây vì các bộ kiểm thử 01, 02, 04 và 51–55 dùng chung loopback. Hạn mức mặc định khi chạy Web vẫn là 120. [Ảnh nghiệm thu](.scratch/ctu-ai-assistant-mvp/evidence/02/) dùng tài khoản thử. Hợp đồng hiện có ở `/openapi.json`, các tuyến hỏi đáp có tiền tố `/api/v1` và yêu cầu phiên đã đồng ý xử lý dữ liệu.
+
+1. `POST /conversations` với `{}` và header `Idempotency-Key` riêng trả 201. `GET /conversations` liệt kê hội thoại của mình.
 2. `POST /conversations/{conversation_id}/messages` với `{"question":"Trợ lý làm được gì?"}` và header `Idempotency-Key` trả `202` cùng `run_id`.
 3. `GET /runs/{run_id}/events` đọc SSE có Bearer token. Chỉ nối thêm `answer.delta` đã kiểm tra. `error` mang Problem Details. `GET /runs/{run_id}` trả trạng thái và số đo phía API.
-4. `GET /conversations/{conversation_id}/messages` đọc kết quả đã lưu sau khi mở lại hoặc hết thời gian giữ luồng.
+4. `GET /conversations/{conversation_id}/messages` đọc kết quả đã lưu sau khi mở lại hoặc hết thời gian giữ luồng (410).
+5. `GET /requests/reconcile` đối soát theo khóa, thao tác và đích qua header theo [hợp đồng](docs/API_DESIGN.md#42-vòng-đời-một-lượt-hỏi). `POST /runs/{run_id}/cancel` trả trạng thái đã ghi.
 
 ## Nhận diện Web
 

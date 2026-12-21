@@ -49,3 +49,12 @@ Giữ xác thực 01 và mọi yêu cầu bảo mật CONFIRMED. Thuật toán, 
 - [ ] ADMIN bật rồi tắt chế độ USER, Web ẩn rồi hiện lại khu vực quản trị và pháp chế. Quyền thực trên API giữ nguyên, không có chức năng giả danh người khác.
 
 ## Comments
+
+### Kiểm tích hợp sau 29 · bàn giao từ 04
+
+Các ca dưới đây còn mở. Ghi kết quả và liên kết bằng chứng ở đây sau khi có phiên của 29. Giữ nguyên bốn tiêu chí gốc và DAG. Đối chiếu [04](04-noi-lai-va-huy.md#comments), [52](52-ui-user.md#comments) và [phân công](../reviews/ticket-ownership-audit.md#doi-soat-04).
+
+- [ ] Cùng `login_session_id` qua refresh và F5. Thử mất 201 và 202 trước và sau commit, GET lỗi, Back/Forward và nhiều tab. Xác thực lại rồi khôi phục khóa đối soát trong đúng phiên, đúng chủ và đúng đích. Đếm riêng POST tạo, POST gửi, refresh và số lần gọi model. Không tự gửi lại hoặc Dừng nhầm.
+- [ ] Đăng nhập mới cùng chủ, đổi tài khoản, đổi mật khẩu, đăng xuất và thu hồi từ tab khác trong khi chờ 201, 202, đối soát hoặc SSE. Chặn cấp lại khóa cũ, dọn khóa RAM, bỏ phản hồi đến muộn. Kiểm mất cookie khi xoay phiên cùng follow-up 01.
+- [ ] Kho bị chặn, lỗi, mất khóa hay chưa xác minh phải giữ cảnh báo và cho đọc lại an toàn. Kiểm không lộ khóa, ID và nội dung trong URL, log, lịch sử, kho trình duyệt dạng rõ hoặc BroadcastChannel.
+- [ ] Cùng 52 kiểm khôi phục từ khóa, số hiệu, lĩnh vực, hiệu lực, ngày xét và văn bản đang xem trong đúng phiên. Đổi phiên không phục hồi dữ liệu cũ.

@@ -51,7 +51,9 @@ Mỗi giai đoạn được đo riêng bằng tracing (§6). Nhận định: ph�
 
 ## 4. Đồng thời và hàng đợi
 
-GPU dùng chung là tài nguyên khan hiếm. Đề xuất (PROPOSED):
+**Phạm vi Ticket 04.** Bộ điều phối của `conversations` giới hạn số tác vụ gọi AI trong một worker API. Mặc định một lượt chạy, bốn lượt chờ, hạn chờ 30 giây theo [API_DESIGN §4.2](API_DESIGN.md#42-vòng-đời-một-lượt-hỏi). Hàng đầy và hết hạn chờ đều ghi kết quả bận. Tách 429 do giới hạn yêu cầu. Đây là tham số demo, chưa phải SLA hay kết quả đo tải GPU.
+
+Các đề xuất cho hạ tầng suy luận và GPU dùng chung vẫn ở mức PROPOSED.
 
 - **Admission control** ở AI Service: giới hạn số run xử lý đồng thời; run vượt giới hạn vào hàng đợi có độ dài tối đa và thời gian chờ tối đa.
 - Hàng đợi đầy hoặc chờ quá hạn: trả `UNAVAILABLE` với thông điệp "hệ thống đang bận"; **không chuyển sang cloud** (CONFIRMED).

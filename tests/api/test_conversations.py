@@ -18,6 +18,7 @@ import httpx2 as http
 import psycopg
 import pytest
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+from fastapi import FastAPI, Request
 from psycopg.conninfo import make_conninfo
 from psycopg.rows import dict_row
 from psycopg_pool import ConnectionPool
@@ -52,6 +53,7 @@ def stack() -> Iterator[tuple[str, str, DockerContainer]]:
             .with_network(network)
             .with_network_aliases("api")
             .with_env("TEST_PASSWORD", secret)
+            .with_env("TEST_KEY", token_bytes(32).hex())
             .with_volume_mapping(Path("tests/fakes").resolve(), "/test")
             .with_command("uvicorn service:app --app-dir /test --host 0.0.0.0 --no-access-log")
             .waiting_for(LogMessageWaitStrategy("Uvicorn running"))
@@ -93,7 +95,7 @@ def sign_in(web: http.Client, owner: str, role: str) -> None:
 
 
 def create(web: http.Client) -> str:
-    response = web.post("conversations", json={})
+    response = web.post("conversations", json={}, headers={"Idempotency-Key": token_urlsafe()})
     assert response.status_code == 201, response.text
     return str(response.json()["conversation_id"])
 
@@ -110,7 +112,14 @@ def test_conversations_belong_only_to_the_consenting_owner(
         assert web.post("conversations", json={}).status_code == 403
         assert web.post("me/terms", json={"accepted": True}).is_success
         for field in ("user_id", "owner", "thread_id", "target", "release_id"):
-            assert web.post("conversations", json={field: str(uuid4())}).status_code == 422
+            assert (
+                web.post(
+                    "conversations",
+                    json={field: str(uuid4())},
+                    headers={"Idempotency-Key": "create"},
+                ).status_code
+                == 422
+            )
         cid = create(web)
         assert web.get("conversations").json()[0]["conversation_id"] == cid
         assert web.get(f"conversations/{cid}/messages").json() == []
@@ -455,8 +464,9 @@ def test_reload_shows_the_latest_turns_of_a_long_conversation(web: http.Client) 
     assert [m["created_at"] for m in history] == sorted(m["created_at"] for m in history)
 
 
+@pytest.mark.parametrize("cancel_first", [False, True])
 def test_failed_run_is_reconciled_even_if_the_next_read_is_not_found(
-    web: http.Client, stack: tuple[str, str, DockerContainer]
+    cancel_first: bool, web: http.Client, stack: tuple[str, str, DockerContainer]
 ) -> None:
     _, owner, _ = stack
     cid = create(web)
@@ -475,6 +485,8 @@ def test_failed_run_is_reconciled_even_if_the_next_read_is_not_found(
         finally:
             db.execute("ALTER TABLE app.runs DROP CONSTRAINT test_mark_down")
             db.execute("ALTER TABLE app.messages DROP CONSTRAINT test_answer_down")
+    if cancel_first:
+        assert web.post(f"runs/{run}/cancel").json()["execution"] == "failed"
     # The database is back. The owner's next read targets something that does not exist.
     assert web.get(f"conversations/{uuid4()}/messages").status_code == 404
     assert web.get(f"runs/{run}").json()["execution"] == "failed"
@@ -485,7 +497,7 @@ def test_failed_run_is_reconciled_even_if_the_next_read_is_not_found(
 def test_unusable_last_event_id_replays_the_whole_run(web: http.Client) -> None:
     cid = create(web)
     run = ask(web, cid, "Xin chào").json()["run_id"]
-    for value in (b"\xb2", b"9" * 5000):
+    for value in (b"\xb2", b"0000000002", b"1000000000", b"9" * 5000):
         response = web.get(f"runs/{run}/events", headers={b"Last-Event-ID": value})
         assert response.status_code == 200
         assert response.text.count("event: run.started") == 1
@@ -585,7 +597,7 @@ def test_mark_failed_crash_and_cancel_do_not_leak_timers_or_break_taskgroup() ->
                     broken_run = uuid4()
 
                     def flaky_save(
-                        run: public.Run, answer: public.Answer, progress: float, start: float
+                        run: public.Run, answer: public.Answer, progress: float | None, start: float
                     ) -> None:
                         if run.run_id == broken_run:
                             raise RuntimeError("DB_POOL_CLOSED")
@@ -683,9 +695,7 @@ def test_mark_failed_crash_and_cancel_do_not_leak_timers_or_break_taskgroup() ->
                     async for _ in cancel_stream.subscribe():
                         pass
                     gate.clear()
-                    prod_task = asyncio.create_task(
-                        runs.produce(direct_run, asyncio.Lock(), direct_stream, 0.0)
-                    )
+                    prod_task = asyncio.create_task(runs.produce(direct_run, direct_stream, 0.0))
                     await asyncio.sleep(0.05)
                     prod_task.cancel()
                     with pytest.raises(asyncio.CancelledError):
@@ -737,10 +747,11 @@ def test_two_users_submit_concurrently_without_global_lock(monkeypatch: pytest.M
         def blocking_record(
             pool: identity.Pool, cipher: AESGCM, run: public.Run, key: bytes
         ) -> UUID:
+            result = real_record(pool, cipher, run, key)
             if run.conversation_id == cid1:
                 entered.set()
                 assert release.wait(timeout=5)
-            return real_record(pool, cipher, run, key)
+            return result
 
         monkeypatch.setattr(conversations, "record_question", blocking_record)
 
@@ -774,7 +785,490 @@ def test_two_users_submit_concurrently_without_global_lock(monkeypatch: pytest.M
                         runs.submit(r2, identity.digest("u2")), timeout=2
                     )
                     assert second_id == r2.run_id
-                    release.set()
+                    # Reconcile can see the commit before the submitting thread returns.
+                    app = FastAPI()
+                    app.state.pool = pool
+                    app.state.runs = runs
+                    owner = identity.UserProfile(
+                        id=user1, email="admin@example.org", role="ADMIN", terms_accepted_at=None
+                    )
+                    request = Request({"type": "http", "app": app})
+                    try:
+                        receipt = conversations.reconcile(
+                            request, owner, "u1", "send_message", cid1
+                        )
+                        assert isinstance(receipt, conversations.Recorded)
+                        assert receipt.run_id == r1.run_id
+                        result = await conversations.cancel(request, owner, r1.run_id)
+                        assert result.execution == "cancelled"
+                    finally:
+                        release.set()
                     assert await first == r1.run_id
+                    # Cancel after create_task but before the first dispatch tick with a full slot.
+                    runs.active[uuid4()] = uuid4()
+                    pending = public.Run(
+                        str(uuid4()), uuid4(), cid1, public.UserContext(user1), "Hi", date.today()
+                    )
+                    await runs.submit(pending, identity.digest("pending"))
+                    runs.cancel(pending.run_id)
+                    await asyncio.sleep(0)
+                    assert pending.run_id not in runs.waiting
 
         asyncio.run(exercise())
+
+
+def test_upgrade_002_preserves_existing_conversations_and_run() -> None:
+    with PostgresContainer("postgres:17.11-bookworm", dbname="ctu", driver=None) as pg:
+        dsn = pg.get_connection_url()
+        user, cid, run = uuid4(), uuid4(), uuid4()
+        key, content = token_bytes(32), token_bytes(64)
+        with psycopg.connect(dsn) as db:
+            db.execute("CREATE ROLE ctu_api")
+            for migration in ("001_identity", "002_conversations"):
+                db.execute(Path(f"migrations/{migration}.sql").read_text(encoding="utf-8"))
+            db.execute(
+                """INSERT INTO app.users (id, email, password_hash, role)
+                   VALUES (%s, 'old@example.org', 'fixture', 'USER')""",
+                (user,),
+            )
+            db.execute(
+                "INSERT INTO app.conversations (conversation_id,user_id) VALUES (%s,%s),(%s,%s)",
+                (cid, user, uuid4(), user),
+            )
+            db.execute(
+                """INSERT INTO app.runs (run_id,conversation_id,request_id,key_hash,as_of,
+                                         execution,status)
+                   VALUES (%s,%s,%s,%s,current_date,'completed','ANSWERED')""",
+                (run, cid, uuid4(), key),
+            )
+            db.execute(
+                "INSERT INTO app.messages (run_id,role,content) VALUES (%s,'user',%s)",
+                (run, content),
+            )
+        for _ in range(2):
+            install(dsn, PASSWORD, "admin@example.org", PASSWORD)
+        with psycopg.connect(dsn) as db:
+            assert db.execute(
+                "SELECT creation_hash, created_at FROM app.conversations WHERE user_id=%s", (user,)
+            ).fetchall() == [(None, None), (None, None)]
+            assert db.execute(
+                """SELECT conversation_id, execution, status, key_hash, content
+                   FROM app.runs JOIN app.messages USING (run_id) WHERE run_id=%s""",
+                (run,),
+            ).fetchone() == (cid, "completed", "ANSWERED", key, content)
+
+
+def test_concurrent_creation_returns_original_receipt(
+    web: http.Client, stack: tuple[str, str, DockerContainer]
+) -> None:
+    url, _, _ = stack
+    headers = {"Idempotency-Key": token_urlsafe()}
+    with browser(url) as peer, ThreadPoolExecutor(max_workers=2) as workers:
+        peer.headers["Authorization"] = web.headers["Authorization"]
+        requests = [
+            workers.submit(client.post, "conversations", headers=headers, json={})
+            for client in (web, peer)
+        ]
+        first, second = [r.result() for r in requests]
+    assert first.status_code == second.status_code == 201
+    assert first.json() == second.json()
+    assert web.get("conversations").json() == [first.json()]
+    assert web.post("conversations", json={}).status_code == 422
+    cid = first.json()["conversation_id"]
+    assert ask(web, cid, "Xin chào", headers["Idempotency-Key"]).status_code == 409
+    events(web, ask(web, cid, "Xin chào").json()["run_id"])
+    assert web.post("conversations", headers=headers, json={}).json() == first.json()
+
+
+def test_reconcile_records_only_committed_owned_transactions(
+    web: http.Client, stack: tuple[str, str, DockerContainer]
+) -> None:
+    url, owner, api = stack
+    path = "requests/reconcile"
+    create_headers = {"Idempotency-Key": token_urlsafe(), "X-Operation": "create_conversation"}
+    unknown = {"status": "unknown"}
+    assert web.get(path, headers=create_headers).json() == unknown
+    assert web.get("conversations").json() == []
+    cid = web.post("conversations", json={}, headers=create_headers).json()["conversation_id"]
+    recorded = {"status": "recorded", "conversation_id": cid}
+    assert web.get(path, headers=create_headers).json() == recorded
+    headers = {"Idempotency-Key": token_urlsafe(), "X-Operation": "send_message"}
+    assert web.get(path, headers=headers).status_code == 422
+    headers["X-Conversation-ID"] = cid
+    assert web.get(path, headers=headers).json() == unknown
+    assert web.get(f"conversations/{cid}/messages").json() == []
+    run = ask(web, cid, "Xin chào", headers["Idempotency-Key"]).json()["run_id"]
+    assert web.get(path, headers=headers).json() == {**recorded, "run_id": run}
+    assert web.get(path, headers={**headers, "X-Conversation-ID": create(web)}).json() == unknown
+    with browser(url) as peer:
+        assert peer.get(path, headers=headers).status_code == 401
+        sign_in(peer, owner, "ADMIN")
+        assert peer.get(path, headers=headers).status_code == 403
+        assert peer.post("me/terms", json={"accepted": True}).is_success
+        for lookup in (headers, create_headers):
+            assert peer.get(path, headers=lookup).json() == unknown
+            assert lookup["Idempotency-Key"].encode() not in b"".join(api.get_logs())
+        other = peer.post("conversations", headers=create_headers, json={}).json()[
+            "conversation_id"
+        ]
+        assert other != cid
+        assert ask(peer, other, "Xin chào", headers["Idempotency-Key"]).json()["run_id"] != run
+
+
+def model_count(api: DockerContainer, event: str = "call") -> int:
+    return b"".join(api.get_logs()).count(f"test-model:{event}".encode())
+
+
+def wait_count(api: DockerContainer, count: int, event: str = "call") -> None:
+    for _ in range(100):
+        if model_count(api, event) >= count:
+            break
+        sleep(0.05)
+    assert model_count(api, event) == count
+
+
+def test_two_sends_one_model_cancel_and_ignore_late_answer(
+    web: http.Client, stack: tuple[str, str, DockerContainer]
+) -> None:
+    url, owner, api = stack
+    cid, key = create(web), token_urlsafe()
+    before = model_count(api)
+    cancelled, late = model_count(api, "cancel"), model_count(api, "late")
+    with browser(url) as peer, ThreadPoolExecutor(max_workers=2) as workers:
+        peer.headers["Authorization"] = web.headers["Authorization"]
+        sends = [workers.submit(ask, client, cid, "Chào trợ lý", key) for client in (web, peer)]
+        first, second = [s.result() for s in sends]
+        assert first.status_code == second.status_code == 202
+        assert first.json() == second.json()
+        run = first.json()["run_id"]
+        wait_count(api, before + 1)
+        assert ask(web, cid, "Xin chào", key).status_code == 409
+        peer.headers.pop("Authorization")
+        sign_in(peer, owner, "ADMIN")
+        assert peer.post("me/terms", json={"accepted": True}).is_success
+        assert peer.post(f"runs/{run}/cancel").status_code == 404
+        assert peer.get(f"runs/{run}/events").status_code == 404
+        for _ in range(2):
+            result = web.post(f"runs/{run}/cancel")
+            assert result.status_code == 200
+            assert result.json()["execution"] == "cancelled"
+            assert result.json()["status"] is None
+        wait_count(api, cancelled + 1, "cancel")
+        wait_count(api, late + 1, "late")
+        stream = events(web, run)
+        assert stream[-1]["event"] == "run.cancelled"
+        assert all(e["event"] not in ("answer.delta", "run.completed") for e in stream)
+        rows = web.get(f"conversations/{cid}/messages").json()
+        assert [(m["run_id"], m["execution"]) for m in rows] == [(run, "cancelled")]
+        assert ask(web, cid, "Chào trợ lý", key).json() == first.json()
+        assert model_count(api) == before + 1
+        with psycopg.connect(owner) as db:
+            assert db.execute(
+                "SELECT count(*) FROM app.runs WHERE conversation_id=%s", (cid,)
+            ).fetchone() == (1,)
+        done = ask(web, cid, "Xin chào").json()["run_id"]
+        assert events(web, done)[-1]["status"] == "ANSWERED"
+        assert web.post(f"runs/{done}/cancel").json()["execution"] == "completed"
+
+
+def test_queue_cancellation_full_timeout_and_release(
+    web: http.Client, stack: tuple[str, str, DockerContainer]
+) -> None:
+    _, _, api = stack
+    before = model_count(api)
+    cid = create(web)
+    running = ask(web, cid, "Chào trợ lý").json()["run_id"]
+    wait_count(api, before + 1)
+    try:
+        waiting = [ask(web, cid, "Xin chào", str(n)).json()["run_id"] for n in range(4)]
+        assert web.get(f"runs/{waiting[0]}").json()["queued"] is True
+        other = create(web)
+        full = ask(web, other, "Xin chào")
+        assert full.status_code == 202
+        rejected = full.json()["run_id"]
+        assert events(web, rejected)[-1]["status"] == "UNAVAILABLE"
+        assert "đang bận" in web.get(f"conversations/{other}/messages").json()[1]["text"]
+        assert ask(web, other, "Xin chào").json() == full.json()
+        for run in waiting:
+            assert web.post(f"runs/{run}/cancel").json()["execution"] == "cancelled"
+        expired = ask(web, other, "Xin chào", "next").json()["run_id"]
+        result = events(web, expired)
+        assert result[1]["stage"] == "queued"
+        assert result[-1]["status"] == "UNAVAILABLE"
+        assert result[-1]["abstain_reason"] == "queue_timeout"
+        timed = web.get(f"runs/{expired}").json()
+        assert timed["first_progress_ms"] < timed["duration_ms"] - 5000
+        for earlier in waiting:
+            assert web.get(f"runs/{earlier}").json()["first_progress_ms"] is not None
+        assert web.get(f"runs/{rejected}").json()["first_progress_ms"] is None
+        assert model_count(api) == before + 1
+    finally:
+        web.post(f"runs/{running}/cancel")
+    last = ask(web, cid, "Xin chào", "last").json()["run_id"]
+    assert events(web, last)[-1]["status"] == "ANSWERED"
+    assert model_count(api) == before + 2
+
+
+def test_restart_interrupts_only_orphans_keeps_history(
+    web: http.Client, stack: tuple[str, str, DockerContainer]
+) -> None:
+    _, _, api = stack
+    cid = create(web)
+    done = ask(web, cid, "Xin chào").json()["run_id"]
+    assert events(web, done)[-1]["status"] == "ANSWERED"
+    saved = web.get(f"conversations/{cid}/messages").json()
+    before = model_count(api)
+    live = ask(web, cid, "Chào trợ lý", "live").json()["run_id"]
+    wait_count(api, before + 1)
+    queued = ask(web, cid, "Xin chào", "queue").json()["run_id"]
+    container = api.get_wrapped_container()
+    container.kill()
+    container.start()
+    for _ in range(100):
+        if web.get(f"runs/{live}").status_code == 200:
+            break
+        sleep(0.1)
+    for run in (live, queued):
+        info = web.get(f"runs/{run}").json()
+        assert info["execution"] == "interrupted" and info["status"] is None
+        assert web.get(f"runs/{run}/events").status_code == 410
+    result = web.get(f"conversations/{cid}/messages").json()
+    assert result[:2] == saved
+    assert [row["execution"] for row in result[2:]] == ["interrupted", "interrupted"]
+    assert ask(web, cid, "Chào trợ lý", "live").json()["run_id"] == live
+    assert model_count(api) == before + 1
+
+
+def test_live_replay_across_tabs_no_gap_no_duplicate(
+    web: http.Client, stack: tuple[str, str, DockerContainer]
+) -> None:
+    url, _, api = stack
+    cid = create(web)
+    before = model_count(api)
+    run = ask(web, cid, "Chào bạn").json()["run_id"]
+    with web.stream("GET", f"runs/{run}/events") as response:
+        ids = []
+        for line in response.iter_lines():
+            if line.startswith("id: "):
+                ids.append(int(line[4:]))
+            if len(ids) == 2 and line.startswith("data: "):
+                break
+    assert ids == [1, 2]
+    with browser(url) as peer, ThreadPoolExecutor(max_workers=1) as pool:
+        peer.headers["Authorization"] = web.headers["Authorization"]
+        live = pool.submit(events, peer, run)
+        resumed = events(web, run, last_event_id="2")
+        whole = [e for e in live.result() if "id" in e]
+    assert [e for e in resumed if "id" in e] == whole[2:]
+    assert whole[-1]["event"] == "run.completed"
+    assert model_count(api) == before + 1
+    assert web.get(f"runs/{run}/events", headers={"Last-Event-ID": "999"}).status_code == 410
+    assert events(web, run, last_event_id="000000002") == whole[2:]
+    oversized = web.get(f"runs/{run}/events", headers={"Last-Event-ID": "999999999"})
+    assert oversized.status_code == 410
+
+
+def test_rollback_does_not_create_receipt(
+    web: http.Client, stack: tuple[str, str, DockerContainer]
+) -> None:
+    _, owner, api = stack
+    before = model_count(api)
+    for table, operation in (
+        ("conversations", "create_conversation"),
+        ("messages", "send_message"),
+    ):
+        headers = {"Idempotency-Key": token_urlsafe(), "X-Operation": operation}
+        path = "conversations"
+        body: dict[str, str] = {}
+        if table == "messages":
+            cid = create(web)
+            headers["X-Conversation-ID"] = cid
+            path, body = f"conversations/{cid}/messages", {"question": "Xin chào"}
+        with psycopg.connect(owner, autocommit=True) as db:
+            db.execute(
+                f"ALTER TABLE app.{table} ADD CONSTRAINT test_reject CHECK (false) NOT VALID"
+            )
+            try:
+                assert web.post(path, json=body, headers=headers).status_code == 500
+            finally:
+                db.execute(f"ALTER TABLE app.{table} DROP CONSTRAINT test_reject")
+        assert web.get("requests/reconcile", headers=headers).json() == {"status": "unknown"}
+        assert web.get(path).json() == []
+        assert model_count(api) == before
+
+
+def test_cancel_vs_commit_only_one_result(
+    web: http.Client, stack: tuple[str, str, DockerContainer]
+) -> None:
+    url, owner, _ = stack
+    cid = create(web)
+    with psycopg.connect(owner, autocommit=True) as db, browser(url) as peer:
+        peer.headers["Authorization"] = web.headers["Authorization"]
+        db.execute("""CREATE FUNCTION test_pause_save() RETURNS trigger LANGUAGE plpgsql AS $$
+                   BEGIN PERFORM pg_advisory_xact_lock(40404); RETURN NEW; END $$""")
+        db.execute("""CREATE TRIGGER test_pause_save BEFORE INSERT ON app.messages
+                   FOR EACH ROW WHEN (NEW.role='assistant') EXECUTE FUNCTION test_pause_save()""")
+        try:
+            db.execute("SELECT pg_advisory_lock(40404)")
+            run = ask(web, cid, "Xin chào").json()["run_id"]
+            with ThreadPoolExecutor(max_workers=1) as pool:
+                try:
+                    for _ in range(100):
+                        if db.execute(
+                            "SELECT 1 FROM pg_locks WHERE objid=40404 AND NOT granted"
+                        ).fetchone():
+                            break
+                        sleep(0.02)
+                    else:
+                        pytest.fail("Save did not reach the transaction barrier")
+                    stop = pool.submit(peer.post, f"runs/{run}/cancel")
+                    sleep(0.1)
+                finally:
+                    db.execute("SELECT pg_advisory_unlock(40404)")
+                state = stop.result().json()["execution"]
+            assert state in ("completed", "cancelled")
+            stream = events(web, run)
+            terminal = [
+                i["event"]
+                for i in stream
+                if i["event"] in ("run.completed", "run.cancelled", "error")
+            ]
+            assert terminal == ["run." + state]
+            rows = web.get(f"conversations/{cid}/messages").json()
+            assert len(rows) == (2 if state == "completed" else 1)
+            assert all(r["execution"] == state for r in rows)
+        finally:
+            db.execute("DROP FUNCTION test_pause_save() CASCADE")
+
+
+def test_lookup_outside_recent_page_without_reposting(
+    web: http.Client, stack: tuple[str, str, DockerContainer]
+) -> None:
+    _, owner, api = stack
+    key = token_urlsafe()
+    headers = {"Idempotency-Key": key, "X-Operation": "create_conversation"}
+    before = model_count(api)
+    cid = web.post("conversations", headers=headers, json={}).json()["conversation_id"]
+    with psycopg.connect(owner) as db:
+        db.execute(
+            """INSERT INTO app.conversations (user_id)
+                      SELECT user_id FROM app.conversations CROSS JOIN generate_series(1,101)
+                      WHERE conversation_id=%s""",
+            (cid,),
+        )
+    recent = web.get("conversations").json()
+    assert len(recent) == 100 and all(c["conversation_id"] != cid for c in recent)
+    assert web.get("requests/reconcile", headers=headers).json() == {
+        "status": "recorded",
+        "conversation_id": cid,
+    }
+    assert web.get(f"conversations/{cid}/messages").json() == []
+    assert model_count(api) == before
+
+
+def test_queued_cancel_committing_during_slot_release(
+    web: http.Client, stack: tuple[str, str, DockerContainer]
+) -> None:
+    url, owner, api = stack
+    cid = create(web)
+    before = model_count(api)
+    first = ask(web, cid, "Chào trợ lý").json()["run_id"]
+    wait_count(api, before + 1)
+    queued = ask(web, cid, "Xin chào", "waiting").json()["run_id"]
+    assert web.get(f"runs/{queued}").json()["queued"]
+    with browser(url) as peer, psycopg.connect(owner) as db, ThreadPoolExecutor(1) as pool:
+        peer.headers["Authorization"] = web.headers["Authorization"]
+        # Hold the queued row until the first task releases its slot.
+        db.execute("SELECT 1 FROM app.runs WHERE run_id=%s FOR UPDATE", (queued,))
+        cancel = pool.submit(peer.post, f"runs/{queued}/cancel")
+        try:
+            for _ in range(100):
+                if db.execute(
+                    "SELECT 1 FROM pg_locks WHERE locktype='transactionid' AND NOT granted"
+                ).fetchone():
+                    break
+                sleep(0.02)
+            else:
+                pytest.fail("Cancellation did not reach the row lock")
+            assert web.post(f"runs/{first}/cancel").json()["execution"] == "cancelled"
+            for _ in range(100):
+                if not web.get(f"runs/{queued}").json()["queued"]:
+                    break
+                sleep(0.02)
+            else:
+                pytest.fail("The first run did not release its slot")
+        finally:
+            db.rollback()
+        assert cancel.result().json()["execution"] == "cancelled"
+        assert events(web, queued)[-1]["event"] == "run.cancelled"
+        assert model_count(api) == before + 1
+
+
+def test_same_key_racing_between_creation_and_send(
+    web: http.Client, stack: tuple[str, str, DockerContainer]
+) -> None:
+    url, _, api = stack
+    before = model_count(api)
+    cid, key = create(web), token_urlsafe()
+    headers = {"Idempotency-Key": key}
+    with browser(url) as peer, ThreadPoolExecutor(2) as pool:
+        peer.headers["Authorization"] = web.headers["Authorization"]
+        creating = pool.submit(peer.post, "conversations", headers=headers, json={})
+        sending = pool.submit(ask, web, cid, "Xin chào", key)
+        created, sent = creating.result(), sending.result()
+    assert (created.status_code, sent.status_code) in {(201, 409), (409, 202)}
+    if sent.status_code == 202:
+        assert events(web, sent.json()["run_id"])[-1]["status"] == "ANSWERED"
+    assert len(web.get("conversations").json()) == (2 if created.is_success else 1)
+    assert len(web.get(f"conversations/{cid}/messages").json()) == (2 if sent.is_success else 0)
+    assert model_count(api) == before + int(sent.is_success)
+
+
+def test_read_receipts_during_and_after_commit_without_post_replay(
+    web: http.Client, stack: tuple[str, str, DockerContainer]
+) -> None:
+    url, owner, api = stack
+    before = model_count(api)
+    create_headers = {"Idempotency-Key": token_urlsafe(), "X-Operation": "create_conversation"}
+    lookup = "requests/reconcile"
+    # Deliberately discard both POST bodies. Only the owner GET may supply either ID.
+    assert web.post("conversations", headers=create_headers, json={}).status_code == 201
+    cid = web.get(lookup, headers=create_headers).json()["conversation_id"]
+    headers = {
+        "Idempotency-Key": token_urlsafe(),
+        "X-Operation": "send_message",
+        "X-Conversation-ID": cid,
+    }
+    assert model_count(api) == before
+    with browser(url) as peer, psycopg.connect(owner) as db, ThreadPoolExecutor(1) as pool:
+        peer.headers["Authorization"] = web.headers["Authorization"]
+        # One transaction has written the run but cannot insert its question yet.
+        db.execute("LOCK TABLE app.messages IN SHARE MODE")
+        send = pool.submit(ask, peer, cid, "Xin chào", headers["Idempotency-Key"])
+        try:
+            for _ in range(100):
+                if db.execute(
+                    "SELECT 1 FROM pg_locks WHERE relation='app.messages'::regclass AND NOT granted"
+                ).fetchone():
+                    break
+                sleep(0.02)
+            else:
+                pytest.fail("Message insert never blocked")
+            assert web.get(lookup, headers=headers).json() == {"status": "unknown"}
+            assert web.get(f"conversations/{cid}/messages").json() == []
+            assert model_count(api) == before
+        finally:
+            db.rollback()
+        assert send.result().status_code == 202
+        record = web.get(lookup, headers=headers).json()
+        assert record["status"] == "recorded" and record["conversation_id"] == cid
+        assert events(web, record["run_id"])[-1]["status"] == "ANSWERED"
+        assert web.get(lookup, headers=headers).json() == record
+        assert len(web.get("conversations").json()) == 1
+        assert db.execute(
+            """SELECT count(DISTINCT run_id), count(*) FILTER (WHERE role='user'),
+                      count(*) FILTER (WHERE role='assistant')
+               FROM app.runs JOIN app.messages USING (run_id) WHERE conversation_id=%s""",
+            (cid,),
+        ).fetchone() == (1, 1, 1)
+        assert model_count(api) == before + 1

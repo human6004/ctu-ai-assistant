@@ -1,0 +1,5 @@
+services:
+  api:
+    volumes:
+      - ../tests/fakes:/test:ro
+    command: ["uvicorn", "service:app", "--app-dir", "/test", "--host", "0.0.0.0", "--no-access-log", "--forwarded-allow-ips", "*"]

@@ -7,7 +7,7 @@ from typing import Literal, Protocol
 from uuid import UUID
 
 type Status = Literal["ANSWERED", "ABSTAINED", "UNAVAILABLE"]
-type Stage = Literal["understanding", "generating", "verifying"]
+type Stage = Literal["queued", "understanding", "generating", "verifying"]
 
 
 @dataclass(frozen=True)
@@ -42,3 +42,5 @@ class Answer:
 
 class Assistant(Protocol):
     def start_run(self, run: Run) -> AsyncIterator[Stage | Answer]: ...
+
+    def cancel_run(self, run_id: UUID) -> None: ...

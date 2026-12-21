@@ -2,6 +2,7 @@
 
 import asyncio
 from collections.abc import AsyncIterator
+from time import perf_counter
 from typing import Literal
 from uuid import UUID
 
@@ -43,6 +44,10 @@ class Completed(BaseModel):
     abstain_reason: str | None
 
 
+class Cancelled(BaseModel):
+    event: Literal["run.cancelled"] = "run.cancelled"
+
+
 class Failure(Problem):
     event: Literal["error"] = "error"
 
@@ -51,8 +56,11 @@ class Heartbeat(BaseModel):
     event: Literal["heartbeat"] = "heartbeat"
 
 
-type StreamEvent = Started | Progress | Delta | Completed | Failure | Heartbeat
+type StreamEvent = Started | Progress | Delta | Completed | Cancelled | Failure | Heartbeat
 DEFAULT_HEARTBEAT_SECONDS = 5.0
+
+
+TERMINAL = ("run.completed", "run.cancelled", "error")
 
 
 class Stream:
@@ -62,13 +70,20 @@ class Stream:
         self.heartbeat_seconds = heartbeat_seconds
         self.items: list[ServerSentEvent] = []
         self.ready = asyncio.Event()
+        self.transition = asyncio.Lock()
+        self.first_progress: float | None = None
         self.closed = False
+
+    def progress(self, stage: Stage, start: float) -> None:
+        if self.first_progress is None and not self.closed:
+            self.first_progress = (perf_counter() - start) * 1000
+        self.emit(Progress(stage=stage))
 
     def emit(self, item: StreamEvent) -> None:
         if self.closed:
             return
         self.items.append(ServerSentEvent(id=str(len(self.items) + 1), event=item.event, data=item))
-        if item.event in ("run.completed", "error"):
+        if item.event in TERMINAL:
             self.closed = True
         self.ready.set()
 
@@ -82,7 +97,7 @@ class Stream:
             if index < len(self.items):
                 item = self.items[index]
                 yield item
-                if item.event in ("run.completed", "error"):
+                if item.event in TERMINAL:
                     return
                 index += 1
                 continue

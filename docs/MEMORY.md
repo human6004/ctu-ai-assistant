@@ -148,6 +148,8 @@ Phản hồi (đúng/sai, thiếu căn cứ, góp ý) gắn với `message_id`, 
 
 ## 10. Thời hạn lưu trữ và dọn dữ liệu
 
+**CONFIRMED (Ticket 04).** Bản băm khóa chống trùng gắn với hội thoại hoặc lượt hỏi và bị xóa cùng dữ liệu đó. Không lưu khóa gốc. Thời hạn này độc lập với bộ đệm SSE và khóa mã hóa phiên của 29.
+
 CONFIRMED hướng (12/12/2026, G-02): thời hạn do backend quản lý qua cấu hình hệ thống; job định kỳ dọn. Giá trị mặc định (đổi được bằng cấu hình, không cần hỏi lại khi triển khai code):
 
 | Loại dữ liệu | Mặc định | Khi hết hạn |

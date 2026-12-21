@@ -33,7 +33,7 @@ Client không bao giờ gọi trực tiếp AI Service, Builder, Neo4j hoặc mo
 | Xác thực | Access token ngắn hạn và refresh token có thu hồi; chi tiết ở [SECURITY.md](SECURITY.md#2-xác-thực) |
 | Lỗi | Problem Details theo [RFC 9457](https://www.rfc-editor.org/rfc/rfc9457) với `type`, `title`, `status`, `detail`, `request_id` |
 | Phân trang | Cursor-based cho danh sách hội thoại, tin nhắn, audit |
-| Idempotency | Header `Idempotency-Key` khi gửi câu hỏi, tránh tạo hai lượt khi mạng chập chờn |
+| Idempotency | Header `Idempotency-Key` bắt buộc cho cả hai POST ở §4.2 |
 | Tài liệu | OpenAPI sinh từ FastAPI |
 | Rate limit | Theo người dùng và IP. Trả `429` kèm `Retry-After`. Riêng `POST /auth/logout` miễn hạn mức tài khoản để có thể thu hồi phiên, vẫn áp dụng hạn mức IP và kiểm tra CSRF. |
 | Truy vết | `request_id` trả về ở mọi phản hồi, truyền xuống AI Service |
@@ -47,7 +47,7 @@ Client không bao giờ gọi trực tiếp AI Service, Builder, Neo4j hoặc mo
 | Long-term Memory | `GET /me/memories`, `DELETE /me/memories/{id}`, `DELETE /me/memories` | Tất cả (memory của chính mình); không API bật/tắt ghi nhớ |
 | Xuất hội thoại | `GET /me/conversations/export` (hoặc theo `conversation_id`) | Chủ sở hữu |
 | Hội thoại | `GET/POST /conversations`, `PATCH/DELETE /conversations/{id}` | USER, LEGAL_OFFICER, ADMIN (hội thoại của chính mình) |
-| Hỏi đáp | `POST /conversations/{id}/messages` → trả `run_id`; `GET /runs/{id}/events` (SSE); `POST /runs/{id}/cancel` | Như trên |
+| Hỏi đáp | `GET /requests/reconcile`, `POST /conversations/{id}/messages` → trả `run_id`, `GET /runs/{id}`, `GET /runs/{id}/events` (SSE), `POST /runs/{id}/cancel` | Như trên |
 | Trả lời hỏi lại | `POST /runs/{id}/clarification` | Như trên |
 | Phản hồi | `POST /messages/{id}/feedback` | Như trên |
 | Xem nguồn, tra cứu | `GET /documents?q=`, `GET /documents/{doc_id}`, `GET /documents/{doc_id}/units/{unit_path}?as_of=` | Tất cả; mọi văn bản đã phát hành, không phân quyền theo văn bản ([ADR-0002](adr/0002-khong-phan-quyen-van-ban.md)) |
@@ -70,6 +70,16 @@ Web và Mobile dùng chung Public API, AI Agent, tài khoản, lịch sử hội
 
 ### 4.2. Vòng đời một lượt hỏi
 
+**Đối soát hai giao dịch (CONFIRMED, Ticket 04).** Client tạo khóa riêng trước mỗi POST. Dùng header `Idempotency-Key` cho cả POST và GET đối soát. Thiếu khóa trả 422. Không đưa khóa vào URL, log hay `history.state`. Server xác thực và kiểm chủ từ phiên.
+
+- `POST /conversations` với `{}` trả 201 và hội thoại. Hội thoại có thể chưa có câu hỏi.
+- `POST /conversations/{conversation_id}/messages` với `{"question":"…"}` trả 202 và `{"run_id":"…"}`.
+- Trong cùng tài khoản, thao tác và đích (hội thoại khi gửi), cùng khóa và payload trả lại kết quả đã ghi. Khác payload hợp lệ hoặc dùng khóa tạo để gửi trả 409. Ghi nhận khóa và dữ liệu trong cùng giao dịch.
+- `GET /api/v1/requests/reconcile` chỉ đọc, không có body. Ngoài khóa, gửi header `X-Operation: create_conversation` hoặc `X-Operation: send_message`. Chỉ thao tác gửi yêu cầu thêm `X-Conversation-ID` là UUID của hội thoại đã biết. Tổ hợp header sai trả 422.
+- HTTP 200 với `{"status":"recorded","conversation_id":"…"}` khi đã tạo, thêm `"run_id":"…"` khi đã nhận câu hỏi. Kết quả này xác nhận giao dịch, không khẳng định run đã hoàn thành.
+- HTTP 200 với `{"status":"unknown"}` nếu chưa thấy bản ghi đúng chủ và phạm vi, kể cả khi giao dịch chưa commit hoặc thuộc tài khoản khác. Không suy ra giao dịch thất bại. Khi chưa rõ hoặc GET lỗi, hiển thị **chưa xác nhận**, cho thử đọc lại. Không đoán ID, không tự POST lại. Sau khi tìm lại 201 bị mất, mở hội thoại và báo nếu chưa gửi câu hỏi.
+- Chỉ lưu bản băm khóa trong PostgreSQL theo vòng đời hội thoại (tạo) hoặc lượt hỏi (gửi). Xóa cùng dữ liệu tương ứng. Không dùng thời hạn SSE hay thời hạn phiên để hết hiệu lực chống trùng.
+
 ```mermaid
 sequenceDiagram
     participant C as Client
@@ -81,43 +91,49 @@ sequenceDiagram
     C->>B: GET /runs/{run_id}/events (SSE)
     B->>A: start_run (interface Python trong tiến trình, user_context)
     A-->>B: sự kiện progress (trong lúc truy xuất, sinh, kiểm chứng)
-    A-->>B: sự kiện answer.delta, citations (chỉ nội dung đã kiểm chứng)
-    B-->>C: SSE + lưu tạm sự kiện
+    B-->>C: SSE tiến trình + lưu tạm sự kiện
     alt Mất kết nối
         C->>B: GET /runs/{run_id}/events (Last-Event-ID)
         B-->>C: Phát lại sự kiện sau ID đó
     end
-    A-->>B: run.completed
-    B->>B: Lưu câu trả lời, trích dẫn, release_id
-    B-->>C: run.completed
+    A-->>B: Kết quả đã kiểm chứng
+    B->>B: Commit câu trả lời, trạng thái và trích dẫn nếu có
+    B-->>C: answer.delta, citations nếu có, run.completed
 ```
 
 Run tiếp tục ở phía server khi client mất kết nối. Lưu sự kiện SSE (CONFIRMED, spec MVP):
 
-- Backend chỉ lưu tạm sự kiện của run để client kết nối lại bằng `Last-Event-ID`: trong vòng đời run và một khoảng ngắn sau `run.completed`. Không lưu dài hạn ([MEMORY §10](MEMORY.md#10-thời-hạn-lưu-trữ-và-dọn-dữ-liệu)).
+- Backend chỉ lưu tạm sự kiện của run để client kết nối lại bằng `Last-Event-ID` trong vòng đời run và một khoảng ngắn sau sự kiện cuối. Không lưu dài hạn ([MEMORY §10](MEMORY.md#10-thời-hạn-lưu-trữ-và-dọn-dữ-liệu)).
 - Mất kết nối không làm chạy lại run.
 - Run đã hoàn thành: client lấy kết quả từ tin nhắn, trích dẫn và trạng thái đã lưu, không qua phát lại sự kiện.
-- Độ dài khoảng giữ tạm là tham số cấu hình, chọn khi viết mã.
+- Chỉ một worker API sở hữu tác vụ và bộ đệm. Xem cấu hình [README](../README.md#kiểm-thử-ticket-02-và-04).
+
+**Điều phối đã duyệt cho 04.** API giữ 202 với run đã tiếp nhận. Mặc định một lượt chạy, bốn lượt chờ tối đa 30 giây, cấu hình được, không là SLA. Đầy hoặc quá hạn kết thúc bằng `UNAVAILABLE` với thông báo bận đã lưu, không gọi model. Giữ riêng 429 cho rate limit. Bộ đệm trong RAM giữ suốt lượt và mặc định 30 giây sau khi kết thúc. Thiếu bộ đệm trả 410 để đọc trạng thái và lịch sử. Khởi động lại chuyển lượt dở mất tác vụ thành `interrupted`. Hủy thành công ghi `cancelled`. Cả hai là trạng thái thực thi, không phải quyết định pháp lý.
+
+`GET /api/v1/runs/{run_id}` và `POST /api/v1/runs/{run_id}/cancel` (không body) trả 200 `RunInfo` của chủ hoặc 404. Trường `execution` nhận `running`, `completed`, `cancelled`, `interrupted` hoặc `failed`. `queued` cho biết lượt đang chờ. Chỉ lượt hoàn tất có quyết định `status`. Hàng đầy và hết hạn chờ có `abstain_reason` lần lượt là `queue_full` và `queue_timeout`. Hủy lặp hoặc sau hoàn tất trả kết quả hiện có. Đóng SSE không hủy tác vụ.
 
 ### 4.3. Các loại sự kiện
+
+Bảng mô tả cả luồng đích. Ticket 04 triển khai các sự kiện của 02, thêm giai đoạn chờ và sự kiện hủy. Chưa có nguồn trích dẫn thật hoặc bước hỏi làm rõ. Xem schema `StreamEvent` trong OpenAPI do API sinh.
 
 | Sự kiện | Khi nào | Dữ liệu chính |
 |---|---|---|
 | `run.started` | Bắt đầu | `run_id`, `release_id` |
-| `progress` | Chuyển giai đoạn | `stage`: understanding, retrieving, checking_validity, generating, verifying; thông điệp ngắn cho người dùng. Không chứa nội dung pháp lý |
+| `progress` | Chuyển giai đoạn | `stage` gồm queued, understanding, generating, verifying. Các bước retrieving và checking_validity thuộc luồng truy xuất sau này. Không chứa nội dung pháp lý |
 | `clarify` | Cần dữ kiện | Câu hỏi, các lựa chọn gợi ý nếu có, dữ kiện còn thiếu |
 | `answer.delta` | Có nội dung **đã đạt kiểm chứng** | Đoạn văn bản, `segment_id`, `claim_ids` liên quan |
 | `citations` | Gắn trích dẫn cho đoạn đã kiểm chứng | Danh sách trích dẫn (xem §5) |
 | `run.completed` | Kết thúc | `status`: ANSWERED, PARTIAL, CLARIFY, ABSTAINED, UNAVAILABLE; `abstain_reason`; hướng dẫn liên hệ nếu có |
+| `run.cancelled` | Đã ghi nhận hủy | Không có quyết định pháp lý |
 | `error` | Lỗi không phục hồi | Problem Details |
 | `heartbeat` | Định kỳ | Giữ kết nối qua proxy |
 
-Mỗi sự kiện có `id` tăng dần trong run để dùng `Last-Event-ID`. Ví dụ:
+Mỗi sự kiện nghiệp vụ có `id` tăng liên tiếp từ 1 trong run. `heartbeat` không có ID, không lưu. Chỉ gửi sự kiện sau `Last-Event-ID`. Mốc hợp lệ gồm 1–9 chữ số ASCII theo Ticket 02. Thiếu mốc hoặc sai định dạng thì đọc từ đầu nếu còn đệm. Mốc vượt cuối đệm trả 410. Client phát hiện mất đoạn thì đọc lại bản lưu, báo nếu chưa có kết quả.
 
 ```text
 id: 7
 event: answer.delta
-data: {"run_id":"r_123","segment_id":"s2","claim_ids":["c2"],"text":"Thời hạn nộp hồ sơ là ..."}
+data: {"event":"answer.delta","segment_id":"s1","claim_ids":[],"text":"Xin chào!"}
 ```
 
 Ràng buộc (CONFIRMED): server không gửi nội dung pháp lý chưa đạt kiểm chứng, và không có sự kiện thu hồi hay thay thế nội dung đã gửi. Nội dung trong `answer.delta` là cuối cùng; client chỉ nối thêm. MVP dùng H1 (CONFIRMED, F-04, [AI_PIPELINE.md §7.3](AI_PIPELINE.md#73-phương-án-hiển-thị)): `answer.delta` chỉ được gửi sau khi **toàn bộ** câu trả lời đạt kiểm chứng, có thể chia thành nhiều sự kiện. Nếu sau này thực nghiệm H3, hợp đồng sự kiện giữ nguyên.
@@ -158,9 +174,9 @@ Ràng buộc (CONFIRMED): server không gửi nội dung pháp lý chưa đạt 
 
 | Thao tác | Mô tả |
 |---|---|
-| `start_run` | Tạo run; tham số gồm câu hỏi, `conversation_id`/`thread_id`, `user_context`, `as_of` (nếu có); trả luồng sự kiện để module backend phát SSE |
+| `start_run` | Xử lý lượt Backend đã ghi nhận, nhận câu hỏi, `conversation_id`/`thread_id`, `user_context`, `as_of` và trả tiến trình cùng kết quả đã kiểm để Backend lưu và phát SSE |
 | `resume_run` | Tiếp tục sau `clarify` |
-| `cancel_run` | Hủy |
+| `cancel_run` | `cancel_run(run_id)` chuyển tín hiệu hủy đến tác vụ AI cùng tiến trình. Backend đã kiểm chủ và ghi nhận hủy có điều kiện. Nếu lượt còn chờ, bỏ khỏi hàng đợi mà không gọi model. |
 | `delete_thread` | Xóa checkpoint khi người dùng xóa hội thoại |
 | `health` | Trạng thái model server, Neo4j, embedding |
 
