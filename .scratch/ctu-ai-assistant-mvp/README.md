@@ -6,8 +6,8 @@
 
 | Trạng thái tại lần đồng bộ | Số lượng | Phạm vi |
 |---|---:|---|
-| done | 8 | 01, 02, [04](issues/04-noi-lai-va-huy.md#comments) và phạm vi UI của 51–55. |
-| ready-for-agent | 41 | 03–50 trừ 04 và sáu ticket thiếu đầu vào. Kiểm điều kiện theo DAG. |
+| done | 9 | 01, 02, [04](issues/04-noi-lai-va-huy.md#comments), [05](issues/05-ci-luot-hoi.md#comments) và phạm vi UI của 51–55. |
+| ready-for-agent | 40 | 03–50 trừ 04, 05 và sáu ticket thiếu đầu vào. Kiểm điều kiện theo DAG. |
 | needs-info | 6 | 12, 13, 14, 40, 41, 50 còn chờ đầu vào thật. |
 | needs-triage, ready-for-human, wontfix, in-progress | 0 | Không có ticket ở bốn trạng thái này. |
 

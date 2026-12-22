@@ -82,19 +82,27 @@ Cần Docker, uv với Python 3.12, Node.js 24 và npm. Các lệnh sau chạy t
 uv sync --frozen --python 3.12
 uv run pytest
 uv run ruff check src tests
+uv run ruff format --check src tests
 uv run mypy src tests
 npm --prefix client ci
+npm --prefix client run lint
 uv run python src/export_openapi.py
 npm --prefix client run generate
 node --test client/tests/navigation.unit.ts client/tests/sessionViews.test.ts client/tests/mobile.unit.ts
 npm --prefix client run build
 npm --prefix client audit
+uv export --locked --no-emit-project --quiet -o .venv/requirements.txt
+uvx pip-audit==2.10.1 --strict --disable-pip --require-hashes -r .venv/requirements.txt
 $env:PLAYWRIGHT_SKIP_BROWSER_GC = '1'
 npm --prefix client exec -- playwright install chromium --only-shell
 powershell -NoProfile -ExecutionPolicy Bypass -File .\deploy\test-web.ps1
 ```
 
 Pytest dùng PostgreSQL testcontainers. Playwright dùng Compose riêng ở cổng 9443, cấp tài khoản mới theo từng ca từ ADMIN tạm, hủy môi trường thử sau khi chạy. Ảnh nằm trong `client/test-results/`. Build Docker tự sinh SDK và schema từ OpenAPI của FastAPI, bao gồm giới hạn độ dài mật khẩu. Khi sửa API và kiểm tra Web ngoài Docker, chạy lại hai lệnh xuất hợp đồng và sinh SDK trước khi build.
+
+[CI lượt hỏi](.github/workflows/ci.yml) có ba job song song trên push và pull request. `quality` kiểm mã, sinh lại SDK, build Web và chạy test Node. `integration` chạy toàn bộ pytest, gồm HTTP/SSE và [kiểm import, build và quét các lớp image production](tests/ci/). `audit` kiểm hai lockfile. [Dependabot](.github/dependabot.yml) kiểm phiên bản hằng tuần. Playwright chạy riêng trên Compose thử. Không cần GPU, model thật hay dữ liệu người dùng.
+
+Chạy nhanh `uv run --locked pytest -q tests/ci` nếu chỉ sửa ranh giới hoặc đóng gói. Khi thêm image chạy thật, thêm target vào `test_production_image`. Các ca mới dưới `tests/` được pytest thu nhận theo quy ước đặt tên. Dùng testcontainers khi cần kho thật và `tmp_path` cho File Storage tạm. Xem [bằng chứng và giới hạn của 05](.scratch/ctu-ai-assistant-mvp/evidence/05/results.md).
 
 Ca `uv run pytest -k integration_security_events` đối soát riêng đầu ra audit của các yêu cầu HTTP theo `X-Request-ID`. Chỉ tài khoản chủ PostgreSQL trong testcontainers đọc nhật ký thử. Kiểm tra này chạy cùng bộ hồi quy, không cần thêm API xem audit vào sản phẩm.
 
