@@ -40,7 +40,7 @@ export function Account({ user, onChange, onExit }: AccountProps) {
       return;
     }
     void run(async () => {
-      await changePassword(user.id, { current_password, new_password });
+      await changePassword(user.login_session_id, { current_password, new_password });
       onExit("Đã đổi mật khẩu. Vui lòng đăng nhập lại.", true);
     });
   }
@@ -73,7 +73,7 @@ export function Account({ user, onChange, onExit }: AccountProps) {
           <p><strong>Quyền của bạn.</strong> Bạn có quyền xem, xuất và xóa lịch sử hội thoại, xem và xóa thông tin đã ghi nhớ.</p>
         </div>
         <button className="primary" disabled={pending}
-          onClick={() => run(async () => onChange(await accept(user.id)))}>
+          onClick={() => run(async () => onChange(await accept(user.login_session_id)))}>
           <Check /> Tôi đồng ý
         </button>
       </> : <>
@@ -91,7 +91,7 @@ export function Account({ user, onChange, onExit }: AccountProps) {
       </>}
       {error && <p role="alert">{error}</p>}
       <button type="button" className="secondary" disabled={pending}
-        onClick={() => run(async () => { await signOut(user.id); onExit(""); })}>
+        onClick={() => run(async () => { await signOut(user.login_session_id); onExit(""); })}>
         <LogOut /> Đăng xuất
       </button>
     </div>

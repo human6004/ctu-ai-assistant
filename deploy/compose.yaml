@@ -48,7 +48,7 @@ services:
       SSE_HEARTBEAT_SECONDS: ${SSE_HEARTBEAT_SECONDS:-5}
       MODEL_TIMEOUT_SECONDS: ${MODEL_TIMEOUT_SECONDS:-30}
       APP_TIMEZONE: ${APP_TIMEZONE:-Asia/Ho_Chi_Minh}
-    secrets: [api_password, message_key]
+    secrets: [api_password, message_key, session_key]
     networks: [edge, database]
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/openapi.json', timeout=2)"]
@@ -97,3 +97,5 @@ secrets:
     file: ${CTU_SECRET_DIR:-../.secrets}/admin_password
   message_key:
     file: ${CTU_SECRET_DIR:-../.secrets}/message_key
+  session_key:
+    file: ${CTU_SECRET_DIR:-../.secrets}/session_key

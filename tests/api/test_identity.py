@@ -1,10 +1,15 @@
+import json
+import logging
+from base64 import b64decode
 from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
+from pathlib import Path
 from secrets import token_bytes, token_urlsafe
 from threading import Barrier
 from time import sleep
-from typing import Annotated
+from typing import Annotated, Any
+from uuid import uuid4
 
 import psycopg
 import pytest
@@ -23,6 +28,7 @@ ORIGIN = "https://localhost:8443"
 ADMIN = "admin@example.org"
 PASSWORD = token_urlsafe(24)
 DB_PASSWORD = token_urlsafe(24)
+SESSION_ROOT = token_bytes(32)
 
 
 @pytest.fixture(scope="session")
@@ -53,7 +59,13 @@ def database(empty_database: str) -> str:
 
 def browser(dsn: str, **limits: int) -> TestClient:
     return TestClient(
-        create_app(dsn, message_key=token_bytes(32), origin=ORIGIN, limits=Limits(**limits)),
+        create_app(
+            dsn,
+            message_key=token_bytes(32),
+            session_key=SESSION_ROOT,
+            origin=ORIGIN,
+            limits=Limits(**limits),
+        ),
         base_url=ORIGIN + "/api/v1/",
         headers={"Origin": ORIGIN, "X-CTU-Client": "web"},
     )
@@ -372,3 +384,532 @@ def test_integration_security_events_distinguish_actor_and_target(
             (account, "change_password", account, "failure"),
             (account, "change_password", account, "success"),
         ]
+
+
+def test_upgrade_preserves_003_and_rolls_back_failed_ddl(empty_database: str) -> None:
+    owner = empty_database
+    with psycopg.connect(owner) as db:
+        if not db.execute("SELECT 1 FROM pg_roles WHERE rolname='ctu_api'").fetchone():
+            verifier = db.pgconn.encrypt_password(DB_PASSWORD.encode(), b"ctu_api")
+            db.execute(
+                psycopg.sql.SQL("CREATE ROLE ctu_api LOGIN PASSWORD {}").format(verifier.decode())
+            )
+        for number in ("001", "002", "003"):
+            db.execute(next(Path("migrations").glob(f"{number}_*.sql")).read_text())
+        db.execute(
+            """INSERT INTO app.users(email,password_hash,role)
+                      VALUES (%s,%s,'ADMIN')""",
+            (ADMIN, PasswordHasher().hash(PASSWORD)),
+        )
+        db.execute("""INSERT INTO app.sessions
+                   SELECT sha256(i::text::bytea), id, now()+interval '10 minutes',
+                          sha256((i+2)::text::bytea), now()+interval '7 days'
+                   FROM app.users CROSS JOIN generate_series(1,2) i""")
+        db.execute("""INSERT INTO app.audit_log SELECT gen_random_uuid(), now(),
+                    'anonymous','login','account','failure'""")
+        db.execute("""INSERT INTO app.conversations(user_id,creation_hash)
+                       SELECT id, 'c' FROM app.users""")
+        db.execute("""INSERT INTO app.runs(run_id,conversation_id,request_id,key_hash,as_of)
+                      SELECT gen_random_uuid(),conversation_id,gen_random_uuid(),'r',current_date
+                      FROM app.conversations""")
+        db.execute("""INSERT INTO app.messages(run_id,role,content)
+                      SELECT run_id,'user','ciphertext' FROM app.runs""")
+        tables = ["audit_log", "conversations", "runs", "messages"]
+        snapshot = [db.execute(f"TABLE app.{t}").fetchall() for t in tables]
+        sessions = db.execute("TABLE app.sessions ORDER BY access_hash").fetchall()
+        db.execute("CREATE TABLE app.account_units (bad_column text)")
+    with pytest.raises(psycopg.Error):
+        install(owner, DB_PASSWORD, ADMIN, PASSWORD)
+    with psycopg.connect(owner) as db:
+        assert db.execute("TABLE app.sessions ORDER BY access_hash").fetchall() == sessions
+        db.execute("DROP TABLE app.account_units")
+    install(owner, DB_PASSWORD, ADMIN, PASSWORD)
+    with psycopg.connect(owner) as db:
+        upgraded = db.execute("TABLE app.sessions ORDER BY access_hash").fetchall()
+        assert [row[:-1] for row in upgraded] == sessions
+        assert upgraded[0][-1] and upgraded[0][-1] != upgraded[1][-1]
+        with pytest.raises(psycopg.errors.ForeignKeyViolation), db.transaction():
+            db.execute("UPDATE app.users SET unit_id = gen_random_uuid()")
+        with pytest.raises(psycopg.errors.UniqueViolation), db.transaction():
+            db.execute("UPDATE app.sessions SET login_session_id = %s", (upgraded[0][-1],))
+    install(owner, DB_PASSWORD, ADMIN, token_urlsafe())
+    with psycopg.connect(owner) as db:
+        assert db.execute("TABLE app.sessions ORDER BY access_hash").fetchall() == upgraded
+        assert [db.execute(f"TABLE app.{t}").fetchall() for t in tables] == snapshot
+        assert db.execute("""SELECT to_regclass('app.sessions_user_idx'),
+                    to_regclass('app.users_email_key')""").fetchone() == (
+            "app.sessions_user_idx",
+            "app.users_email_key",
+        )
+    with browser(make_conninfo(owner, user="ctu_api", password=DB_PASSWORD)) as legacy:
+        # Existing fixture hashes come from generate_series(1,2), with refresh offset by 2.
+        legacy.headers["Authorization"] = "Bearer 1"
+        legacy.cookies.set(identity.COOKIE, "3")
+        session = legacy.get("me").json()["login_session_id"]
+        rotated = legacy.post("auth/refresh")
+        assert rotated.status_code == 200
+        legacy.headers["Authorization"] = "Bearer " + rotated.json()["access_token"]
+        assert legacy.get("me").json()["login_session_id"] == session
+        login(legacy)
+        assert legacy.get("me").json()["login_session_id"] != session
+
+
+def test_session_key_requires_consent_and_matched_cookie_and_survives_rotation(
+    database: str,
+) -> None:
+    with browser(database) as web, browser(database) as second:
+        path = "me/session-key"
+        assert web.get(path).status_code == 401
+        login(web)
+        assert web.get(path).status_code == 403
+        me = web.post("me/terms", json={"accepted": True}).json()
+        assert "key" not in me
+        issued = web.get(path)
+        assert issued.headers["cache-control"] == "no-store"
+        first = issued.json()
+        key_length = len(b64decode(first["key"], validate=True))
+        assert key_length == 32
+        assert first["login_session_id"] == me["login_session_id"]
+        original = web.headers["Authorization"]
+        missing = second.get(path, headers={"Authorization": original})
+        assert missing.status_code == 401
+        with browser(database) as restarted:
+            restarted.cookies.set(identity.COOKIE, web.cookies[identity.COOKIE])
+            resumed = restarted.get(path, headers={"Authorization": original})
+            if resumed.json() != first:
+                pytest.fail("Key changed across API instances with the same session root")
+        login(second)
+        mismatch = second.get(path, headers={"Authorization": original})
+        assert mismatch.status_code == 401
+        other = second.get(path).json()
+        if other["key"] == first["key"]:
+            pytest.fail("Independent logins received the same key")
+        assert other["login_session_id"] != first["login_session_id"]
+        rotated = web.post("auth/refresh")
+        assert rotated.status_code == 200
+        assert web.get(path).status_code == 401
+        web.headers["Authorization"] = "Bearer " + rotated.json()["access_token"]
+        if web.get(path).json() != first:
+            pytest.fail("Refresh changed the session key")
+        assert web.get("me").json()["login_session_id"] == first["login_session_id"]
+        assert web.post("auth/logout").status_code == 204
+        assert web.get(path).status_code == 401
+        if second.get(path).json() != other:
+            pytest.fail("Logout changed another session's key")
+        login(web)
+        if web.get(path).json()["key"] == first["key"]:
+            pytest.fail("New login reused old key")
+        changed = web.post(
+            "me/password", json={"current_password": PASSWORD, "new_password": token_urlsafe()}
+        )
+        assert changed.status_code == 204
+        assert second.get(path).status_code == 401
+
+
+def test_session_secret_is_distinct_and_32_bytes() -> None:
+    key = token_bytes(32)
+    for invalid in (key, token_bytes(31)):
+        with pytest.raises(ValueError):
+            create_app("", message_key=key, session_key=invalid)
+
+
+USERS = "admin/users"
+CREATE = {
+    "email": "new@example.org",
+    "password": PASSWORD,
+    "role": "USER",
+    "unit_name": "Khoa Tin học",
+    "position": "Giảng viên",
+}
+
+
+def consent(web: TestClient, email: str = ADMIN) -> dict[str, Any]:
+    login(web, email)
+    me: dict[str, Any] = web.post("me/terms", json={"accepted": True}).json()
+    return me
+
+
+@pytest.mark.parametrize("role", ["USER", "LEGAL_OFFICER"])
+def test_admin_create_and_search_accounts_and_deny_non_admin(database: str, role: str) -> None:
+    with browser(database) as admin, browser(database) as web:
+        login(admin)
+        denied = admin.post(USERS, json=CREATE)
+        assert denied.status_code == 403
+        actor = admin.post("me/terms", json={"accepted": True}).json()["id"]
+        payload = {**CREATE, "email": CREATE["email"].upper(), "role": role}
+        created = admin.post(USERS, json=payload)
+        assert created.status_code == 201
+        user = created.json()
+        assert set(user) == {"id", "email", "role", "version", "unit", "locked", "position"}
+        assert user["version"] == 1 and not user["locked"] and user["role"] == role
+        assert user["unit"]["name"] == CREATE["unit_name"] and user["unit"]["account_only"] is True
+        assert user["email"] == CREATE["email"] and user["position"] == CREATE["position"]
+        assert admin.get(f"{USERS}/{user['id']}").json() == user
+        duplicate = admin.post(USERS, json=CREATE)
+        assert duplicate.status_code == 409
+        conflict = admin.post(
+            USERS, json={**CREATE, "email": "a@example.org", "unit_name": "  khoa  tin HỌC "}
+        )
+        assert conflict.status_code == 409
+        for invalid in (
+            {"role": "ADMIN"},
+            {"password": " " * 18},
+            {"password": "short"},
+            {"locked": False},
+            {"position": " "},
+            {"unit_id": str(uuid4())},
+        ):
+            rejected = admin.post(USERS, json={**payload, **invalid})
+            assert rejected.status_code == 422
+        items = []
+        cursor = None
+        while True:
+            page = admin.post(USERS + "/search", json={"limit": 2, "cursor": cursor}).json()
+            items.extend(page["items"])
+            cursor = page["next_cursor"]
+            if not cursor:
+                break
+            assert len(items) <= 4
+        assert len(items) == len({i["id"] for i in items}) == 4
+        assert {i["role"] for i in items} == {"USER", "LEGAL_OFFICER", "ADMIN"}
+        for filters, want in [
+            ({"email": "NEw@", "role": role, "locked": False}, [user]),
+            ({"locked": True}, []),
+            ({"email": "%"}, []),
+        ]:
+            assert admin.post(USERS + "/search", json=filters).json()["items"] == want
+        profile = consent(web, CREATE["email"])
+        assert profile["role"] == role and profile["id"] == user["id"]
+        forbidden = web.post(USERS, json=payload)
+        assert forbidden.status_code == 403
+        assert web.post(USERS + "/search", json={}).status_code == 403
+        assert web.get(f"{USERS}/{actor}").status_code == 403
+        assert web.patch(f"{USERS}/{actor}", json={"version": 1, "locked": True}).status_code == 403
+
+
+def test_profile_ownership_and_admin_optimistic_updates(database: str, owner: str) -> None:
+    with browser(database) as admin, browser(database) as web, psycopg.connect(owner) as db:
+        me = consent(admin)
+        peer = db.execute(
+            """INSERT INTO app.users(email,role,password_hash) VALUES ('peer@example.org','ADMIN','x') RETURNING id"""
+        ).fetchone()
+        assert peer
+        db.commit()
+        for target in (peer[0], me["id"]):
+            for change in ({"locked": True}, {"role": "USER"}, {"unit_name": "C", "position": "D"}):
+                assert (
+                    admin.patch(f"{USERS}/{target}", json={"version": 1, **change}).status_code
+                    == 403
+                )
+        user = admin.post(USERS, json=CREATE).json()
+        path = f"{USERS}/{user['id']}"
+        assert admin.get(f"{USERS}/{uuid4()}").status_code == 404
+        changed = admin.patch(
+            path, json={"version": 1, "position": "Trưởng phòng", "unit_name": "Đơn vị mới"}
+        ).json()
+        profile = consent(web, CREATE["email"])
+        assert profile["unit"] == changed["unit"] and profile["position"] == "Trưởng phòng"
+        assert {u["id"] for u in web.get("me/units").json()} == {
+            user["unit"]["id"],
+            changed["unit"]["id"],
+        }
+        prefs = {
+            "unit_id": user["unit"]["id"],
+            "position": " Trợ lý ",
+            "form_of_address": "Thầy/Cô",
+            "version": profile["version"],
+        }
+        for extra in (
+            {"email": ADMIN},
+            {"role": "ADMIN"},
+            {"unit_name": "Khoa"},
+            {"id": me["id"]},
+            {"unit_id": str(uuid4())},
+            {"position": "  "},
+        ):
+            assert web.patch("me/preferences", json={**prefs, **extra}).status_code == 422
+        saved = web.patch("me/preferences", json=prefs)
+        assert saved.status_code == 200
+        assert web.get("me").json() == saved.json()
+        assert saved.json()["unit"] == user["unit"] and saved.json()["position"] == "Trợ lý"
+        assert saved.json()["form_of_address"] == "Thầy/Cô" and saved.json()["role"] == "USER"
+        assert web.patch("me/preferences", json=prefs).status_code == 409
+        assert (
+            admin.patch(
+                path, json={"version": profile["version"], "role": "LEGAL_OFFICER"}
+            ).status_code
+            == 409
+        )
+        assert (
+            admin.patch("me/preferences", json={**prefs, "version": me["version"]}).status_code
+            == 200
+        )
+        for invalid in (
+            {"role": "ADMIN"},
+            {"role": "USER", "locked": True},
+            {"form_of_address": "Trung tính"},
+            {"password": PASSWORD},
+        ):
+            rejected = admin.patch(path, json={"version": saved.json()["version"], **invalid})
+            assert rejected.status_code == 422
+        assert web.get("me/session-key").status_code == 200
+
+
+def test_parallel_creation_and_management_audit(
+    database: str, owner: str, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level(logging.INFO, logger="ctu.requests")
+    with browser(database) as admin, psycopg.connect(owner) as db:
+        actor = consent(admin)["id"]
+        ready = Barrier(2, timeout=5)
+
+        def create(i: int) -> Any:
+            ready.wait()
+            return admin.post(USERS, json={**CREATE, "unit_name": f"Đơn vị {i}"})
+
+        with ThreadPoolExecutor(max_workers=2) as workers:
+            created, duplicate = sorted(workers.map(create, range(2)), key=lambda r: r.status_code)
+        assert (created.status_code, duplicate.status_code) == (201, 409)
+        assert len(admin.get("me/units").json()) == 1
+        target = created.json()["id"]
+        path = f"{USERS}/{target}"
+        invalid = admin.patch(path, json={"version": 1, "role": "ADMIN"})
+        csrf = admin.patch(path, json={}, headers={"Origin": "invalid"})
+        role = admin.patch(path, json={"version": 1, "role": "LEGAL_OFFICER"})
+        stale = admin.patch(path, json={"version": 1, "locked": True})
+        for response, status, action in [
+            (created, 201, "create_user"),
+            (duplicate, 409, "create_user"),
+            (invalid, 422, "update_user"),
+            (csrf, 403, "update_user"),
+            (role, 200, "change_role"),
+            (stale, 409, "lock_user"),
+        ]:
+            assert response.status_code == status
+            event = db.execute(
+                "SELECT actor,target,action,result FROM app.audit_log WHERE request_id=%s",
+                (response.headers["X-Request-ID"],),
+            ).fetchone()
+            assert event == (actor, target, action, "success" if status < 400 else "failure")
+        traces = [json.loads(r.getMessage()) for r in caplog.records if r.name == "ctu.requests"]
+        assert traces and all(set(t) == {"request_id", "status"} for t in traces)
+        for sensitive in (
+            *CREATE.values(),
+            admin.cookies[identity.COOKIE],
+            admin.headers["Authorization"],
+            "Đơn vị",
+        ):
+            if sensitive in caplog.text:
+                pytest.fail("Private account data reached request logs")
+
+
+@pytest.mark.parametrize("relogin", [False, True])
+def test_logout_while_refresh_rotates_revokes_same_login(
+    database: str, owner: str, relogin: bool
+) -> None:
+    with (
+        browser(database) as web,
+        browser(database) as peer,
+        psycopg.connect(owner, autocommit=True) as db,
+        ThreadPoolExecutor(2) as pool,
+    ):
+        consent(web)
+        peer.headers["Authorization"] = web.headers["Authorization"]
+        peer.cookies.set(identity.COOKIE, web.cookies[identity.COOKIE])
+        db.execute("""CREATE FUNCTION app.pause_rotation() RETURNS trigger LANGUAGE plpgsql AS $$
+                      BEGIN PERFORM pg_advisory_xact_lock(29001); RETURN coalesce(NEW,OLD); END $$""")
+        db.execute("""CREATE TRIGGER pause_rotation BEFORE UPDATE OR DELETE ON app.sessions
+                       FOR EACH ROW EXECUTE FUNCTION app.pause_rotation()""")
+        db.execute("SELECT pg_advisory_lock(29001)")
+        try:
+            refreshing = pool.submit(web.post, "auth/refresh")
+            for _ in range(100):
+                if db.execute(
+                    "SELECT 1 FROM pg_locks WHERE objid=29001 AND NOT granted"
+                ).fetchone():
+                    break
+                sleep(0.02)
+            else:
+                pytest.fail("Refresh did not reach barrier")
+            action = (
+                pool.submit(peer.post, "auth/login", json={"email": ADMIN, "password": PASSWORD})
+                if relogin
+                else pool.submit(peer.post, "auth/logout")
+            )
+            for _ in range(100):
+                if db.execute(
+                    "SELECT 1 FROM pg_locks WHERE locktype='transactionid' AND NOT granted"
+                ).fetchone():
+                    break
+                sleep(0.02)
+            else:
+                pytest.fail("Replacement did not reach barrier")
+        finally:
+            db.execute("SELECT pg_advisory_unlock(29001)")
+        rotated = refreshing.result()
+        assert rotated.status_code == 200
+        assert action.result().status_code == (200 if relogin else 204)
+        web.headers["Authorization"] = "Bearer " + rotated.json()["access_token"]
+        assert web.get("me/session-key").status_code == 401
+        assert web.post("auth/refresh").status_code == 401
+
+
+@pytest.mark.parametrize("change", [{"locked": True}, {"role": "LEGAL_OFFICER"}])
+def test_management_racing_refresh_revokes_all_logins(
+    database: str, change: dict[str, Any]
+) -> None:
+    with (
+        browser(database) as admin,
+        browser(database) as web,
+        browser(database) as second,
+        ThreadPoolExecutor(2) as pool,
+    ):
+        consent(admin)
+        email = "user@example.org"
+        user = consent(web, email)
+        login(second, email)
+        assert web.get("me/session-key").status_code == 200
+        path = f"{USERS}/{user['id']}"
+        barrier = Barrier(2, timeout=5)
+
+        def refresh() -> Any:
+            barrier.wait()
+            return web.post("auth/refresh")
+
+        refreshing = pool.submit(refresh)
+        barrier.wait()
+        updated = admin.patch(path, json={"version": user["version"], **change})
+        assert updated.status_code == 200
+        response = refreshing.result()
+        assert response.status_code in (200, 401)
+        if response.status_code == 200:
+            web.headers["Authorization"] = "Bearer " + response.json()["access_token"]
+        if "locked" in change:
+            blocked = web.post("auth/login", json={"email": email, "password": PASSWORD})
+            assert blocked.status_code == 401
+            assert (
+                admin.patch(
+                    path, json={"version": updated.json()["version"], "locked": False}
+                ).status_code
+                == 200
+            )
+        for client in web, second:
+            assert client.get("me").status_code == 401
+            assert client.get("me/session-key").status_code == 401
+            assert client.post("auth/refresh").status_code == 401
+        login(web, email)
+        profile = web.get("me").json()
+        assert profile["role"] == change.get("role", "USER")
+        if "role" in change:
+            assert (
+                admin.patch(path, json={"version": profile["version"], "role": "USER"}).status_code
+                == 200
+            )
+            assert web.post("auth/refresh").status_code == 401
+            assert web.get("me/session-key").status_code == 401
+
+
+def test_management_audit_failure_rolls_back_revocation(database: str, owner: str) -> None:
+    with (
+        browser(database) as admin,
+        browser(database) as web,
+        psycopg.connect(owner, autocommit=True) as db,
+    ):
+        actor = consent(admin)
+        user = consent(web, "user@example.org")
+        path = f"{USERS}/{user['id']}"
+        db.execute("""ALTER TABLE app.audit_log ADD CONSTRAINT reject_success
+                    CHECK (action!='lock_user' OR result!='success') NOT VALID""")
+        result = admin.patch(path, json={"version": user["version"], "locked": True})
+        assert result.status_code == 500
+        assert web.get("me").json() == user
+        audit_row = db.execute(
+            "SELECT actor,target,action,result FROM app.audit_log WHERE request_id=%s",
+            (result.headers["X-Request-ID"],),
+        ).fetchone()
+        assert audit_row == (actor["id"], user["id"], "lock_user", "failure")
+        denied = web.patch(f"{USERS}/{actor['id']}", json={"version": 1, "locked": True})
+        assert denied.status_code == 403
+        assert db.execute(
+            "SELECT actor,target,result FROM app.audit_log WHERE request_id=%s",
+            (denied.headers["X-Request-ID"],),
+        ).fetchone() == (user["id"], actor["id"], "failure")
+
+
+def test_switch_from_admin_while_patch_waits_for_target(database: str, owner: str) -> None:
+    with (
+        browser(database) as admin,
+        browser(database) as switch,
+        psycopg.connect(owner, autocommit=True) as db,
+        ThreadPoolExecutor(2) as pool,
+    ):
+        consent(admin)
+        switch.cookies.set(identity.COOKIE, admin.cookies[identity.COOKIE])
+        email = "user@example.org"
+        target = db.execute("SELECT id FROM app.users WHERE email=%s", (email,)).fetchone()
+        assert target
+        # Pause successful login with the target row locked, before replacing the ADMIN cookie.
+        db.execute("""CREATE FUNCTION app.pause_switch() RETURNS trigger LANGUAGE plpgsql AS $$
+                      BEGIN PERFORM pg_advisory_xact_lock(29002); RETURN OLD; END $$""")
+        db.execute("""CREATE TRIGGER pause_switch BEFORE DELETE ON app.rate_limits
+                      FOR EACH ROW EXECUTE FUNCTION app.pause_switch()""")
+        db.execute("SELECT pg_advisory_lock(29002)")
+        try:
+            signing_in = pool.submit(
+                switch.post, "auth/login", json={"email": email, "password": PASSWORD}
+            )
+            for _ in range(250):
+                if db.execute(
+                    "SELECT 1 FROM pg_locks WHERE objid=29002 AND NOT granted"
+                ).fetchone():
+                    break
+                sleep(0.02)
+            else:
+                pytest.fail("Login did not reach barrier")
+            patch = pool.submit(
+                admin.patch, f"{USERS}/{target[0]}", json={"version": 1, "locked": True}
+            )
+            for _ in range(250):
+                if db.execute(
+                    "SELECT 1 FROM pg_locks WHERE locktype='transactionid' AND NOT granted"
+                ).fetchone():
+                    break
+                sleep(0.02)
+            else:
+                pytest.fail("Admin did not wait for target")
+        finally:
+            db.execute("SELECT pg_advisory_unlock(29002)")
+        assert signing_in.result().status_code == 200
+        assert patch.result().status_code == 401
+        assert admin.get("me").status_code == 401
+        assert switch.post("auth/refresh").status_code == 200
+
+
+def test_forbidden_admin_patch_counts_towards_account_limit(database: str) -> None:
+    with browser(database, account_limit=3) as web:
+        actor = consent(web, "user@example.org")
+        forbidden = web.patch(f"{USERS}/{actor['id']}", json={"version": 1, "locked": True})
+        assert forbidden.status_code == 403
+        assert web.get("me").status_code == 429
+        assert web.post("auth/logout").status_code == 204
+
+
+def test_expiry_during_profile_update_rolls_back(database: str, owner: str) -> None:
+    with browser(database) as web, psycopg.connect(owner, autocommit=True) as db:
+        before = consent(web)
+        db.execute("""CREATE FUNCTION app.expire_access() RETURNS trigger LANGUAGE plpgsql AS $$
+                      BEGIN UPDATE app.sessions SET access_expires_at=clock_timestamp()
+                      WHERE user_id=NEW.id; RETURN NEW; END $$""")
+        db.execute("""CREATE TRIGGER expire_access AFTER UPDATE ON app.users
+                      FOR EACH ROW EXECUTE FUNCTION app.expire_access()""")
+        response = web.patch(
+            "me/preferences",
+            json={
+                "version": before["version"],
+                "unit_id": None,
+                "position": "Trợ lý",
+                "form_of_address": "Thầy/Cô",
+            },
+        )
+        assert response.status_code == 401
+        assert web.get("me").json() == before

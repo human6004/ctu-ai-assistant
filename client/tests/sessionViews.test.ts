@@ -62,3 +62,33 @@ test("E1 E2 liên kết tạo muộn khôi phục đúng B, không lưu lời h�
   assert.equal(await after.restore(ref),"B");
   assert.deepEqual([...data.values()],["B"]);
 });
+
+test("29 · ghi bộ lọc chậm không được ghi đè giá trị cuối của mục lịch sử",async () => {
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  let started!: () => void;
+  const ready = new Promise<void>(resolve => { started = resolve; });
+  let value: unknown;
+  const views = new SessionViews(validate,"login",
+    {async current(){return {loginSessionId:"login",handle:{}};}},
+    {
+      async write(_ref,_key,next){
+        if(next === snapshot) {
+          started();
+          await gate;
+        }
+        value = next;
+      },
+      async read(){return value;},
+    });
+  const ref = views.save(snapshot);
+  const first = views.flush(ref);
+  await ready;
+  const last = {...snapshot,keyword:"cuối"};
+  views.bind(ref,last);
+  const second = views.flush(ref);
+  await new Promise<void>(resolve => setImmediate(resolve));
+  release();
+  await Promise.all([first,second]);
+  assert.deepEqual(value,last);
+});

@@ -25,7 +25,7 @@ try {
     docker compose -f $compose down --volumes
     if ($LASTEXITCODE -ne 0) { throw 'Could not stop the test stack.' }
     $secrets = Join-Path $PSScriptRoot $env:CTU_SECRET_DIR
-    foreach ($name in 'pg_password', 'api_password', 'admin_password', 'message_key') {
+    foreach ($name in 'pg_password', 'api_password', 'admin_password', 'message_key', 'session_key') {
         $file = Join-Path $secrets $name
         if (Test-Path -LiteralPath $file) { Remove-Item -LiteralPath $file }
     }

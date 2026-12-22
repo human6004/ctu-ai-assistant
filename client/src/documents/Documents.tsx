@@ -1,3 +1,4 @@
+import { storageFor } from "../transport/session";
 import { SessionViews } from "../app/sessionViews";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { ArrowLeft, ChevronRight, Download, FileText, Info, RotateCcw, ThumbsDown } from "lucide-react";
@@ -33,9 +34,11 @@ type SampleDocument = {
 };
 
 const initialFilters = { keyword: "", field: "", status: "", number: "", date: today(), detailDate: "" };
-export function createDocumentViews() {
+export function createDocumentViews(sid: string) {
+  const vault = storageFor(sid);
   return new SessionViews((value): value is typeof initialFilters =>
-    !!value && typeof value === "object" && Object.keys(initialFilters).every(k => typeof Reflect.get(value, k) === "string"));
+    !!value && typeof value === "object" && Object.keys(initialFilters).every(k => typeof Reflect.get(value, k) === "string"),
+    sid, vault, vault.views("documents"));
 }
 type DocumentViews = ReturnType<typeof createDocumentViews>;
 type DocumentRoute = { views: DocumentViews; hash: string; navigate: (path: string, replace?: boolean) => void };
@@ -165,27 +168,53 @@ function DocumentBrowser({ documents, views, hash, navigate }: DocumentRoute & {
   const selected = documents.find(doc => doc.id === id);
   const exampleDoc = documents.find(doc => doc.example);
 
+  const editing = useRef<string | undefined>(undefined);
+  // Menu navigation uses pushState, which does not emit popstate.
+  useLayoutEffect(() => {
+    const endEdit = () => { editing.current = undefined; };
+    endEdit();
+    document.addEventListener("visibilitychange", endEdit);
+    return () => document.removeEventListener("visibilitychange", endEdit);
+  }, [hash]);
+
+  const [failed, setFailed] = useState<string>();
+  const [volatile, setVolatile] = useState(false);
+  async function restoreFilters() {
+    const ref = history.state?.documentView;
+    editing.current = undefined;
+    setFailed(undefined);
+    setVolatile(false);
+    setFilters(read() ?? initialFilters);
+    if (!ref || read()) return;
+    const saved = await views.restore(ref);
+    if (history.state?.documentView !== ref) return;
+    if (saved) setFilters(saved);
+    else setFailed(ref);
+  }
   useEffect(() => {
-    const restore = () => setFilters(read() ?? initialFilters);
-    window.addEventListener("popstate", restore);
-    return () => window.removeEventListener("popstate", restore);
+    void restoreFilters();
+    window.addEventListener("popstate", restoreFilters);
+    return () => window.removeEventListener("popstate", restoreFilters);
   }, [views]);
 
-  function saveResults(next: typeof initialFilters) {
-    const documentView = views.save(next);
-    void views.flush(documentView);
+  function saveResults(next: typeof initialFilters, newEntry = false) {
+    // One ciphertext per edited entry. Never overwrite a snapshot inherited via Back or a new tab.
+    const documentView = !newEntry && editing.current && editing.current === history.state?.documentView
+      ? editing.current : crypto.randomUUID();
+    editing.current = documentView;
+    views.bind(documentView, next);
+    void views.flush(documentView).then(ok => {
+      if (documentView === history.state?.documentView && views.get(documentView) === next) setVolatile(!ok);
+    });
     history.replaceState({ ...history.state, documentView }, "");
     setFilters(next);
   }
 
   if (history.state?.documentView && !read()) {
-    const ref = history.state.documentView;
+    if (failed !== history.state.documentView) return <StateView kind="loading" title="Đang đọc bộ lọc…" />;
     return <StateView kind="error" title="Chưa thể khôi phục bộ lọc"
       description="Không có khóa phiên hợp lệ. Có thể bắt đầu tra cứu mới."
-      actions={<><button className="btn-secondary" onClick={async () => {
-        const restored = await views.restore(ref);
-        if (restored && history.state?.documentView === ref) setFilters(restored);
-      }}>Thử đọc lại</button><button className="btn-secondary" onClick={() => {
+      actions={<><button className="btn-secondary" onClick={restoreFilters}>Thử đọc lại</button><button className="btn-secondary" onClick={() => {
         saveResults({...initialFilters, date: today()});
         navigate("/documents", true);
       }}>Tra cứu mới</button></>} />;
@@ -193,17 +222,17 @@ function DocumentBrowser({ documents, views, hash, navigate }: DocumentRoute & {
 
   function openResult(path: string) {
     navigate(path);
-    saveResults({...filters, detailDate: ""});
+    saveResults({...filters, detailDate: ""}, true);
   }
 
   function open(doc: SampleDocument, at: string) {
     navigate("/documents/" + encodeURIComponent(doc.id));
-    saveResults({...filters, detailDate: at});
+    saveResults({...filters, detailDate: at}, true);
   }
 
   function returnToResults() {
+    // The detail snapshot already contains all five list fields. Share it until the next edit.
     navigate("/documents");
-    saveResults({...filters, detailDate: ""});
   }
 
   function changeDate(value: string) {
@@ -214,10 +243,12 @@ function DocumentBrowser({ documents, views, hash, navigate }: DocumentRoute & {
     saveResults({...filters, number: value});
   }
 
+  const warning = volatile && <p role="status">Bộ lọc chỉ có trong thẻ này. Kiểm tra kết nối và quyền lưu dữ liệu trước khi tải lại.</p>;
   if (id) {
     const fromExample = params.get("from") === "citation";
     return (
       <>
+        {warning}
         <div>
           <button type="button" className="btn-secondary" onClick={fromExample ? () => navigate(citationPath) : returnToResults}>
             <ArrowLeft />{fromExample ? "Quay lại trích dẫn" : "Quay lại kết quả"}
@@ -226,7 +257,7 @@ function DocumentBrowser({ documents, views, hash, navigate }: DocumentRoute & {
         {path === citationPath && exampleDoc?.example ? (
           <CitationPreview doc={exampleDoc} example={exampleDoc.example} navigate={path => {
             navigate(path);
-            saveResults({...filters, detailDate: exampleDoc.example!.asOf});
+            saveResults({...filters, detailDate: exampleDoc.example!.asOf}, true);
           }} />
         ) : selected ? (
           <DocumentDetail doc={selected} documents={documents} open={open} at={date} onChange={changeDate} />
@@ -254,6 +285,7 @@ function DocumentBrowser({ documents, views, hash, navigate }: DocumentRoute & {
 
   return (
     <>
+      {warning}
       <section className="shell-card">
         <div className="page-tools">
           <h2>Văn bản đã phát hành</h2>

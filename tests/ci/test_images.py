@@ -10,7 +10,7 @@ import pytest
 
 UNSAFE_PATH = re.compile(
     r"(^|/)(tests?|fixtures?|fakes?|snapshots?|\.secrets|\.env|pg_password|api_password|"
-    r"admin_password|message_key)([./_-]|$)|\.(sample|snapshot|fixture)\.|\.(pem|key|map)$",
+    r"admin_password|message_key|session_key)([./_-]|$)|\.(sample|snapshot|fixture)\.|\.(pem|key|map)$",
     re.IGNORECASE,
 )
 MARKERS = (
@@ -25,8 +25,8 @@ MARKERS = (
 )
 SECRET = re.compile(
     rb"-----BEGIN (?:[A-Z]+ )?PRIVATE KEY-----|"
-    rb"\b(?:\w+_)?(?i:password|api_key|api_token|secret|message_key)\b[\"']?\s*[:=]\s*[\"'][^\"']+|"
-    rb"\b(?:\w+_)?(?:PASSWORD|API_KEY|API_TOKEN|SECRET|MESSAGE_KEY)=[^\"'\s]+"
+    rb"\b(?:\w+_)?(?i:password|api_key|api_token|secret|message_key|session_key)\b[\"']?\s*[:=]\s*[\"'][^\"']+|"
+    rb"\b(?:\w+_)?(?:PASSWORD|API_KEY|API_TOKEN|SECRET|MESSAGE_KEY|SESSION_KEY)=[^\"'\s]+"
 )
 
 
@@ -82,6 +82,8 @@ def test_production_image(target: str) -> None:
         ("srv/assets/index.js", b"req-gr06-act"),
         ("srv/release.snapshot.json", b"{}"),
         ("app/.secrets/message_key", b"dummy"),
+        ("app/src/session_key", b"dummy"),
+        ("config", b'SESSION_KEY="dummy"'),
         ("app/src/.env.local", b""),
         ("config", b'{"Env":["API_KEY=dummy"]}'),
         ("app/src/ctu_assistant/config.py", b'API_PASSWORD = "dummy"'),

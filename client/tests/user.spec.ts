@@ -1,6 +1,6 @@
 import { expect, type Page } from "@playwright/test";
 import { createHash } from "node:crypto";
-import { enterAccount, enterAndAccept, provision, signInAndAccept, test } from "./browser";
+import { requestFailed, enterAccount, enterAndAccept, provision, signInAndAccept, test } from "./browser";
 
 // Check the selected ID against actual message requests, without requiring
 // the product to persist an account's UUID in session history.
@@ -14,6 +14,11 @@ async function selectedConversation(page: Page) {
   if (!id) throw Error("Mục đang mở không khớp hội thoại đã gửi hoặc đọc");
   expect(JSON.stringify(state)).not.toContain(id);
   return id;
+}
+
+async function reloadWithoutKey(page: Page) {
+  await page.route("**/api/v1/me/session-key", route => route.abort());
+  await page.reload();
 }
 
 async function openUser(page: Page) {
@@ -202,7 +207,7 @@ test("Lọc đủ năm trường, mở chi tiết, sang Tài khoản rồi Back 
   await back.click();
   await checkResults();
   expect(requests).toEqual([]);
-  await page.reload();
+  await reloadWithoutKey(page);
   await expect(main).toContainText("Chưa thể khôi phục");
   await main.getByRole("button",{name:"Tra cứu mới"}).click();
   await expect(keyword).toHaveValue("");
@@ -237,7 +242,10 @@ test("Đổi tài khoản rồi Back không khôi phục từ khóa tra cứu c�
   expect(await page.evaluate(() => JSON.stringify(history.state))).not.toContain("từ khóa riêng");
   expect(requests).toEqual([]);
   await page.reload();
+  await expect(keyword).toHaveValue("");
   await expect(main).not.toContainText("từ khóa riêng");
+  await reloadWithoutKey(page);
+  await expect(main).toContainText("Chưa thể khôi phục");
   await main.getByRole("button",{name:"Tra cứu mới"}).click();
   await expect(keyword).toHaveValue("");
 });
@@ -295,7 +303,7 @@ test("Quay lại giữ ngày lọc và số hiệu riêng tư, F5 không có kh�
   await main.getByRole("button", { name: /01\/QĐ-MẪU/ }).click();
   await expect(main).toContainText("Phiên bản 1");
   await expect(main.locator("blockquote")).toContainText("05 ngày làm việc");
-  await page.reload();
+  await reloadWithoutKey(page);
   await expect(main).toContainText("Chưa thể khôi phục");
   await expect(main.locator("blockquote")).toHaveCount(0);
 });
@@ -303,7 +311,7 @@ test("Quay lại giữ ngày lọc và số hiệu riêng tư, F5 không có kh�
 async function loseFirstResponse(page: Page) {
   await page.route("**/conversations/*/messages", async route => {
     expect(route.request().method()).toBe("POST");
-    expect((await route.fetch()).status()).toBe(202);
+    expect((await route.fetch().catch(requestFailed)).status()).toBe(202);
     await route.abort();
   }, { times: 1 });
   const input = page.getByRole("textbox", { name: "Câu hỏi" });
@@ -410,7 +418,7 @@ async function sendDuringCreation(page: Page, navigate: () => Promise<void>) {
   const path = "**/api/v1/conversations";
   await page.route(path, async route => {
     expect(route.request().method()).toBe("POST");
-    const response = await route.fetch();
+    const response = await route.fetch().catch(requestFailed);
     expect(response.status()).toBe(201);
     await navigate();
     await route.fulfill({ response });
@@ -457,7 +465,7 @@ for (const { timing, early, reloadHistory } of [
       await expect(results).toHaveText([/Nghỉ phép/, /Xin chào/]);
       await expect(results.first().getByRole("button")).toBeEnabled();
       if (reloadHistory) {
-        await page.reload();
+        await reloadWithoutKey(page);
         await expect(results).toHaveText([/Nghỉ phép/, /Xin chào/]);
       }
       await page.goBack();
@@ -513,7 +521,7 @@ test("F5 tại Tài khoản sau POST chờ rồi Back cần chọn lại đúng 
     await expect(account).toBeVisible();
   });
   expect(await (await stream).finished()).toBeNull();
-  await page.reload();
+  await reloadWithoutKey(page);
   await expect(account).toBeVisible();
   expect(requests.filter(req => req === "GET /api/v1/conversations")).toEqual([]);
   await page.goBack();
@@ -550,7 +558,7 @@ test("F5 tại A trước Forward yêu cầu chọn lại B khi thiếu khóa", 
     expect(await selected()).toBe(a);
   }
   await checkA();
-  await page.reload();
+  await reloadWithoutKey(page);
   await checkA();
   const before = requests.length;
   await page.route("**/api/v1/conversations/" + b + "/messages", async route => {
@@ -605,13 +613,13 @@ for (const { title, backTwice } of [
     }
     await expect(log).toContainText("Trợ lý làm được gì?");
     if (!backTwice) {
-      await page.reload();
+      await reloadWithoutKey(page);
       await expect(log).toContainText("Trợ lý làm được gì?");
     }
     await page.goForward();
     await expect(log).toContainText("Xin chào");
     if (backTwice) {
-      await page.reload();
+      await reloadWithoutKey(page);
       await expect(log).toContainText("Xin chào");
     }
     expect(await selected()).toBe(a);
@@ -660,7 +668,7 @@ test("Thử lại danh sách không xóa cảnh báo mất SSE của hội tho�
   await expect(page.getByRole("alert")).toContainText("Không thể tải hội thoại");
   await page.getByRole("button", { name: "Hội thoại mới" }).click();
   await page.route("**/runs/*/events", async route => {
-    await route.fetch();
+    await route.fetch().catch(requestFailed);
     await route.abort();
   }, { times: 1 });
   const requests = trackApi(page);
@@ -969,7 +977,7 @@ test("Ngày mới giữ đúng phiên bản khi Back từ văn bản sửa đổ
   await expect(main).toContainText("Phiên bản 1");
   await main.getByRole("button", { name: "Quay lại kết quả" }).click();
   await expect(date).toHaveValue("2025-06-30");
-  await page.reload();
+  await reloadWithoutKey(page);
   await expect(main).toContainText("Chưa thể khôi phục");
   await expect(date).toHaveCount(0);
 });
@@ -1231,7 +1239,7 @@ test("Tra cứu phân biệt lỗi nguồn với danh sách trống và không l
   const requests = trackApi(page);
   const fixture = "**/documents.sample*.json";
   await page.route(fixture, async route => {
-    const response = await route.fetch();
+    const response = await route.fetch().catch(requestFailed);
     const [doc] = await response.json();
     await route.fulfill({ response, json: [{ ...doc, published: false, title: "Bản đang rà soát", field: "Lĩnh vực nội bộ" }] });
   }, { times: 1 });
@@ -1466,7 +1474,7 @@ test("Review52 E7 thiếu câu hỏi trong cửa sổ GET không cho báo sai", 
   await openUser(page);
   await ask(page, "Trợ lý làm được gì?", "Đại học Cần Thơ");
   await page.route("**/conversations/*/messages", async route => {
-    const response = await route.fetch();
+    const response = await route.fetch().catch(requestFailed);
     await route.fulfill({response, json: (await response.json()).slice(-1)});
   });
   await page.reload();
@@ -1531,7 +1539,7 @@ test("Review52 E5 bộ lọc riêng tư", async ({page}) => {
   await page.getByLabel("Từ khóa").fill("Private52");
   await page.getByLabel("Số hiệu").fill("Secret52");
   expect(await page.evaluate(()=>location.href+JSON.stringify(history.state))).not.toMatch(/Private52|Secret52/);
-  await page.reload();
+  await reloadWithoutKey(page);
   await expect(page.getByRole("main")).toContainText("Chưa thể khôi phục");
 });
 
@@ -1573,7 +1581,7 @@ for (const reload of [false,true]) {
     await page.goBack();
     await expect(page).toHaveURL(/history$/);
     if (reload) {
-      await page.reload();
+      await reloadWithoutKey(page);
       await expect(page.getByRole("heading",{name:"Hội thoại của tôi"})).toBeVisible();
     }
     await page.route("**/api/v1/conversations",route=>route.abort());
@@ -1597,7 +1605,7 @@ test("Race52 E4 Back trước 201, mất 202 và danh sách, Forward chỉ đọ
   await page.route("**/api/v1/conversations",route => route.abort());
   await page.route("**/conversations/*/messages",async route => {
     if (route.request().method() === "GET") return route.continue();
-    expect((await route.fetch()).status()).toBe(202);
+    expect((await route.fetch().catch(requestFailed)).status()).toBe(202);
     await route.abort();
   });
   const b = await sendDuringCreation(page, async () => {
@@ -1626,7 +1634,7 @@ for (const phase of ["201","202","SSE"]) {
     let ready!: () => void;
     const held = new Promise<void>(resolve => {ready = resolve;});
     await page.route(path,async route => {
-      const response = await route.fetch();
+      const response = await route.fetch().catch(requestFailed);
       expect(response.ok()).toBeTruthy();
       ready();
       await gate;
@@ -1660,7 +1668,7 @@ test("Race52 GET A muộn không thay B khi đổi liên tiếp", async ({page})
   let release!: () => void;
   const gate = new Promise<void>(resolve => {release = resolve;});
   await page.route("**/conversations/*/messages", async route => {
-    const response = await route.fetch();
+    const response = await route.fetch().catch(requestFailed);
     await gate;
     await route.fulfill({response}).catch(()=>{});
   },{times:1});
@@ -1677,7 +1685,7 @@ test("Guard52 mất 201 không cho gửi trùng", async ({page}) => {
   await openUser(page);
   const requests = trackApi(page);
   await page.route("**/api/v1/conversations", async route => {
-    expect((await route.fetch()).status()).toBe(201);
+    expect((await route.fetch().catch(requestFailed)).status()).toBe(201);
     await route.abort();
   }, {times:1});
   const input = page.getByRole("textbox",{name:"Câu hỏi"});
@@ -1704,7 +1712,7 @@ for (const phase of ["201","SSE"]) {
     const gate = new Promise<void>(resolve=>{release=resolve;});
     const held = page.waitForRequest(path);
     await page.route(path,async route=>{
-      const response = await route.fetch();
+      const response = await route.fetch().catch(requestFailed);
       await gate;
       await route.fulfill({response}).catch(()=>{});
     },{times:1});
@@ -1732,7 +1740,7 @@ for (const fragment of ["question","different-run","ambiguous-run"]) {
     await openUser(page);
     await ask(page,"Xin chào","Đại học Cần Thơ");
     await page.route("**/conversations/*/messages",async route=>{
-      const response = await route.fetch();
+      const response = await route.fetch().catch(requestFailed);
       const [question,answer] = await response.json();
       await route.fulfill({response,json:fragment === "question" ? [question] :
         fragment === "ambiguous-run" ? [question,{...question,message_id:crypto.randomUUID()},answer] :
@@ -1747,43 +1755,47 @@ for (const fragment of ["question","different-run","ambiguous-run"]) {
   });
 }
 
-test("Privacy52 E3 E5 E6 không phục hồi năm trường sau đăng xuất, Back, đăng nhập và F5", async ({page}) => {
-  await openUser(page);
-  await openFilteredDocument(page);
-  const main = page.getByRole("main");
-  const privateData = /hội thảo|01\/|Cơ sở vật chất|effective|2025-06-30/i;
-  async function verifyStorage() {
-    const saved = await page.evaluate(() => JSON.stringify([
-      decodeURIComponent(location.href),history.state,{...localStorage},{...sessionStorage},
-    ]));
-    expect(saved).not.toMatch(privateData);
-  }
-  await verifyStorage();
-  await go(page,"Tài khoản");
-  await main.getByRole("button",{name:"Đăng xuất"}).click();
-  await page.goBack();
-  await expect(page.getByRole("button",{name:"Đăng nhập",exact:true})).toBeVisible();
-  await verifyStorage();
-  const requests=trackApi(page);
-  await enterAndAccept(page,provision("USER"));
-  await expect(main).toContainText("Xin chào Anh/Chị!");
-  await page.goBack();
-  await expect(main).toContainText("Chưa thể khôi phục");
-  await verifyStorage();
-  await page.goForward();
-  await verifyStorage();
-  await page.goBack();
-  await page.reload();
-  await expect(main).toContainText("Chưa thể khôi phục");
-  await verifyStorage();
-  await page.screenshot({path:"test-results/review52-e5.png"});
-  await main.getByRole("button",{name:"Tra cứu mới"}).click();
-  for (const label of ["Từ khóa","Số hiệu văn bản","Lĩnh vực","Tình trạng hiệu lực"]) {
-    await expect(main.getByLabel(label)).toHaveValue("");
-  }
-  await expect(main.getByLabel("Ngày xét hiệu lực")).not.toHaveValue("2025-06-30");
-  expect(requests.filter(r=>/documents|messages/.test(r))).toEqual([]);
-});
+for (const sameAccount of [false, true]) {
+  test("Privacy52 E3 E5 E6 không phục hồi năm trường sau đăng xuất, Back, đăng nhập và F5" +
+    (sameAccount ? " cùng tài khoản" : ""), async ({page}) => {
+    const original = await openUser(page);
+    await openFilteredDocument(page);
+    const main = page.getByRole("main");
+    const privateData = /hội thảo|01\/|Cơ sở vật chất|effective|2025-06-30/i;
+    async function verifyStorage() {
+      const saved = await page.evaluate(() => JSON.stringify([
+        decodeURIComponent(location.href),history.state,{...localStorage},{...sessionStorage},
+      ]));
+      expect(saved).not.toMatch(privateData);
+    }
+    await verifyStorage();
+    await go(page,"Tài khoản");
+    await main.getByRole("button",{name:"Đăng xuất"}).click();
+    await page.goBack();
+    await expect(page.getByRole("button",{name:"Đăng nhập",exact:true})).toBeVisible();
+    await verifyStorage();
+    const requests=trackApi(page);
+    if (sameAccount) await enterAccount(page, original);
+    else await enterAndAccept(page,provision("USER"));
+    await expect(main).toContainText("Xin chào Anh/Chị!");
+    await page.goBack();
+    await expect(main).toContainText("Chưa thể khôi phục");
+    await verifyStorage();
+    await page.goForward();
+    await verifyStorage();
+    await page.goBack();
+    await page.reload();
+    await expect(main).toContainText("Chưa thể khôi phục");
+    await verifyStorage();
+    await page.screenshot({path:sameAccount ? "test-results/review29-e5.png" : "test-results/review52-e5.png"});
+    await main.getByRole("button",{name:"Tra cứu mới"}).click();
+    for (const label of ["Từ khóa","Số hiệu văn bản","Lĩnh vực","Tình trạng hiệu lực"]) {
+      await expect(main.getByLabel(label)).toHaveValue("");
+    }
+    await expect(main.getByLabel("Ngày xét hiệu lực")).not.toHaveValue("2025-06-30");
+    expect(requests.filter(r=>/documents|messages/.test(r))).toEqual([]);
+  });
+}
 
 test("Revisit52 Back A rồi Forward B trước khi 201 về vẫn tiếp tục đúng B", async ({page}) => {
   await openUser(page);
@@ -1918,7 +1930,7 @@ test("Scope52 E4 không dùng lại khóa tin B khi chủ động hỏi cùng n�
     if (route.request().method() !== "POST") return route.continue();
     keys.push(route.request().headers()["idempotency-key"]);
     if (keys.length !== 1) return route.continue();
-    expect((await route.fetch()).status()).toBe(202);
+    expect((await route.fetch().catch(requestFailed)).status()).toBe(202);
     await route.abort();
   });
   await sendDuringCreation(page, async () => {
@@ -1928,7 +1940,7 @@ test("Scope52 E4 không dùng lại khóa tin B khi chủ động hỏi cùng n�
   await expect(page.getByRole("textbox", { name: "Câu hỏi" })).toBeEditable();
   expect(await selectedConversation(page)).toBe(a);
   await ask(page, "Nghỉ phép", "chưa thể kiểm tra căn cứ");
-  expect(keys).toHaveLength(2);
+  expect(keys.length).toBe(2);
   expect(keys.every(Boolean)).toBe(true);
   expect(new Set(keys).size).toBe(2);
 });
@@ -1964,3 +1976,106 @@ for (const retrySend of [false, true]) {
     expect(requests.filter(r => r.startsWith("POST ") && r.endsWith("/messages"))).toHaveLength(retrySend ? 2 : 1);
   });
 }
+
+test("29 · khôi phục đủ năm trường qua F5 chi tiết, danh sách, Back và menu",async ({page})=>{
+  await openUser(page);
+  const check = await openFilteredDocument(page);
+  await page.reload();
+  await expect(page.getByRole("main")).toContainText("Phiên bản 1");
+  await page.goBack();
+  await check();
+  await page.goForward();
+  await expect(page.getByRole("main")).toContainText("Phiên bản 1");
+  // Returning to the unchanged results must work even if new writes now fail.
+  await page.evaluate(()=>{
+    IDBObjectStore.prototype.put=()=>{throw new DOMException("QuotaExceededError");};
+  });
+  await page.getByRole("button",{name:"Quay lại kết quả"}).click();
+  await page.reload();
+  await check();
+  await go(page,"Tài khoản");
+  await go(page,"Tra cứu văn bản");
+  await check();
+});
+
+test("29 · hai thẻ bộ lọc độc lập, bản mã hỏng không được dùng",async ({page,context})=>{
+  await openUser(page);
+  const check = await openFilteredDocument(page);
+  const peer = await context.newPage();
+  await peer.goto("/#/documents");
+  const keyword = peer.getByLabel("Từ khóa");
+  await expect(keyword).toHaveValue("");
+  await keyword.fill("Bộ lọc thẻ khác");
+  await page.reload();
+  await expect(page.getByRole("main")).toContainText("Phiên bản 1");
+  await page.goBack();
+  await check();
+  await peer.reload();
+  await expect(keyword).toHaveValue("Bộ lọc thẻ khác");
+  const safe=await peer.evaluate(()=>new Promise<boolean>((resolve,reject)=>{
+    const db=indexedDB.open("ctu-session");
+    db.onsuccess=()=>{
+      const tx=db.result.transaction("items","readwrite");
+      const store=tx.objectStore("items");
+      const cursor=store.openCursor();
+      let encrypted=true, found=false;
+      cursor.onsuccess=()=>{
+        const entry=cursor.result;
+        if(!entry) return;
+        const v=entry.value;
+        encrypted &&= Object.keys(v).sort().join(",")==="ciphertext,iv" &&
+          v.iv instanceof Uint8Array && v.iv.length===12 && v.ciphertext instanceof ArrayBuffer;
+        if (String(entry.key).endsWith("/"+history.state.documentView)){
+          new Uint8Array(v.ciphertext)[0] ^= 1;
+          entry.update(v);
+          found=true;
+        }
+        entry.continue();
+      };
+      tx.oncomplete=()=>{
+        db.result.close();
+        resolve(found && encrypted && !JSON.stringify([location.href,history.state,localStorage,sessionStorage])
+          .match(/Bộ lọc thẻ khác|hội thảo|2025-06-30|Cơ sở vật chất/));
+      };
+      tx.onabort=()=>reject();
+    };
+  }));
+  expect(safe).toBe(true);
+  await peer.reload();
+  await expect(peer.getByRole("main")).toContainText("Chưa thể khôi phục");
+  await peer.getByRole("button",{name:"Tra cứu mới"}).click();
+  await expect(keyword).toHaveValue("");
+  await check();
+});
+
+test("29 · khóa mất mạng, thử đọc lại sau khi phục hồi và kho bị chặn",async ({page})=>{
+  await openUser(page);
+  const check = await openFilteredDocument(page);
+  await page.route("**/me/session-key",r=>r.abort("internetdisconnected"));
+  await page.reload();
+  await expect(page.getByRole("main")).toContainText("Chưa thể khôi phục");
+  await page.unroute("**/me/session-key");
+  await page.getByRole("button",{name:"Thử đọc lại"}).click();
+  await expect(page.getByRole("main")).toContainText("Phiên bản 1");
+  await page.goBack();
+  await check();
+  await page.addInitScript(()=>{IDBFactory.prototype.open=()=>{throw new DOMException("SecurityError");};});
+  await page.reload();
+  await expect(page.getByRole("main")).toContainText("Chưa thể khôi phục");
+  await page.getByRole("button",{name:"Tra cứu mới"}).click();
+  await expect(page.getByLabel("Từ khóa")).toHaveValue("");
+  await expect(page.getByRole("main")).toContainText("chỉ có trong thẻ này");
+});
+
+test("29 · sửa bộ lọc qua menu không ghi đè chi tiết cũ", async ({page})=>{
+  await openUser(page);
+  const check=await openFilteredDocument(page);
+  await go(page,"Tra cứu văn bản");
+  await page.getByLabel("Từ khóa").fill("Bộ lọc khác");
+  await page.goBack();
+  await expect(page.getByRole("main")).toContainText("Phiên bản 1");
+  await page.getByRole("button",{name:"Quay lại kết quả"}).click();
+  await check();
+  await page.reload();
+  await check();
+});

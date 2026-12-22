@@ -1,18 +1,7 @@
 import { expect, type Page } from "@playwright/test";
-import { provision, signInAndAccept, test, type TestRole } from "./browser";
+import { checkPreviewTraffic, provision, signInAndAccept, test, type TestRole } from "./browser";
 
-test.afterEach(async ({ page }) => {
-  const requests = await page.requests();
-  const traffic = requests.filter(request => {
-    const url = new URL(request.url());
-    return url.origin !== "https://localhost:9443" || url.pathname.startsWith("/api/") || request.method() !== "GET";
-  }).map(request => request.method() + " " + request.url().replace("https://localhost:9443", ""));
-  const refreshes = traffic.filter(entry => entry === "POST /api/v1/auth/refresh");
-  expect(refreshes.length).toBeLessThanOrEqual(requests.filter(request => request.isNavigationRequest()).length);
-  expect(traffic.filter(entry => ![
-    "GET /api/v1/me", "GET /api/v1/conversations", "POST /api/v1/auth/refresh",
-  ].includes(entry))).toEqual(["POST /api/v1/auth/login", "POST /api/v1/me/terms"]);
-});
+checkPreviewTraffic();
 
 function shot(page: Page, name: string) {
   return page.screenshot({ path: "test-results/legal-" + name + ".png", animations: "disabled" });
@@ -474,9 +463,9 @@ for (const [width, height] of [[320, 720], [390, 844], [768, 1024], [820, 1180],
 }
 
 test("53 · Lỗi tải mô-đun có lối thoát và thử lại", async ({ page }) => {
-  await signInAndAccept(page, provision("LEGAL_OFFICER"));
   const asset = /\/assets\/Legal-.*\.js$/;
   await page.route(asset, route => route.abort());
+  await signInAndAccept(page, provision("LEGAL_OFFICER"));
   await link(page, "Pháp chế").click();
   await expect(page.getByRole("alert")).toContainText("Không tải được khu vực pháp chế");
   await page.unroute(asset);

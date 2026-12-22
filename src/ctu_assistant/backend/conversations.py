@@ -140,6 +140,7 @@ def create(
                 (user.id, key),
             ).fetchone()
         assert row
+        identity.guard_write(db, user.id, user.login_session_id)
         return Conversation(**row)
 
 
@@ -254,7 +255,9 @@ def history(request: Request, user: Owner, conversation_id: UUID) -> list[Messag
         return messages
 
 
-def record_question(pool: identity.Pool, cipher: AESGCM, run: public.Run, key: bytes) -> UUID:
+def record_question(
+    pool: identity.Pool, cipher: AESGCM, run: public.Run, key: bytes, login_session_id: UUID
+) -> UUID:
     user, conversation_id, run_id = run.user_context, run.conversation_id, run.run_id
     with pool.connection() as db:
         if not db.execute(
@@ -279,6 +282,7 @@ def record_question(pool: identity.Pool, cipher: AESGCM, run: public.Run, key: b
             context = message_context(user.user_id, conversation_id, previous["run_id"], "user")
             if read(cipher, context, previous["content"]).text != run.question:
                 raise HTTPException(409, "Khóa gửi đã dùng cho câu hỏi khác.")
+            identity.guard_write(db, user.user_id, login_session_id)
             return UUID(str(previous["run_id"]))
         db.execute(
             """INSERT INTO app.runs (run_id, conversation_id, request_id, key_hash, as_of)
@@ -295,6 +299,7 @@ def record_question(pool: identity.Pool, cipher: AESGCM, run: public.Run, key: b
                WHERE user_id=%s AND conversation_id=%s""",
             (user.user_id, conversation_id),
         )
+        identity.guard_write(db, user.user_id, login_session_id)
     return run_id
 
 
@@ -328,7 +333,7 @@ class Runs:
         self.waiting: dict[UUID, tuple[UUID, asyncio.Event, float]] = {}
         self.pending_failures: dict[UUID, tuple[UUID, float | None, float]] = {}
 
-    async def submit(self, run: public.Run, key: bytes) -> UUID:
+    async def submit(self, run: public.Run, key: bytes, login_session_id: UUID) -> UUID:
         start = perf_counter()
         admission = self.admissions.setdefault(run.conversation_id, asyncio.Lock())
         async with admission:
@@ -338,7 +343,7 @@ class Runs:
             existing = None
             try:
                 existing = await run_in_threadpool(
-                    record_question, self.pool, self.cipher, run, key
+                    record_question, self.pool, self.cipher, run, key, login_session_id
                 )
             finally:
                 if existing != run.run_id:
@@ -404,15 +409,18 @@ class Runs:
     def expire(self, run_id: UUID) -> None:
         asyncio.get_running_loop().call_later(self.event_ttl, self.streams.pop, run_id, None)
 
-    def record_cancel(self, run_id: UUID, owner: UUID, progress: float | None) -> bool:
+    def record_cancel(
+        self, run_id: UUID, owner: identity.UserProfile, progress: float | None
+    ) -> bool:
         with self.pool.connection() as db:
             result = db.execute(
                 """UPDATE app.runs r SET execution='cancelled', first_progress_ms=%s,
                           duration_ms=EXTRACT(EPOCH FROM clock_timestamp()-started_at)*1000
                    FROM app.conversations c WHERE r.conversation_id=c.conversation_id
                    AND r.run_id=%s AND c.user_id=%s AND r.execution='running'""",
-                (progress, run_id, owner),
+                (progress, run_id, owner.id),
             )
+            identity.guard_write(db, owner.id, owner.login_session_id)
             return result.rowcount == 1
 
     def save(
@@ -494,8 +502,10 @@ class Runs:
             if stream.closed:
                 return
             if busy:
+                address = run.user_context.form_of_address
+                retry = "Vui lòng" if address == "Trung tính" else f"{address} vui lòng"
                 answer = public.Answer(
-                    "Hệ thống đang bận. Anh/Chị vui lòng thử lại sau.",
+                    f"Hệ thống đang bận. {retry} thử lại sau.",
                     "UNAVAILABLE",
                     "ctu-templates-v1",
                     busy,
@@ -567,11 +577,18 @@ async def send(
         request.state.request_id,
         uuid4(),
         conversation_id,
-        public.UserContext(user.id),
+        public.UserContext(
+            user.id,
+            position=user.position,
+            account_unit_id=user.unit.id if user.unit else None,
+            form_of_address=user.form_of_address,
+        ),
         body.question,
         datetime.now(timezone).date(),
     )
-    return Accepted(run_id=await runs.submit(run, identity.digest(idempotency_key)))
+    return Accepted(
+        run_id=await runs.submit(run, identity.digest(idempotency_key), user.login_session_id)
+    )
 
 
 @router.get("/runs/{run_id}", operation_id="getRun")
@@ -600,7 +617,7 @@ async def cancel(request: Request, user: Owner, run_id: UUID) -> RunInfo:
     if stream:
         async with stream.transition:
             if not stream.closed and await run_in_threadpool(
-                runs.record_cancel, run_id, user.id, stream.first_progress
+                runs.record_cancel, run_id, user, stream.first_progress
             ):
                 runs.cancel(run_id)
     return await run_in_threadpool(get_run, request, user, run_id)
@@ -627,8 +644,18 @@ def require_stream(
     operation_id="runEvents",
 )
 async def events(
+    request: Request,
+    user: Owner,
     subscription: Annotated[tuple[Stream, int], Depends(require_stream)],
 ) -> AsyncIterator[ServerSentEvent]:
     stream, after_id = subscription
+    pool: identity.Pool = request.app.state.pool
+
+    def active() -> bool:
+        with pool.connection() as db:
+            return identity.session_active(db, user.id, user.login_session_id)
+
     async for event in stream.subscribe(after_id):
+        if not await run_in_threadpool(active):
+            return
         yield event

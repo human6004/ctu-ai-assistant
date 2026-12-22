@@ -104,3 +104,7 @@ Xem [bản tổng nghiệm thu UI First](../reviews/ui-first-final-acceptance.md
 Tác giả chấp nhận việc phải đăng nhập lại nếu F5 sau khi server đã xoay refresh token nhưng trước khi trình duyệt nhận cookie mới. Giữ xoay token một lần, từ chối phát lại token cũ, giữ CSRF, cookie HttpOnly và Web Locks. Không thiết kế lại xác thực trong giai đoạn UI First.
 
 **Giới hạn trải nghiệm đã được chấp nhận. Lỗi mất phiên chưa được sửa.** Giữ follow-up để đánh giá khả năng tự khôi phục phiên khi triển khai [Ticket 29](29-cap-va-quan-ly-tai-khoan.md). Quyết định này không cho phép dùng lại refresh token đã tiêu thụ.
+
+### Tích hợp Ticket 29 · 22/12/2026
+
+Giữ từ chối cookie đã tiêu thụ khi F5 làm mất kết quả refresh. Không thêm thời gian dung sai. Phiên hợp lệ giữ cùng mã qua rotation. Đăng nhập lại có mã mới. Xem [kết quả 29](../evidence/29/README.md) và [ADR-0006](../../../docs/adr/0006-khoi-phuc-phien-web.md).

@@ -3,7 +3,7 @@ import "@fontsource/be-vietnam-pro/600.css";
 import "@fontsource/be-vietnam-pro/700.css";
 import "./tokens.css";
 import "./page.css";
-import { useEffect, useLayoutEffect, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { LoaderCircle } from "lucide-react";
 import { createRoot } from "react-dom/client";
 import { Account } from "../account/Account";
@@ -14,7 +14,7 @@ import { detectChannel, parsePreviewChannel, previewChannelSearch, readNativeBri
 import { uiPreview } from "./preview";
 import { Stars } from "./Stars";
 import { bindVisualViewport } from "./viewport";
-import { ProfileUnavailable, restore, Unauthorized, watchSession, type UserProfile } from "../transport/session";
+import { clearSession, observeAccess, ProfileUnavailable, restore, Unauthorized, watchSession, type UserProfile } from "../transport/session";
 
 function currentChannel() {
   return detectChannel({
@@ -41,34 +41,69 @@ function App() {
     return () => window.removeEventListener("popstate", visit, true);
   }, [signedOut]);
   useEffect(() => bindVisualViewport(document.documentElement), []);
+  const request = useRef(0);
   function resume(retry?: ProfileUnavailable) {
     setMessage(undefined);
     setUser(undefined);
-    restore(retry?.expected).then(setUser).catch((error: Error) => {
+    const ticket = ++request.current;
+    restore(retry?.expected).then(profile => {
+      if (ticket === request.current) setUser(profile);
+    }).catch((error: Error) => {
+      if (ticket !== request.current) return;
+      clearSession(error instanceof Unauthorized);
       if (error instanceof ProfileUnavailable) return setUser(error);
+      // Preserve opaque view references through a transient initial refresh failure.
+      const state = history.state;
+      if (!(error instanceof Unauthorized) && (state?.creationKey || state?.chatView || state?.documentView)) {
+        return setUser(new ProfileUnavailable(error.message));
+      }
       if (retry || !(error instanceof Unauthorized)) setMessage({ text: error.message, success: false });
       setUser(null);
     });
   }
   useEffect(() => {
     const unsubscribe = watchSession(signedIn => {
+      request.current++;
       resetLocationState();
       if (signedIn) resume();
       else {
         setMessage(undefined);
         setUser(null);
       }
-    });
+    }, handleFailure);
     resume();
     return unsubscribe;
   }, []);
   function exit(text: string, success = false) {
+    clearSession(true);
+    request.current++;
     resetLocationState();
     setMessage(text ? { text, success } : undefined);
     setUser(null);
   }
+  function handleFailure(error: ProfileUnavailable | Unauthorized) {
+    if (error instanceof Unauthorized) exit(error.message);
+    else {
+      request.current++;
+      clearSession(false);
+      setUser(error);
+    }
+  }
+  const sid = user && !(user instanceof ProfileUnavailable) && user.login_session_id;
+  useEffect(() => {
+    if (sid) return observeAccess(sid, handleFailure);
+  }, [sid]);
+  const ticket = request.current;
+  function update(next: UserProfile | ProfileUnavailable) {
+    if (request.current !== ticket) return;
+    if (next instanceof ProfileUnavailable) handleFailure(next);
+    else setUser(next);
+  }
+  const leave = (text: string, success?: boolean) => {
+    if (request.current === ticket) exit(text, success);
+  };
   if (user && !(user instanceof ProfileUnavailable) && user.terms_accepted_at) {
-    return <AppShell key={user.id} channel={channel} user={user} onChange={setUser} onExit={exit} />;
+    return <AppShell key={user.login_session_id} channel={channel} user={user} onChange={update} onExit={leave} />;
   }
   return (
     <main className="page" data-channel={channel}>
@@ -89,8 +124,8 @@ function App() {
               <p role="alert">{user.message}</p>
               <button className="primary" onClick={() => resume(user)}>Thử tải lại hồ sơ</button>
             </>
-          : user ? <Account key={user.id} user={user} onChange={setUser} onExit={exit} />
-          : <Login onLogin={next => { resetLocationState(); setUser(next); }} message={message} />}
+          : user ? <Account key={user.login_session_id} user={user} onChange={update} onExit={leave} />
+          : <Login onLogin={next => { if (ticket === request.current) { resetLocationState(); update(next); } }} message={message} />}
       </section>
     </main>
   );

@@ -2,7 +2,7 @@
 
 import asyncio
 import json
-from collections.abc import Iterator
+from collections.abc import AsyncIterator, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from datetime import date
@@ -19,6 +19,7 @@ import psycopg
 import pytest
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from fastapi import FastAPI, Request
+from fastapi.testclient import TestClient
 from psycopg.conninfo import make_conninfo
 from psycopg.rows import dict_row
 from psycopg_pool import ConnectionPool
@@ -29,12 +30,24 @@ from testcontainers.core.wait_strategies import LogMessageWaitStrategy
 
 from ctu_assistant.ai import public
 from ctu_assistant.ai.runtime import INTRO, Runtime
+from ctu_assistant.api import create_app
 from ctu_assistant.backend import conversations, identity
 from ctu_assistant.backend.events import Started, Stream
 from ctu_assistant.bootstrap import install
 
 PASSWORD = token_urlsafe(24)
 ORIGIN = "https://localhost:8443"
+
+
+def issue_sessions(db: psycopg.Connection[tuple[Any, ...]]) -> dict[UUID, UUID]:
+    db.execute("UPDATE app.users SET terms_accepted_at=now()")
+    return dict(
+        db.execute("""INSERT INTO app.sessions
+               (user_id,access_hash,refresh_hash,access_expires_at,refresh_expires_at)
+               SELECT id,sha256(id::text::bytea),sha256(id::text::bytea),
+               now()+interval '10 minutes',now()+interval '1 day' FROM app.users
+               RETURNING user_id,login_session_id""").fetchall()
+    )
 
 
 @pytest.fixture(scope="module")
@@ -54,6 +67,7 @@ def stack() -> Iterator[tuple[str, str, DockerContainer]]:
             .with_network_aliases("api")
             .with_env("TEST_PASSWORD", secret)
             .with_env("TEST_KEY", token_bytes(32).hex())
+            .with_env("TEST_SESSION_KEY", token_bytes(32).hex())
             .with_volume_mapping(Path("tests/fakes").resolve(), "/test")
             .with_command("uvicorn service:app --app-dir /test --host 0.0.0.0 --no-access-log")
             .waiting_for(LogMessageWaitStrategy("Uvicorn running"))
@@ -96,7 +110,7 @@ def sign_in(web: http.Client, owner: str, role: str) -> None:
 
 def create(web: http.Client) -> str:
     response = web.post("conversations", json={}, headers={"Idempotency-Key": token_urlsafe()})
-    assert response.status_code == 201, response.text
+    assert response.status_code == 201
     return str(response.json()["conversation_id"])
 
 
@@ -175,7 +189,7 @@ def events(
 ) -> list[dict[str, Any]]:
     headers = {"Last-Event-ID": last_event_id} if last_event_id is not None else {}
     response = web.get(f"runs/{run_id}/events", headers=headers)
-    assert response.status_code == 200, response.text
+    assert response.status_code == 200
     assert response.headers["content-type"].startswith("text/event-stream")
     items = []
     for block in response.text.replace("\r\n", "\n").split("\n\n"):
@@ -574,6 +588,7 @@ def test_mark_failed_crash_and_cancel_do_not_leak_timers_or_break_taskgroup() ->
             ).fetchone()
             assert c1 and c2
             cid1, cid2 = c1[0], c2[0]
+            sessions = issue_sessions(db)
 
         async def exercise() -> None:
             cipher = AESGCM(token_bytes(32))
@@ -627,8 +642,8 @@ def test_mark_failed_crash_and_cancel_do_not_leak_timers_or_break_taskgroup() ->
                         "Xin chào",
                         date.today(),
                     )
-                    await runs.submit(r1, identity.digest("k1"))
-                    await runs.submit(r2, identity.digest("k2"))
+                    await runs.submit(r1, identity.digest("k1"), sessions[user1])
+                    await runs.submit(r2, identity.digest("k2"), sessions[user2])
 
                     # R1 fails in both save() and mark_failed(), must still emit error and NOT crash R2!
                     r1_events = []
@@ -674,7 +689,7 @@ def test_mark_failed_crash_and_cancel_do_not_leak_timers_or_break_taskgroup() ->
                         date.today(),
                     )
                     gate.clear()
-                    await runs.submit(cancel_run, identity.digest("k-cancel"))
+                    await runs.submit(cancel_run, identity.digest("k-cancel"), sessions[user1])
                     cancel_stream = runs.streams[cancel_run.run_id]
                     # Cancel the producer directly via a standalone produce call on a fresh stream.
                     direct_run = public.Run(
@@ -686,7 +701,7 @@ def test_mark_failed_crash_and_cancel_do_not_leak_timers_or_break_taskgroup() ->
                         date.today(),
                     )
                     conversations.record_question(
-                        pool, cipher, direct_run, identity.digest("k-direct")
+                        pool, cipher, direct_run, identity.digest("k-direct"), sessions[user1]
                     )
                     direct_stream = Stream()
                     direct_stream.emit(Started(run_id=direct_run.run_id))
@@ -739,15 +754,16 @@ def test_two_users_submit_concurrently_without_global_lock(monkeypatch: pytest.M
             ).fetchone()
             assert c1 and c2
             cid1, cid2 = c1[0], c2[0]
+            sessions = issue_sessions(db)
 
         entered = ThreadEvent()
         release = ThreadEvent()
         real_record = conversations.record_question
 
         def blocking_record(
-            pool: identity.Pool, cipher: AESGCM, run: public.Run, key: bytes
+            pool: identity.Pool, cipher: AESGCM, run: public.Run, key: bytes, login_session_id: UUID
         ) -> UUID:
-            result = real_record(pool, cipher, run, key)
+            result = real_record(pool, cipher, run, key, login_session_id)
             if run.conversation_id == cid1:
                 entered.set()
                 assert release.wait(timeout=5)
@@ -778,11 +794,13 @@ def test_two_users_submit_concurrently_without_global_lock(monkeypatch: pytest.M
                         "Xin chào",
                         date.today(),
                     )
-                    first = asyncio.create_task(runs.submit(r1, identity.digest("u1")))
+                    first = asyncio.create_task(
+                        runs.submit(r1, identity.digest("u1"), sessions[user1])
+                    )
                     await asyncio.to_thread(entered.wait, 5)
                     # User 2 must not be blocked while User 1 is paused inside DB admission.
                     second_id = await asyncio.wait_for(
-                        runs.submit(r2, identity.digest("u2")), timeout=2
+                        runs.submit(r2, identity.digest("u2"), sessions[user2]), timeout=2
                     )
                     assert second_id == r2.run_id
                     # Reconcile can see the commit before the submitting thread returns.
@@ -790,7 +808,15 @@ def test_two_users_submit_concurrently_without_global_lock(monkeypatch: pytest.M
                     app.state.pool = pool
                     app.state.runs = runs
                     owner = identity.UserProfile(
-                        id=user1, email="admin@example.org", role="ADMIN", terms_accepted_at=None
+                        id=user1,
+                        email="admin@example.org",
+                        role="ADMIN",
+                        terms_accepted_at=None,
+                        login_session_id=sessions[user1],
+                        unit=None,
+                        position=None,
+                        form_of_address="Anh/Chị",
+                        version=1,
                     )
                     request = Request({"type": "http", "app": app})
                     try:
@@ -809,7 +835,7 @@ def test_two_users_submit_concurrently_without_global_lock(monkeypatch: pytest.M
                     pending = public.Run(
                         str(uuid4()), uuid4(), cid1, public.UserContext(user1), "Hi", date.today()
                     )
-                    await runs.submit(pending, identity.digest("pending"))
+                    await runs.submit(pending, identity.digest("pending"), sessions[user1])
                     runs.cancel(pending.run_id)
                     await asyncio.sleep(0)
                     assert pending.run_id not in runs.waiting
@@ -1272,3 +1298,129 @@ def test_read_receipts_during_and_after_commit_without_post_replay(
             (cid,),
         ).fetchone() == (1, 1, 1)
         assert model_count(api) == before + 1
+
+
+def test_sse_ends_on_revocation_without_cancelling_run(
+    web: http.Client, stack: tuple[str, str, DockerContainer]
+) -> None:
+    url, _, _ = stack
+    email = web.get("me").json()["email"]
+    run = ask(web, create(web), "Chào bạn").json()["run_id"]
+    with browser(url) as peer:
+        peer.headers["Authorization"] = web.headers["Authorization"]
+        with web.stream("GET", f"runs/{run}/events") as response:
+            seen = []
+            for line in response.iter_lines():
+                if not line.startswith("data: "):
+                    continue
+                item = json.loads(line[6:])
+                seen.append(item["event"])
+                if item.get("stage") == "generating":
+                    assert peer.post("auth/logout").status_code == 204
+            assert "progress" in seen
+            assert not {"heartbeat", "answer.delta", "run.completed"}.intersection(seen)
+    assert web.get(f"runs/{run}/events").status_code == 401
+    logged = web.post("auth/login", json={"email": email, "password": PASSWORD})
+    web.headers["Authorization"] = "Bearer " + logged.json()["access_token"]
+    for _ in range(50):
+        result = web.get(f"runs/{run}").json()
+        if result["execution"] != "running":
+            break
+        sleep(0.1)
+    assert result["execution"] == "completed"
+
+
+def test_runtime_receives_distinct_account_only_hints(monkeypatch: pytest.MonkeyPatch) -> None:
+    observed: list[public.UserContext] = []
+    original = Runtime.start_run
+
+    async def capture(
+        self: Runtime, run: public.Run
+    ) -> AsyncIterator[public.Stage | public.Answer]:
+        observed.append(run.user_context)
+        async for event in original(self, run):
+            yield event
+
+    monkeypatch.setattr(Runtime, "start_run", capture)
+    with PostgresContainer("postgres:17.11-bookworm", driver=None) as pg:
+        owner = pg.get_connection_url()
+        password = token_urlsafe()
+        install(owner, password, "admin@example.org", PASSWORD)
+        app = create_app(
+            make_conninfo(owner, user="ctu_api", password=password),
+            message_key=token_bytes(32),
+            session_key=token_bytes(32),
+        )
+        with TestClient(
+            app, base_url=ORIGIN + "/api/v1/", headers={"Origin": ORIGIN, "X-CTU-Client": "web"}
+        ) as client:
+            expected = []
+            for i in range(2):
+                email = f"person{i}@example.org"
+                with psycopg.connect(owner) as db:
+                    row = db.execute(
+                        """WITH unit AS (
+                        INSERT INTO app.account_units(name,normalized_name) VALUES (%s,%s) RETURNING id)
+                        INSERT INTO app.users(email,password_hash,role,unit_id,position,
+                                              terms_accepted_at,form_of_address)
+                        SELECT %s,password_hash,'USER',unit.id,%s,now(),%s FROM app.users CROSS JOIN unit
+                        WHERE role='ADMIN' RETURNING id,unit_id""",
+                        (
+                            f"Unit{i}",
+                            f"unit{i}",
+                            email,
+                            f"Job{i}",
+                            "Thầy/Cô" if i else "Trung tính",
+                        ),
+                    ).fetchone()
+                    assert row
+                    expected.append((row[0], row[1], f"Job{i}"))
+                logged = client.post("auth/login", json={"email": email, "password": PASSWORD})
+                client.headers["Authorization"] = "Bearer " + logged.json()["access_token"]
+                headers = {"Idempotency-Key": "create"}
+                cid = client.post("conversations", headers=headers, json={}).json()[
+                    "conversation_id"
+                ]
+                path = f"conversations/{cid}/messages"
+                body = {"question": "Xin chào"}
+                headers = {"Idempotency-Key": "ask"}
+                forged = client.post(
+                    path, headers=headers, json={**body, "user_context": {"position": "Fake"}}
+                )
+                assert forged.status_code == 422
+                run = client.post(path, headers=headers, json=body).json()["run_id"]
+                stream = client.get(f"runs/{run}/events")
+                assert stream.status_code == 200
+                greeting = "Xin chào Thầy/Cô!" if i else "Xin chào!"
+                assert greeting in stream.text
+                assert greeting in client.get(path).json()[-1]["text"]
+            assert [(u.user_id, u.account_unit_id, u.position) for u in observed] == expected
+            assert all(u.org_id is None for u in observed)
+
+
+def test_pending_message_cannot_commit_after_logout(
+    web: http.Client, stack: tuple[str, str, DockerContainer]
+) -> None:
+    url, owner, _ = stack
+    cid = create(web)
+    with (
+        browser(url) as peer,
+        ThreadPoolExecutor(max_workers=1) as pool,
+        psycopg.connect(owner) as db,
+    ):
+        peer.headers["Authorization"] = web.headers["Authorization"]
+        db.execute("SELECT 1 FROM app.conversations WHERE conversation_id=%s FOR UPDATE", (cid,))
+        send = pool.submit(ask, peer, cid, "Xin chào")
+        for _ in range(100):
+            if db.execute(
+                "SELECT 1 FROM pg_stat_activity WHERE pg_backend_pid() = ANY(pg_blocking_pids(pid))"
+            ).fetchone():
+                break
+            db.execute("SELECT pg_stat_clear_snapshot()")
+            sleep(0.02)
+        else:
+            pytest.fail("Message did not reach admission")
+        assert web.post("auth/logout").status_code == 204
+        db.commit()
+        assert send.result().status_code == 401
+        assert not db.execute("SELECT 1 FROM app.runs WHERE conversation_id=%s", (cid,)).fetchone()

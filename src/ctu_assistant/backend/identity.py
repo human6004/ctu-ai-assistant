@@ -1,3 +1,4 @@
+from base64 import b64encode
 from datetime import datetime
 from hashlib import sha256
 from secrets import token_urlsafe
@@ -6,6 +7,8 @@ from uuid import UUID
 
 from argon2 import PasswordHasher
 from argon2.exceptions import VerifyMismatchError
+from cryptography.hazmat.primitives import hashes
+from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from fastapi.security.utils import get_authorization_scheme_param
@@ -64,10 +67,30 @@ class PasswordChange(BaseModel):
     new_password: SecretStr = Field(min_length=MIN_NEW_PASSWORD, max_length=MAX_PASSWORD)
 
 
+type Address = Literal["Anh/Chị", "Thầy/Cô", "Trung tính"]
+type Role = Literal["ADMIN", "LEGAL_OFFICER", "USER"]
+
+
+class AccountUnit(BaseModel):
+    id: UUID
+    name: str
+    account_only: Literal[True]
+
+
+class SessionKey(BaseModel):
+    login_session_id: UUID
+    key: str
+
+
 class UserProfile(BaseModel):
+    login_session_id: UUID
+    unit: AccountUnit | None
+    position: str | None
+    form_of_address: Address
+    version: int
     id: UUID
     email: str
-    role: Literal["ADMIN", "LEGAL_OFFICER", "USER"]
+    role: Role
     terms_accepted_at: datetime | None
 
 
@@ -110,35 +133,84 @@ def verify_password(
     db.execute("DELETE FROM app.rate_limits WHERE bucket = %s", (key,))
 
 
-def session_profile(db: DB, token: str) -> UserProfile | None:
+PROFILE_COLUMNS = """
+    u.id, u.email, u.role, u.version, u.position,
+    CASE WHEN a.id IS NOT NULL THEN
+        json_build_object('id', a.id, 'name', a.name, 'account_only', true) END AS unit"""
+
+
+def session_profile(db: DB, token: str, *, lock: bool = False) -> UserProfile | None:
     row = db.execute(
-        """SELECT u.id, u.email, u.role, u.terms_accepted_at
-           FROM app.sessions s JOIN app.users u ON u.id = s.user_id
-           WHERE s.access_hash = %s AND s.access_expires_at > now()""",
+        f"""SELECT {PROFILE_COLUMNS}, s.login_session_id, u.terms_accepted_at, u.form_of_address
+           FROM app.users u JOIN app.sessions s ON u.id = s.user_id
+           LEFT JOIN app.account_units a ON a.id = u.unit_id
+           WHERE NOT u.locked AND s.access_hash = %s AND s.access_expires_at > clock_timestamp()"""
+        + (" FOR UPDATE OF u,s" if lock else ""),
         (digest(token),),
     ).fetchone()
     return UserProfile(**row) if row else None
 
 
+def session_active(db: DB, user_id: UUID, login_session_id: UUID, *, lock: bool = False) -> bool:
+    return (
+        db.execute(
+            """SELECT 1 FROM app.users u JOIN app.sessions s ON u.id=s.user_id
+        WHERE u.id=%s AND s.login_session_id=%s AND NOT u.locked AND u.terms_accepted_at IS NOT NULL
+          AND s.access_expires_at>clock_timestamp() AND s.refresh_expires_at>clock_timestamp()"""
+            + (" FOR SHARE OF u,s" if lock else ""),
+            (user_id, login_session_id),
+        ).fetchone()
+        is not None
+    )
+
+
+def guard_write(db: DB, user_id: UUID, login_session_id: UUID) -> None:
+    # Check after any wait on the destination. Revocation rolls back this whole write.
+    if not session_active(db, user_id, login_session_id, lock=True):
+        raise HTTPException(401, "Phiên đăng nhập đã thay đổi.")
+
+
 def authenticated(
-    db: DB, credentials: HTTPAuthorizationCredentials | None, request: Request
+    db: DB,
+    credentials: HTTPAuthorizationCredentials | None,
+    request: Request,
+    *,
+    lock: bool = False,
 ) -> UserProfile:
     user = session_profile(db, credentials.credentials) if credentials else None
     if not user:
         raise HTTPException(401, "Phiên đăng nhập không hợp lệ hoặc đã hết hạn.")
     request.state.actor = user.id
     check_account(db, user.email, request.app.state.limits)
+    if lock and credentials:
+        db.commit()  # Count rejected requests even when the business transaction rolls back.
+        user = session_profile(db, credentials.credentials, lock=True)
+        if not user:
+            raise HTTPException(401, "Phiên đăng nhập đã thay đổi.")
     return user
 
 
-def issue_session(db: DB, user_id: UUID, response: Response) -> Token:
+def issue_session(
+    db: DB, user_id: UUID, response: Response, *, previous: bytes | None = None
+) -> Token:
     access, refresh = token_urlsafe(), token_urlsafe()
-    db.execute(
-        """INSERT INTO app.sessions
-           (access_hash, user_id, access_expires_at, refresh_hash, refresh_expires_at)
-           VALUES (%s, %s, now() + interval '10 minutes', %s, now() + make_interval(secs => %s))""",
-        (digest(access), user_id, digest(refresh), REFRESH_SECONDS),
-    )
+    if previous is None:
+        db.execute(
+            """INSERT INTO app.sessions
+               (access_hash,user_id,access_expires_at,refresh_hash,refresh_expires_at)
+               VALUES (%s,%s,now()+interval '10 minutes',%s,now()+make_interval(secs => %s))""",
+            (digest(access), user_id, digest(refresh), REFRESH_SECONDS),
+        )
+    else:
+        # Rotate in place. A concurrent logout can still delete the original login by UUID.
+        rotated = db.execute(
+            """UPDATE app.sessions SET access_hash=%s,access_expires_at=now()+interval '10 minutes',
+               refresh_hash=%s,refresh_expires_at=now()+make_interval(secs => %s)
+               WHERE user_id=%s AND refresh_hash=%s AND refresh_expires_at>clock_timestamp()""",
+            (digest(access), digest(refresh), REFRESH_SECONDS, user_id, previous),
+        )
+        if not rotated.rowcount:
+            raise HTTPException(401, "Phiên đã hết hạn. Vui lòng đăng nhập lại.")
     response.set_cookie(
         COOKIE, refresh, max_age=REFRESH_SECONDS, httponly=True, secure=True, samesite="strict"
     )
@@ -152,9 +224,14 @@ def login(request: Request, response: Response, body: Credentials) -> Token:
         limits: Limits = request.app.state.limits
         email = body.email.lower()
         request.state.login_email = email
+        # A concurrent refresh can replace the cookie while login waits on the account.
+        previous = db.execute(
+            "SELECT login_session_id FROM app.sessions WHERE refresh_hash=%s",
+            (digest(request.cookies.get(COOKIE, "")),),
+        ).fetchone()
         check_account(db, email, limits)
         user = db.execute(
-            "SELECT id, password_hash FROM app.users WHERE email = %s FOR UPDATE",
+            "SELECT id, password_hash FROM app.users WHERE email = %s AND NOT locked FOR UPDATE",
             (email,),
         ).fetchone()
         verify_password(
@@ -167,8 +244,8 @@ def login(request: Request, response: Response, body: Credentials) -> Token:
         )
         assert user
         db.execute(
-            "DELETE FROM app.sessions WHERE refresh_expires_at <= now() OR refresh_hash = %s",
-            (digest(request.cookies.get(COOKIE, "")),),
+            "DELETE FROM app.sessions WHERE refresh_expires_at <= now() OR login_session_id=%s",
+            (previous["login_session_id"] if previous else None,),
         )
         audit.record(
             db,
@@ -187,21 +264,19 @@ def refresh(request: Request, response: Response) -> Token:
     with pool.connection() as db:
         cookie_hash = digest(request.cookies.get(COOKIE, ""))
         user = db.execute(
-            """SELECT u.email FROM app.sessions s JOIN app.users u ON u.id = s.user_id
+            """SELECT u.email,u.id FROM app.users u JOIN app.sessions s ON u.id = s.user_id
                WHERE s.refresh_hash = %s""",
             (cookie_hash,),
         ).fetchone()
-        if user:
-            check_account(db, user["email"], request.app.state.limits)
-        # One transaction consumes the old cookie and issues its replacement.
-        old = db.execute(
-            """DELETE FROM app.sessions WHERE refresh_hash = %s AND refresh_expires_at > now()
-               RETURNING user_id""",
-            (cookie_hash,),
-        ).fetchone()
-        if not old:
-            raise HTTPException(401, "Phiên đã hết hạn. Vui lòng đăng nhập lại.")
-        return issue_session(db, old["user_id"], response)
+        denied = HTTPException(401, "Phiên đã hết hạn. Vui lòng đăng nhập lại.")
+        if not user:
+            raise denied
+        check_account(db, user["email"], request.app.state.limits)
+        if not db.execute(
+            "SELECT id FROM app.users WHERE id=%s AND NOT locked FOR UPDATE", (user["id"],)
+        ).fetchone():
+            raise denied
+        return issue_session(db, user["id"], response, previous=cookie_hash)
 
 
 @router.post("/auth/logout", status_code=204, operation_id="logout")
@@ -210,19 +285,22 @@ def logout(request: Request, response: Response, credentials: Bearer) -> None:
     pool: Pool = request.app.state.pool
     with pool.connection() as db:
         cookie = request.cookies.get(COOKIE)
-        if credentials:
-            # Access belongs to this tab. The cookie may have changed in a different tab.
-            removed = db.execute(
-                """DELETE FROM app.sessions WHERE access_hash = %s
-                   AND (%s OR refresh_hash = %s)""",
-                (digest(credentials.credentials), not cookie, digest(cookie or "")),
-            )
-            if not removed.rowcount:
-                raise HTTPException(401, "Phiên đăng nhập đã thay đổi.")
-        elif cookie:
-            db.execute("DELETE FROM app.sessions WHERE refresh_hash = %s", (digest(cookie),))
-        else:
+        if not credentials and not cookie:
             raise HTTPException(401, "Chưa đăng nhập.")
+        # Bind both presented credentials to one login, even if rotation holds the row lock.
+        removed = db.execute(
+            """DELETE FROM app.sessions WHERE login_session_id=(
+                  SELECT login_session_id FROM app.sessions
+                  WHERE (%s OR access_hash=%s) AND (%s OR refresh_hash=%s))""",
+            (
+                not credentials,
+                digest(credentials.credentials if credentials else ""),
+                not cookie,
+                digest(cookie or ""),
+            ),
+        )
+        if not removed.rowcount:
+            raise HTTPException(401, "Phiên đăng nhập đã thay đổi.")
     response.delete_cookie(COOKIE, httponly=True, secure=True, samesite="strict")
 
 
@@ -240,20 +318,42 @@ def require_consent(user: Annotated[UserProfile, Depends(profile)]) -> UserProfi
     return user
 
 
+@router.get("/me/session-key", operation_id="getSessionKey")
+def session_key(request: Request, credentials: Bearer) -> SessionKey:
+    pool: Pool = request.app.state.pool
+    with pool.connection() as db:
+        user = require_consent(authenticated(db, credentials, request, lock=True))
+        if not db.execute(
+            """SELECT 1 FROM app.sessions WHERE login_session_id=%s
+                           AND refresh_hash=%s AND refresh_expires_at > clock_timestamp()""",
+            (user.login_session_id, digest(request.cookies.get(COOKIE, ""))),
+        ).fetchone():
+            raise HTTPException(401, "Phiên đăng nhập đã thay đổi.")
+        info = b"ctu:web-session:v1:" + user.id.bytes + user.login_session_id.bytes
+        key = HKDF(algorithm=hashes.SHA256(), length=32, salt=None, info=info).derive(
+            request.app.state.session_key
+        )
+        return SessionKey(
+            login_session_id=user.login_session_id, key=b64encode(key).decode("ascii")
+        )
+
+
 @router.post("/me/terms", operation_id="acceptTerms")
 def accept_terms(request: Request, credentials: Bearer, body: Acceptance) -> UserProfile:
     pool: Pool = request.app.state.pool
     with pool.connection() as db:
-        user = authenticated(db, credentials, request)
+        user = authenticated(db, credentials, request, lock=True)
         if not body.accepted:
             db.commit()  # Only quota counters have changed.
             raise HTTPException(422, "Cần xác nhận đồng ý.")
         row = db.execute(
-            """UPDATE app.users SET terms_accepted_at = coalesce(terms_accepted_at, now())
-               WHERE id = %s RETURNING terms_accepted_at""",
+            """UPDATE app.users SET terms_accepted_at = coalesce(terms_accepted_at, now()),
+               version=version + (terms_accepted_at IS NULL)::integer
+               WHERE id = %s RETURNING terms_accepted_at,version""",
             (user.id,),
         ).fetchone()
         assert row
+        user.version = row["version"]
         user.terms_accepted_at = row["terms_accepted_at"]
         return user
 
@@ -264,7 +364,7 @@ def change_password(
 ) -> None:
     pool: Pool = request.app.state.pool
     with pool.connection() as db:
-        user = authenticated(db, credentials, request)
+        user = authenticated(db, credentials, request, lock=True)
         row = db.execute(
             "SELECT password_hash FROM app.users WHERE id = %s FOR UPDATE", (user.id,)
         ).fetchone()
@@ -280,7 +380,7 @@ def change_password(
             db.commit()  # Keep rate limits without writing a new password.
             raise HTTPException(422, "Mật khẩu mới phải khác mật khẩu hiện tại.")
         db.execute(
-            "UPDATE app.users SET password_hash = %s WHERE id = %s",
+            "UPDATE app.users SET password_hash = %s, version=version+1 WHERE id = %s",
             (hasher.hash(body.new_password.get_secret_value()), user.id),
         )
         db.execute("DELETE FROM app.sessions WHERE user_id = %s", (user.id,))
@@ -295,12 +395,16 @@ def audit_failure(request: Request, action: str) -> None:
     pool: Pool = request.app.state.pool
     actor = getattr(request.state, "actor", None)
     with pool.connection() as db:
-        if not actor and action == AUDITED[PASSWORD_PATH]:
+        if not actor and action != AUDITED[LOGIN_PATH]:
             scheme, bearer = get_authorization_scheme_param(request.headers.get("authorization"))
             if scheme.lower() == "bearer" and bearer:
                 user = session_profile(db, bearer)
                 actor = user.id if user else None
-        target = actor
+        target = (
+            actor
+            if action in {AUDITED[PASSWORD_PATH], "update_preferences"}
+            else getattr(request.state, "target", None)
+        )
         if email := getattr(request.state, "login_email", None):
             owner = db.execute("SELECT id FROM app.users WHERE email = %s", (email,)).fetchone()
             target = owner["id"] if owner else None

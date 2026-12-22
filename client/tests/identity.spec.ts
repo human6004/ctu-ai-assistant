@@ -1,5 +1,5 @@
 import { expect, type Page } from "@playwright/test";
-import { enterAccount, password, provision, signIn, signInAndAccept, test } from "./browser";
+import { requestFailed, fillPassword, enterAccount, password, provision, signIn, signInAndAccept, test } from "./browser";
 
 async function openProfile(page: Page) {
   if ((page.viewportSize()?.width ?? 1280) <= 900) {
@@ -61,8 +61,8 @@ test("Chỉ lưu đồng ý sau xác nhận, khôi phục hồ sơ và đăng xu
   await openProfile(page);
   await expect(page.getByRole("dialog").getByText(email)).toBeVisible();
   await page.screenshot({ path: "test-results/profile.png", fullPage: true, animations: "disabled" });
-  const storage = await page.evaluate(() => [localStorage.length, sessionStorage.length, document.cookie]);
-  expect(storage).toEqual([0, 0, ""]);
+  const storage = await page.evaluate(() => [localStorage.length, sessionStorage.length, document.cookie.length]);
+  expect(storage).toEqual([0, 0, 0]);
   const [cookie] = await page.context().cookies();
   expect(cookie.httpOnly && cookie.secure && cookie.sameSite === "Strict").toBe(true);
   await page.getByRole("button", { name: "Đăng xuất" }).click();
@@ -93,11 +93,11 @@ test("Đổi mật khẩu, chấm dứt phiên và dùng mật khẩu mới", as
   }
   const replacement = crypto.randomUUID();
   await current.fill("incorrect");
-  await page.getByLabel("Mật khẩu mới", { exact: true }).fill(replacement);
-  await page.getByLabel("Xác nhận mật khẩu mới", { exact: true }).fill(replacement);
+  await fillPassword(page.getByLabel("Mật khẩu mới", { exact: true }), replacement);
+  await fillPassword(page.getByLabel("Xác nhận mật khẩu mới", { exact: true }), replacement);
   await page.getByRole("button", { name: "Lưu mật khẩu" }).click();
   await expect(page.getByRole("alert")).toHaveText("Mật khẩu hiện tại không đúng.");
-  await current.fill(password);
+  await fillPassword(current, password);
   await page.getByRole("button", { name: "Lưu mật khẩu" }).click();
   await expect(signIn(page)).toBeVisible();
   await expect(signIn(other)).toBeVisible();
@@ -114,7 +114,7 @@ test("Proxy trả lỗi có mã yêu cầu khi nội dung quá lớn", async ({ 
   const response = await request.post("/api/v1/auth/login", {
     headers: { Origin: "https://localhost:9443", "X-CTU-Client": "web" },
     data: { email, password: "x".repeat(17000) },
-  });
+  }).catch(requestFailed);
   expect(response.status()).toBe(413);
   expect(response.headers()["content-type"]).toContain("application/problem+json");
   const problem = await response.json();
@@ -235,7 +235,7 @@ for (const role of ["USER", "LEGAL_OFFICER", "ADMIN"] as const) {
     await page.reload();
     const first = await held;
     // Separate cookie jar: the server rotates, but the old document never gets Set-Cookie.
-    const rotated = await request.fetch(first, { headers: await first.allHeaders() });
+    const rotated = await request.fetch(first, { headers: await first.allHeaders() }).catch(requestFailed);
     expect(rotated.status()).toBe(200);
     expect(Boolean(rotated.headers()["set-cookie"])).toBe(true);
     expect((await context.cookies())[0].value === original.value).toBe(true);
@@ -305,7 +305,7 @@ for (const failure of ["offline", "429"]) {
     const other = await context.request.post("/api/v1/auth/login", {
       headers: { Origin: "https://localhost:9443", "X-CTU-Client": "web" },
       data: { email: provision(), password },
-    });
+    }).catch(requestFailed);
     expect(other.status()).toBe(200);
     await failOnce(page, "me", failure);
     await agree.click();

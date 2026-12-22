@@ -2,6 +2,7 @@ import asyncio
 import re
 import unicodedata
 from collections.abc import AsyncIterator
+from dataclasses import replace
 from typing import Any, Literal, TypedDict
 from uuid import UUID
 
@@ -60,6 +61,17 @@ async def understand(state: State) -> State:
     ):
         return {"route": "outside"}
     return {"route": "source"}
+
+
+def address_template(text: str, address: str) -> str:
+    """Render approved templates only, never source text or a model draft."""
+    if address == "Trung tính":
+        return (
+            text.replace("Xin chào Anh/Chị!", "Xin chào!")
+            .replace("Anh/Chị có thể", "Có thể")
+            .replace("Anh/Chị vui lòng", "Vui lòng")
+        )
+    return text.replace("Anh/Chị", address)
 
 
 def route_of(state: State) -> Literal["meta", "outside", "source"]:
@@ -140,6 +152,15 @@ class Runtime:
             ):
                 if isinstance(event, dict):
                     raise TypeError("Sự kiện không hợp lệ.")
+                if isinstance(event, Answer) and event.text in (
+                    INTRO,
+                    NO_SOURCE,
+                    UNAVAILABLE_MODEL,
+                    UNVERIFIED,
+                ):
+                    event = replace(
+                        event, text=address_template(event.text, run.user_context.form_of_address)
+                    )
                 yield event
         finally:
             self.active.pop(run.run_id, None)

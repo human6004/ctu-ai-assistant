@@ -1,5 +1,5 @@
 import { expect, type Page } from "@playwright/test";
-import { enterAccount, password, provision, signIn, signInAndAccept, test } from "./browser";
+import { requestFailed, enterAccount, password, provision, signIn, signInAndAccept, test } from "./browser";
 
 const input = (page: Page) => page.getByRole("textbox", { name: "Câu hỏi" });
 const thread = (page: Page) => page.getByRole("log", { name: "Tin nhắn" });
@@ -20,7 +20,7 @@ test("Hỏi, nhận SSE và đọc lại đúng hội thoại", async ({ page, e
   await input(page).press("Enter");
   const response = await sse;
   expect(response.headers()["content-type"]).toContain("text/event-stream");
-  expect(await response.request().headerValue("authorization")).toMatch(/^Bearer /);
+  expect(/^Bearer /.test(await response.request().headerValue("authorization") ?? "")).toBe(true);
   await expect(thread(page)).toContainText("Đại học Cần Thơ");
   await input(page).fill("Tôi được nghỉ phép bao nhiêu ngày?");
   await page.getByRole("button", { name: "Gửi câu hỏi" }).click();
@@ -82,7 +82,7 @@ test("Mất SSE chỉ tải lại lịch sử, không gửi lại câu hỏi", a
     if (request.method() === "POST" && request.url().endsWith("/messages")) posts.push(request.url());
   });
   await page.route("**/runs/*/events", async route => {
-    await route.fetch();
+    await route.fetch().catch(requestFailed);
     await route.abort();
   });
   await input(page).fill("Trợ lý làm được gì?");
@@ -102,7 +102,7 @@ test("Gửi lại sau khi mất phản hồi 202 giữ cùng khóa và chỉ m�
     if (route.request().method() !== "POST") return route.continue();
     keys.push(route.request().headers()["idempotency-key"]);
     if (keys.length !== 1) return route.continue();
-    expect((await route.fetch()).status()).toBe(202);
+    expect((await route.fetch().catch(requestFailed)).status()).toBe(202);
     await route.abort();
   });
   await input(page).fill("Xin chào");
@@ -112,7 +112,7 @@ test("Gửi lại sau khi mất phản hồi 202 giữ cùng khóa và chỉ m�
   await input(page).press("Enter");
   await expect(thread(page)).toContainText("Đại học Cần Thơ");
   expect(keys[0]).toBeTruthy();
-  expect(keys).toEqual([keys[0], keys[0]]);
+  expect(keys.length === 2 && keys[0] === keys[1]).toBe(true);
   await page.reload();
   await expect(thread(page).getByRole("article")).toHaveCount(2);
 });
@@ -126,7 +126,7 @@ test("Đổi tài khoản khi làm mới không gửi câu hỏi cho chủ mới
   const login = await context.request.post("/api/v1/auth/login", {
     headers: { Origin: "https://localhost:9443", "X-CTU-Client": "web" },
     data: { email: replacement, password },
-  });
+  }).catch(requestFailed);
   expect(login.ok()).toBeTruthy();
   await input(page).fill("Câu hỏi riêng");
   await input(page).press("Enter");
@@ -179,7 +179,7 @@ test("Lượt cũ bị kẹt running không khóa vĩnh viễn ô nhập chat", 
   await expect(thread(page)).toContainText("Đại học Cần Thơ");
   await page.route("**/conversations/*/messages", async route => {
     if (route.request().method() !== "GET") return route.continue();
-    const response = await route.fetch();
+    const response = await route.fetch().catch(requestFailed);
     const rows = await response.json();
     rows[0].execution = "running";
     await route.fulfill({ response, json: rows });
@@ -231,7 +231,7 @@ for (const phase of ["create", "send"] as const) {
       });
       let receipt: {conversation_id?:string; run_id?:string} = {};
       await page.route(phase === "create" ? "**/api/v1/conversations" : "**/conversations/*/messages", async route => {
-        if (committed) receipt = await (await route.fetch()).json();
+        if (committed) receipt = await (await route.fetch().catch(requestFailed)).json();
         await route.abort();
       }, {times:1});
       await input(page).fill("Xin chào");
@@ -241,7 +241,7 @@ for (const phase of ["create", "send"] as const) {
       await page.route("**/requests/reconcile", route => route.abort(), {times:1});
       await retry.click();
       await expect(page.getByRole("alert")).toContainText("Chưa xác nhận");
-      expect(lookups).toEqual([keys.at(-1)]);
+      expect(lookups.length === 1 && lookups[0] === keys.at(-1)).toBe(true);
       const read = page.waitForResponse("**/requests/reconcile");
       await retry.click();
       const result = await (await read).json();
@@ -257,9 +257,9 @@ for (const phase of ["create", "send"] as const) {
       expect(posts.filter(p=>p.endsWith("/messages"))).toHaveLength(phase==="send"?1:0);
       expect(keys.every(Boolean)).toBe(true);
       expect(new Set(keys).size).toBe(keys.length);
-      expect(lookups).toEqual([keys.at(-1),keys.at(-1)]);
+      expect(lookups.length === 2 && lookups.every(value => value === keys.at(-1))).toBe(true);
       const exposed = await page.evaluate(()=>JSON.stringify([location.href,history.state,localStorage,sessionStorage]));
-      for (const key of keys) expect(exposed).not.toContain(key);
+      for (const key of keys) expect(exposed.includes(key)).toBe(false);
     });
   }
 }
@@ -367,7 +367,7 @@ test("04 · thử lại sau Back và Forward vẫn giữ khóa gửi", async ({p
     if (route.request().method() !== "POST") return route.continue();
     keys.push(route.request().headers()["idempotency-key"]);
     if (keys.length > 1) return route.continue();
-    expect((await route.fetch()).status()).toBe(202);
+    expect((await route.fetch().catch(requestFailed)).status()).toBe(202);
     await route.abort();
   });
   await input(page).fill("Nghỉ phép");
@@ -380,7 +380,7 @@ test("04 · thử lại sau Back và Forward vẫn giữ khóa gửi", async ({p
   await input(page).fill("Nghỉ phép");
   await input(page).press("Enter");
   await expect.poll(()=>keys.length).toBe(2);
-  expect(keys[1]).toBe(keys[0]);
+  expect(keys[1] === keys[0]).toBe(true);
   await expect(input(page)).toBeEditable();
   await expect(thread(page).getByRole("article")).toHaveCount(2);
 });
@@ -395,7 +395,7 @@ test("04 · mơ hồ sau F5 không gắn Dừng vào lượt khác, mở lại "
   const request = await sent;
   const headers = {Authorization:(await request.headerValue("authorization"))!,
     Origin:"https://localhost:9443","X-CTU-Client":"web","Idempotency-Key":crypto.randomUUID()};
-  const other = await page.request.post(request.url(), {headers, data:{question:"Chào trợ lý"}});
+  const other = await page.request.post(request.url(), {headers, data:{question:"Chào trợ lý"}}).catch(requestFailed);
   expect(other.status()).toBe(202);
   const {run_id} = await other.json();
   await page.route("**/conversations/*/messages",route=>route.abort(),{times:1});
@@ -425,7 +425,7 @@ test("04 · mơ hồ sau F5 không gắn Dừng vào lượt khác, mở lại "
     await expect(page.getByRole("button",{name:"Dừng"})).toHaveCount(0);
     expect(hits).toEqual([]);
   } finally {
-    await page.request.post("/api/v1/runs/"+run_id+"/cancel",{headers:{...headers,Authorization:token}});
+    await page.request.post("/api/v1/runs/"+run_id+"/cancel",{headers:{...headers,Authorization:token}}).catch(requestFailed);
   }
 });
 
@@ -503,7 +503,7 @@ test("04 · đổi chủ khi đang chờ 201 không gửi tiếp", async ({page,
   let recorded!: () => void;
   const created = new Promise<void>(resolve => { recorded = resolve; });
   await page.route("**/api/v1/conversations", async route => {
-    const response = await route.fetch();
+    const response = await route.fetch().catch(requestFailed);
     expect(response.status()).toBe(201);
     recorded();
     await held;
@@ -554,7 +554,7 @@ test("04 · F5 theo dõi lần lượt hai câu cùng hội thoại", async ({pa
   const first = await (await request.response())!.json();
   const headers = {Authorization:(await request.headerValue("authorization"))!,
     Origin:"https://localhost:9443","X-CTU-Client":"web","Idempotency-Key":crypto.randomUUID()};
-  const other = await page.request.post(request.url(), {headers, data:{question:"Chào trợ lý"}});
+  const other = await page.request.post(request.url(), {headers, data:{question:"Chào trợ lý"}}).catch(requestFailed);
   expect(other.status()).toBe(202);
   const second = await other.json();
   const firstStream = page.waitForResponse("**/runs/"+first.run_id+"/events");
@@ -579,7 +579,7 @@ test("04 · hai khóa chưa xác nhận được đối soát riêng", async ({p
   await page.route("**/conversations/*/messages", async route => {
     if (route.request().method() !== "POST") return route.continue();
     keys.push(route.request().headers()["idempotency-key"]);
-    if (keys.length === 2) expect((await route.fetch()).status()).toBe(202);
+    if (keys.length === 2) expect((await route.fetch().catch(requestFailed)).status()).toBe(202);
     await route.abort();
   });
   for (const question of ["Nghỉ phép","Xin chào"]) {
@@ -590,8 +590,8 @@ test("04 · hai khóa chưa xác nhận được đối soát riêng", async ({p
   await page.getByRole("button",{name:"Tải lại hội thoại"}).click();
   await expect(thread(page)).toContainText("Đại học Cần Thơ");
   await expect(page.getByRole("alert")).toContainText("Chưa xác nhận");
-  expect(keys).toHaveLength(2);
-  expect(seen).toEqual(keys);
+  expect(keys.length).toBe(2);
+  expect(seen.length === keys.length && seen.every((value, i) => value === keys[i])).toBe(true);
 });
 
 for (const sendAgain of [false, true]) {
@@ -604,7 +604,7 @@ for (const sendAgain of [false, true]) {
     let release!: () => void;
     const held = new Promise<void>(resolve => { release = resolve; });
     await page.route("**/conversations/*/messages", async route => {
-      const response = await route.fetch();
+      const response = await route.fetch().catch(requestFailed);
       await held;
       await route.fulfill({response});
     },{times:1});
@@ -647,7 +647,7 @@ test("04 · giữ hai run đã đối soát khi tải tin lỗi và một khóa 
   await page.route("**/conversations/*/messages", async route => {
     if (route.request().method() !== "POST") return route.continue();
     if (++sends > 1) {
-      const response = await route.fetch();
+      const response = await route.fetch().catch(requestFailed);
       expect(response.status()).toBe(202);
       runs.push((await response.json()).run_id);
     }
@@ -684,7 +684,7 @@ test("04 · giữ hai run đã đối soát khi tải tin lỗi và một khóa 
 test("04 · thử lại lượt cũ giữ thứ tự bản lưu, không phát lại SSE", async ({page,email}) => {
   await openChat(page,email);
   await page.route("**/conversations/*/messages", async route => {
-    expect((await route.fetch()).status()).toBe(202);
+    expect((await route.fetch().catch(requestFailed)).status()).toBe(202);
     await route.abort();
   }, {times:1});
   await input(page).fill("Nghỉ phép");
@@ -733,12 +733,12 @@ test("04 · GET A không chờ POST B thử lại sau 401", async ({page,email})
 test("04 · mất 201 khi tab khác đã gửi câu đầu", async ({page,email}) => {
   await openChat(page,email);
   await page.route("**/api/v1/conversations", async route => {
-    const {conversation_id} = await (await route.fetch()).json();
+    const {conversation_id} = await (await route.fetch().catch(requestFailed)).json();
     const response = await page.request.post("/api/v1/conversations/"+conversation_id+"/messages", {
       headers: {Authorization:route.request().headers().authorization, Origin:"https://localhost:9443",
         "X-CTU-Client":"web", "Idempotency-Key":crypto.randomUUID()},
       data:{question:"Xin chào"},
-    });
+    }).catch(requestFailed);
     expect(response.status()).toBe(202);
     await route.abort();
   }, {times:1});
@@ -766,7 +766,7 @@ test("04 · chuyển trang khi chờ 202 thử lại không mở SSE cho lượt
   await page.route("**/conversations/*/messages",async route => {
     if (route.request().method() !== "POST") return route.continue();
     keys.push(route.request().headers()["idempotency-key"]);
-    const response = await route.fetch();
+    const response = await route.fetch().catch(requestFailed);
     expect(response.status()).toBe(202);
     if (keys.length === 1) return route.abort();
     await gate;
@@ -784,6 +784,6 @@ test("04 · chuyển trang khi chờ 202 thử lại không mở SSE cho lượt
   await expect(input(page)).toBeEditable();
   await page.goForward();
   await expect(thread(page)).toContainText("chưa thể kiểm tra căn cứ");
-  expect(keys[1]).toBe(keys[0]);
+  expect(keys[1] === keys[0]).toBe(true);
   expect(streams).toEqual([]);
 });

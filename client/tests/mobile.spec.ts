@@ -1,5 +1,5 @@
 import { expect, type Locator, type Page } from "@playwright/test";
-import { enterAndAccept, provision, signIn, signInAndAccept, test, type TestRole } from "./browser";
+import { requestFailed, enterAndAccept, provision, signIn, signInAndAccept, test, type TestRole } from "./browser";
 
 const shot = (name: string) => `test-results/mobile-${name}.png`;
 const input = (page: Page) => page.getByRole("textbox", { name: "Câu hỏi" });
@@ -578,7 +578,7 @@ test.describe("Mobile · Giao diện cảm ứng và năm nhóm UI", () => {
     await signInMobile(page);
     await setSafeArea(page, { left: 44, right: 44, bottom: 21 });
     await page.route("**/runs/*/events", async route => {
-      await route.fetch();
+      await route.fetch().catch(requestFailed);
       await route.abort();
     }, { times: 1 });
     await input(page).fill("Trợ lý làm được gì?");
@@ -648,7 +648,7 @@ test.describe("Mobile · Giao diện cảm ứng và năm nhóm UI", () => {
 
     // 2. Offline SSE -> reload history without re-POSTing
     await page.route("**/runs/*/events", async route => {
-      await route.fetch();
+      await route.fetch().catch(requestFailed);
       await route.abort();
     }, { times: 1 });
     await input(page).fill("Tôi được nghỉ phép bao nhiêu ngày?");
@@ -662,7 +662,7 @@ test.describe("Mobile · Giao diện cảm ứng và năm nhóm UI", () => {
     // 3. Lost 202 response -> unconfirmed notice, keeps draft, no auto-rePOST
     await page.route("**/conversations/*/messages", async route => {
       if (route.request().method() !== "POST") return route.continue();
-      expect((await route.fetch()).status()).toBe(202);
+      expect((await route.fetch().catch(requestFailed)).status()).toBe(202);
       await route.abort();
     }, { times: 1 });
     await input(page).fill("Hôm nay thời tiết thế nào?");

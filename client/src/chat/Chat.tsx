@@ -13,7 +13,8 @@ import { conversationHint, matchConversation, normalizeHashPath, rememberConvers
 import { AssistantAuthor, SampleCitationLink } from "./AnswerParts";
 import { FeedbackDialog } from "./FeedbackDialog";
 import * as chat from "../transport/chat";
-import { ProfileUnavailable, Unauthorized } from "../transport/session";
+import { fingerprint } from "../transport/sessionVault";
+import { ProfileUnavailable, storageFor, Unauthorized } from "../transport/session";
 import "./chat.css";
 
 const stages: Record<chat.Stage, string> = {
@@ -34,6 +35,7 @@ type Issue = { text: string; reload: boolean; blocking?: boolean };
 type FeedbackSelection = { conversationId: string; question: Line; answer: Line };
 
 export type ChatController = {
+  address: string;
   list: chat.Conversation[];
   listError?: string;
   active?: chat.Conversation;
@@ -91,14 +93,72 @@ export function useChat(
   const revision = useRef(0);
   const target = useRef<string | null>(null);
   const known = useRef(new Map<string, chat.Conversation>());
-  // Keep each unconfirmed payload and its independent key only for this signed-in mount.
+  const [vault] = useState(() => storageFor(user.login_session_id));
+  // Destination → request key → digest. A digest is never a credential or a receipt.
   const uncertain = useRef(new Map<string, Map<string, string>>());
   // History entries outside the current view cannot be edited until Forward/Back.
   const unsent = useRef(new Set<string>());
-  const inheritedPending = useRef(new Set<string>());
+  // Opaque hashes of random keys let a history entry detect partial eviction after F5.
+  const markers = useRef(new Map<string, string>());
+  const expected = useRef(new Map<string, Set<string>>());
   const pendingViews = useRef(new Set<string>());
+  const inheritedPending = useRef(new Set<string>());
+  const unavailable = useRef(new Set<string>());
   // A receipt can arrive before the history read succeeds. Retain the exact IDs until terminal.
   const receipts = useRef(new Map<string, Set<string>>());
+
+  function savedPending() {
+    return history.state?.pendingScope === vault.scope ? history.state.pendingSend : undefined;
+  }
+
+  function expectedReceipts(id: string, ref?: string) {
+    const pending = expected.current.get(id) ?? new Set<string>();
+    expected.current.set(id, pending);
+    if (ref && !pendingViews.current.has(ref) && currentViewRef() === ref && conversationViews.get(ref) === id) {
+      const saved: unknown = savedPending();
+      if (Array.isArray(saved)) for (const marker of saved) pending.add(marker);
+      pendingViews.current.add(ref);
+    }
+    return pending;
+  }
+
+  function pendingState(id: string, ref?: string) {
+    const pending = expectedReceipts(id, ref);
+    return pending.size ? [...pending] : undefined;
+  }
+
+  // Keep local receipts if another tab has already reconciled its own view.
+  async function recoverPending(id: string, signal: AbortSignal) {
+    const ref = currentViewRef();
+    const pending = expectedReceipts(id, ref);
+    const {records, damaged, confirmed} = await vault.pending(id, ref);
+    if (signal.aborted) return;
+    unavailable.current.delete(id);
+    for (const marker of confirmed) pending.delete(marker);
+    const requests = uncertain.current.get(id) ?? new Map<string, string>();
+    for (const [key, {digest, marker}] of records) {
+      requests.set(key, digest);
+      markers.current.set(key, marker);
+    }
+    if (requests.size) uncertain.current.set(id, requests);
+    const available = new Set(Array.from(requests.keys(), key => markers.current.get(key)));
+    if (damaged || [...pending].some(marker => !available.has(marker))) inheritedPending.current.add(id);
+    else inheritedPending.current.delete(id);
+    return !inheritedPending.current.has(id);
+  }
+
+  async function prepareSend(id: string, digest: string, ref: string, signal: AbortSignal) {
+    return vault.withReceipts(id, async () => {
+      if (!await recoverPending(id, signal)) throw new Error();
+      const requests = uncertain.current.get(id);
+      const retry = requests && [...requests].find(([, value]) => value === digest)?.[0];
+      const key = retry ?? crypto.randomUUID();
+      const marker = await vault.prepare({id, key, digest}, ref);
+      markers.current.set(key, marker);
+      expectedReceipts(id, ref).add(marker);
+      return {key, retry};
+    }, signal);
+  }
 
   function rememberRun(id: string, runId: string) {
     const ids = receipts.current.get(id) ?? new Set<string>();
@@ -107,26 +167,30 @@ export function useChat(
   }
 
   function unconfirmed(id: string) {
-    return uncertain.current.has(id) || inheritedPending.current.has(id) ||
-      (target.current === id && history.state?.pendingSend);
+    return unavailable.current.has(id) || uncertain.current.has(id) || inheritedPending.current.has(id) ||
+      (target.current === id && savedPending());
   }
 
   function readError(id: string, text: string) {
     return unconfirmed(id) ? "Chưa xác nhận giao dịch. " + text : text;
   }
 
-  function confirm(id: string, payload: string) {
+  function confirm(id: string, key: string, ref = currentViewRef()) {
     const requests = uncertain.current.get(id);
-    requests?.delete(payload);
+    requests?.delete(key);
+    const hidden = !!ref && ref !== currentViewRef() && markers.current.has(key);
+    void vault.retire(id, key, ref, hidden).catch(() => undefined);
     if (!requests?.size) uncertain.current.delete(id);
-    if (!requests?.size && target.current === id && history.state?.pendingSend
-      && pendingViews.current.has(currentViewRef())) {
-      history.replaceState({ ...history.state, pendingSend: undefined }, "");
+    const marker = markers.current.get(key);
+    if (marker) expected.current.get(id)?.delete(marker);
+    markers.current.delete(key);
+    if (target.current === id && savedPending()) {
+      history.replaceState({ ...history.state, pendingScope: vault.scope, pendingSend: pendingState(id, currentViewRef()) }, "");
     }
   }
   const current = useRef<AbortController | null>(null);
   const [conversationViews] = useState(() => new SessionViews((id): id is string =>
-    typeof id === "string" && /^[0-9a-f-]{36}$/i.test(id)));
+    typeof id === "string" && /^[0-9a-f-]{36}$/i.test(id), vault.id, vault, vault.views("chat")));
   const chatInitialized = useRef(false);
   const lastReadView = useRef<string | undefined>(undefined);
   const pendingView = useRef<string | undefined>(undefined);
@@ -172,15 +236,10 @@ export function useChat(
       void conversationViews.flush(chatView);
     }
     const chatMatch = history.state?.chatView === chatView ? history.state?.chatMatch : undefined;
-    const sendingHere = operation.current?.phase === "sending" && operation.current.conversationId === id;
-    if (id && ref === chatView && history.state?.pendingSend && !pendingViews.current.has(ref)) {
-      inheritedPending.current.add(id);
-    }
-    const inherited = id && inheritedPending.current.has(id);
-    const pendingSend = id && (inherited || uncertain.current.has(id) || sendingHere);
-    if (pendingSend && !inherited) pendingViews.current.add(chatView);
-    const state = id ? { chatView, chatMatch, ...(pendingSend && { pendingSend: true }) }
-      : { conversation: null };
+    const pendingSend = id && pendingState(id, chatView);
+    const mode = history.state?.viewAsUser ? {viewAsUser: true} : {};
+    const state = id ? { ...mode, chatView, chatMatch, ...(pendingSend && { pendingScope: vault.scope, pendingSend }) }
+      : { ...mode, conversation: null };
     if (push && restoreConversationId() !== (id ?? null)) {
       history.pushState(state, "");
     } else {
@@ -212,7 +271,7 @@ export function useChat(
   }
 
   async function readResult(conversationId: string, runId: string, signal: AbortSignal, visible: () => boolean) {
-    const rows = await chat.messages(user.id, conversationId, signal);
+    const rows = await chat.messages(user.login_session_id, conversationId, signal);
     if (!visible()) return;
     setLines(rows.map(row => ({ ...row, id: row.message_id })));
     if (!rows.some(row => row.run_id === runId && row.execution !== "running")) {
@@ -231,11 +290,11 @@ export function useChat(
     setObserved({ runId, conversationId, controller });
     setProgress("Đang kiểm tra lượt hỏi…");
     try {
-      const run = await chat.getRun(user.id, runId, signal);
+      const run = await chat.getRun(user.login_session_id, runId, signal);
       if (!visible()) return;
       if (run.execution === "running") {
         setProgress(run.queued ? "Đang chờ đến lượt…" : "Lượt hỏi đang xử lý…");
-        await chat.follow(user.id, runId, signal, event => {
+        await chat.follow(user.login_session_id, runId, signal, event => {
           if (visible() && event.event === "progress") setProgress("Đang " + stages[event.stage].toLowerCase() + "…");
         });
       }
@@ -271,7 +330,7 @@ export function useChat(
     // Supersede only by a newer list read, not by a pending POST or a receipt lookup.
     if (listRead.current?.signal !== signal) listRead.current?.abort();
     try {
-      const recent = await chat.conversations(user.id, signal);
+      const recent = await chat.conversations(user.login_session_id, signal);
       if (signal.aborted) return;
       setListError(undefined);
       // The first question may have committed since this list was requested.
@@ -326,12 +385,17 @@ export function useChat(
       const ref = currentViewRef();
       const destination = selected?.conversation_id;
       const pendingId = destination ?? history.state?.creationKey;
+      if (!listOnly && pendingId && pendingId !== operation.current?.conversationId &&
+          pendingId !== operation.current?.creationKey) {
+        await recoverPending(pendingId, signal).catch(() => unavailable.current.add(pendingId));
+        if (signal.aborted || ref !== currentViewRef()) return;
+      }
       const requests = uncertain.current.get(pendingId);
       if (check && requests) {
-        for (const [payload, key] of requests) {
+        for (const key of requests.keys()) {
           let result;
           try {
-            result = await chat.reconcile(user.id, key, signal, destination);
+            result = await chat.reconcile(user.login_session_id, key, signal, destination);
           } catch (error) {
             if (signal.aborted || error instanceof Unauthorized || error instanceof ProfileUnavailable) throw error;
             // A lost lookup must not prevent reading another receipt for this conversation.
@@ -347,10 +411,15 @@ export function useChat(
             selected = { conversation_id: result.conversation_id, updated_at: "" };
             known.current.set(result.conversation_id, selected);
             conversationViews.bind(ref, result.conversation_id);
+            if (!await conversationViews.flush(ref)) {
+              setIssue({text: "Chưa thể lưu liên kết hội thoại. Hãy thử đọc lại.", reload: true, blocking: true});
+              return;
+            }
+            if (signal.aborted || ref !== currentViewRef()) return;
             setList(items => items.some(item => item.conversation_id === result.conversation_id)
               ? items : [selected!, ...items]);
           }
-          confirm(pendingId, payload);
+          confirm(pendingId, key);
         }
         if (requests.size && !receipts.current.has(pendingId)) {
           setIssue({ text: "Chưa xác nhận giao dịch. Hãy thử đọc lại.", reload: true, blocking: !destination });
@@ -361,7 +430,9 @@ export function useChat(
         if (!listOnly) setActive(undefined);
         const pending = history.state?.creationKey;
         const ref = currentViewRef();
-        if (!listOnly && ref && !operation.current && !conversationViews.get(ref)) {
+        const needsReceipt = pending || savedPending();
+        if (!listOnly && ref && (needsReceipt || !history.state?.chatMatch)
+          && !operation.current && !conversationViews.get(ref)) {
           const recovered = await conversationViews.restore(ref);
           if (signal.aborted || currentViewRef() !== ref) return;
           if (pending && !recovered) {
@@ -382,9 +453,22 @@ export function useChat(
         }
         if (listOnly || !remembered || !known.current.has(remembered)) {
           const recent = await refreshList(signal, !listOnly);
-          if (!recent || signal.aborted) return;
+          if (signal.aborted || (!recent && !needsMatch)) return;
           if (needsMatch) {
-            remembered = await matchConversation(ref, recent.map(item => item.conversation_id));
+            remembered = recent && await matchConversation(ref, recent.map(item => item.conversation_id));
+            if (!remembered) {
+              // A valid same-session destination can fall outside the most recent page.
+              remembered = await conversationViews.restore(ref);
+              if (remembered && !signal.aborted && currentViewRef() === ref) {
+                // A failed list read stays blocking unless a send receipt needs reconciliation.
+                if (!recent) {
+                  const pending = await vault.pending(remembered, ref).catch(() => undefined);
+                  if (signal.aborted || currentViewRef() !== ref || !pending?.records.size) return;
+                }
+                known.current.set(remembered, {conversation_id: remembered, updated_at: ""});
+                setIssue(undefined);
+              } else if (!recent) return;
+            }
             if (signal.aborted || currentViewRef() !== ref) return;
           }
         }
@@ -401,11 +485,17 @@ export function useChat(
           return;
         }
       }
+      if (selected && selected.conversation_id !== pendingId &&
+          selected.conversation_id !== operation.current?.conversationId) {
+        const id = selected.conversation_id;
+        await recoverPending(id, signal).catch(() => unavailable.current.add(id));
+        if (signal.aborted || ref !== currentViewRef()) return;
+      }
       select(selected, switching);
       if (selected) {
         const recoveredRuns = receipts.current.get(selected.conversation_id);
         if (!check || recoveredRuns?.size) setDraft(drafts.current.get(selected.conversation_id) ?? "");
-        const saved = await chat.messages(user.id, selected.conversation_id, signal);
+        const saved = await chat.messages(user.login_session_id, selected.conversation_id, signal);
         if (signal.aborted) return;
         if (!selected.title && saved[0]?.role === "user") {
           const item = {...selected, title: questionTitle(saved[0].text)};
@@ -452,7 +542,7 @@ export function useChat(
 
   useEffect(() => {
     if (view && !chatInitialized.current) void open();
-  }, [view, user.id]);
+  }, [view, user.login_session_id]);
 
   useEffect(() => {
     if (view !== "chat") return;
@@ -488,11 +578,7 @@ export function useChat(
             setProgress("Đang tạo hội thoại…");
           }
         } else if (pending) {
-          if (!issue?.blocking) {
-            current.current?.abort();
-            setLoading(false);
-            unresolved();
-          }
+          if (event || !issue?.blocking || lastReadView.current !== pending) void open();
         } else if (active || (event && issue?.blocking)) startNew();
       } else if (id === active?.conversation_id) {
         if (history.state?.creationKey) select(active);
@@ -527,14 +613,17 @@ export function useChat(
     known.current.clear();
     uncertain.current.clear();
     unsent.current.clear();
+    markers.current.clear();
+    expected.current.clear();
     pendingViews.current.clear();
+    unavailable.current.clear();
     inheritedPending.current.clear();
     receipts.current.clear();
     drafts.current.clear();
     scrollPositions.current.clear();
     pinnedToBottom.current = true;
     conversationViews.invalidate();
-  }, [user.id]);
+  }, [user.login_session_id]);
 
   const busy = loading || sending || !!observed;
   const blocked = Boolean(issue?.blocking);
@@ -638,41 +727,52 @@ export function useChat(
     pinnedToBottom.current = true;
     setProgress(op.phase === "creating" ? "Đang tạo hội thoại…" : "Đang gửi câu hỏi…");
     const { creationKey } = op;
+    const submissionRef = creationKey ?? currentViewRef();
     let requestKey: string = crypto.randomUUID();
+    let digest = "";
+    let preparing = true;
     try {
       if (creationKey) {
         pendingView.current = creationKey;
-        history.replaceState({ creationKey, conversation: null }, "");
+        history.replaceState({ ...(history.state?.viewAsUser && {viewAsUser:true}), creationKey, conversation: null }, "");
+        await vault.prepare({ id: creationKey, key: requestKey, digest });
+        if (signal.aborted) return;
+        preparing = false;
       }
 
-      const conversation = active ?? await chat.createConversation(user.id, requestKey, signal);
+      const conversation = active ?? await chat.createConversation(user.login_session_id, requestKey, signal);
       if (signal.aborted) return;
       destination = conversation.conversation_id;
       op.conversationId = destination;
       op.phase = "known";
+      preparing = true;
       known.current.set(destination, conversation);
       if (creationKey) {
         // Both the original Chat entry and a return by menu can refer to this creation.
         conversationViews.bind(creationKey, destination);
-        void conversationViews.flush(creationKey);
+
         if (history.state?.creationKey === creationKey && normalizeHashPath(location.hash) === "/chat") {
           select(conversation);
         }
+        if (!await conversationViews.flush(creationKey)) throw new Error();
+        void vault.retire(creationKey, requestKey).catch(() => undefined);
       }
+      digest = await fingerprint(question);
+      const {key, retry: retryKey} = await prepareSend(destination, digest, submissionRef, signal);
+      requestKey = key;
+      if (signal.aborted) return;
+      preparing = false;
       unsent.current.delete(destination);
-      const retryKey = uncertain.current.get(destination)?.get(question);
-      requestKey = retryKey ?? crypto.randomUUID();
       op.phase = "sending";
       if (target.current === destination && normalizeHashPath(location.hash) === "/chat") {
-        if (!history.state?.pendingSend) pendingViews.current.add(currentViewRef());
-        history.replaceState({...history.state, pendingSend: true}, "");
+        history.replaceState({...history.state, pendingScope: vault.scope, pendingSend: pendingState(destination, currentViewRef())}, "");
       }
       if (target.current === destination) setProgress("Đang gửi câu hỏi…");
-      const { run_id } = await chat.send(user.id, conversation.conversation_id, question, requestKey, signal);
+      const { run_id } = await chat.send(user.login_session_id, conversation.conversation_id, question, requestKey, signal);
       if (signal.aborted) return;
       op.runId = run_id;
       if (listRead.current) refreshRecents();
-      confirm(destination, question);
+      confirm(destination, requestKey, submissionRef);
       if (unconfirmed(destination)) rememberRun(destination, run_id);
       if (visible() && unconfirmed(destination)) {
         setIssue({ text: "Chưa xác nhận lượt gửi trước. Hãy thử đọc lại.", reload: true });
@@ -703,7 +803,7 @@ export function useChat(
       ]);
       if (target.current === destination) setProgress("Đã gửi câu hỏi. Đang chờ Trợ lý…");
       const steps: chat.Stage[] = [];
-      const next = await chat.follow(user.id, run_id, signal, item => {
+      const next = await chat.follow(user.login_session_id, run_id, signal, item => {
         if (operation.current !== op || op.runId !== run_id || signal.aborted) return;
         op.phase = item.event === "run.completed" ? "completed" : "running";
         if (!visible()) return;
@@ -738,6 +838,27 @@ export function useChat(
       if (next === "history" && visible()) await readResult(destination, run_id, signal, visible);
     } catch (error) {
       if (signal.aborted) return;
+      if (preparing && !(error instanceof Unauthorized || error instanceof ProfileUnavailable)) {
+        if (!destination && creationKey) {
+          pendingView.current = undefined;
+          if (history.state?.creationKey === creationKey) select();
+        }
+        if (destination) {
+          if (creationKey) {
+            unsent.current.add(destination);
+            refreshRecents();
+          }
+          drafts.current.set(destination, question);
+        }
+        if (visible()) {
+          setDraft(question);
+          const missing = !!destination && inheritedPending.current.has(destination);
+          setIssue(missing
+            ? {text: "Chưa gửi. Chưa xác nhận giao dịch trước. Kiểm tra kết nối và đọc lại lịch sử trước khi gửi.", reload:true}
+            : {text: "Chưa gửi câu hỏi. Không lưu được thông tin đối soát. Hãy kiểm tra kết nối và quyền lưu dữ liệu, rồi nhấn Gửi để thử lại.", reload:false});
+        }
+        return;
+      }
       const text = handleChatError(error);
       if (!text) return;
       const accepted = !!op.runId;
@@ -745,7 +866,7 @@ export function useChat(
       const pending = destination ?? creationKey;
       if (!accepted && pending) {
         const requests = uncertain.current.get(pending) ?? new Map<string, string>();
-        requests.set(destination ? question : "", requestKey);
+        requests.set(requestKey, digest);
         uncertain.current.set(pending, requests);
       }
       if (!active && !accepted && destination) refreshRecents();
@@ -776,7 +897,7 @@ export function useChat(
       const id = run.runId!;
       setStopping(id);
       try {
-        const result = await chat.cancel(user.id, id, run.controller.signal);
+        const result = await chat.cancel(user.login_session_id, id, run.controller.signal);
         if (result.execution === "running" || run.controller.signal.aborted ||
             target.current !== run.conversationId ||
             (operation.current !== run && observer.current !== run.controller)) return;
@@ -797,6 +918,7 @@ export function useChat(
     } : undefined;
 
   return {
+    address: user.form_of_address === "Trung tính" ? "" : user.form_of_address,
     stop,
     observedId: observed?.runId,
     unsent: !!active && unsent.current.has(active.conversation_id),
@@ -922,7 +1044,7 @@ export function ChatMain({ controller }: { controller: ChatController }) {
         ) : empty ? (
           <div className="greeting">
             <Stars />
-            <h2>Xin chào Anh/Chị!</h2>
+            <h2>Xin chào{controller.address && " " + controller.address}!</h2>
             <p>Trợ lý có thể giúp gì hôm nay?</p>
           </div>
         ) : (
@@ -997,7 +1119,7 @@ export function ChatMain({ controller }: { controller: ChatController }) {
               ref={inputRef}
               rows={1}
               aria-label="Câu hỏi"
-              placeholder="Nhập câu hỏi của Anh/Chị…"
+              placeholder={controller.address ? "Nhập câu hỏi của " + controller.address + "…" : "Nhập câu hỏi…"}
               readOnly={busy || blocked}
               value={draft}
               maxLength={chat.maxQuestion}

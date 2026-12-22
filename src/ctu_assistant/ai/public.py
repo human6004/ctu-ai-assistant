@@ -15,6 +15,9 @@ class UserContext:
     user_id: UUID
     org_id: str | None = None
     position: str | None = None
+    # Unverified profile hint. Never use this UUID as a legal org_id.
+    account_unit_id: UUID | None = None
+    form_of_address: Literal["Anh/Chị", "Thầy/Cô", "Trung tính"] = "Anh/Chị"
 
 
 @dataclass(frozen=True)

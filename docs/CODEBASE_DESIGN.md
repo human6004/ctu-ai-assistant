@@ -144,7 +144,9 @@ Hai nhu cầu đọc chưa được liệt kê trong năm thao tác trên. Đề
 
 ### Từ tin nhắn tới kết quả
 
-**Ticket 04.** Hai POST tạo hội thoại và gửi câu hỏi có khóa riêng. PostgreSQL khóa theo chủ và bản băm trong giao dịch để loại trừ dùng chéo thao tác. Khóa gửi còn gắn với hội thoại. Chỉ đọc lại bằng header theo [API_DESIGN §4.2](API_DESIGN.md#42-vòng-đời-một-lượt-hỏi). Khóa gốc ở RAM của phiên giao diện, không ghi vào lịch sử trình duyệt. Khôi phục khóa sau F5 chờ 29.
+**Ticket 04.** Hai POST tạo hội thoại và gửi câu hỏi có khóa riêng. PostgreSQL khóa theo chủ và bản băm trong giao dịch để loại trừ dùng chéo thao tác. Khóa gửi còn gắn với hội thoại. Chỉ đọc lại bằng header theo [API_DESIGN §4.2](API_DESIGN.md#42-vòng-đời-một-lượt-hỏi). Bản rõ khóa chống trùng chỉ ở RAM. [Ticket 29](adr/0006-khoi-phuc-phien-web.md) lưu bản mã tối thiểu trước mỗi POST. Sau F5, xác thực lại đúng phiên rồi mới mở bản mã và dùng GET đối soát.
+
+**Ticket 29.** Trong Backend, `identity` kiểm phiên và quyền nhận khóa. Router `accounts` dùng lại cơ chế đó cho nghiệp vụ tài khoản, kiểm ADMIN, phiên bản hồ sơ và ghi audit cùng giao dịch. `conversations` tạo `ai.public.UserContext` từ hồ sơ đã xác thực. `account_unit_id` và chức danh là gợi ý, tách khỏi `org_id` chính thức và đối tượng pháp lý. Ở client, `transport/session` quản lý token và vòng đời `SessionVault`. Chat và Documents dùng `SessionViews` riêng cho mỗi lần đăng nhập. Chỉ transport gọi SDK.
 
 1. **Nhận.** `POST` tin nhắn kiểm phiên, chủ sở hữu và `Idempotency-Key`. Trong một giao dịch ngắn, lưu tin nhắn, tạo run và giữ đích active. Cùng tài khoản, hội thoại, khóa và nội dung trả lại cùng `run_id`. Cùng khóa khác nội dung báo xung đột. Tuần tự hóa ghi trên cùng thread để tránh hai lần cập nhật checkpoint đồng thời.
 2. **Chạy.** Trả `202 {run_id}`. Một tác vụ phía API sở hữu việc tiêu thụ luồng AI, tách khỏi tuổi thọ HTTP. 04 dùng một worker ASGI. Điều phối theo thread, mặc định một lượt chạy, bốn chờ tối đa 30 giây. Hàng đầy hoặc quá hạn lưu `UNAVAILABLE` và thông báo bận, giữ 202. `GET /runs/{id}/events` chỉ theo dõi sau kiểm quyền. Mở thêm tab, đổi thiết bị hay kết nối lại không sinh thêm tác vụ.

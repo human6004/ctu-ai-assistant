@@ -25,6 +25,7 @@ client/src/transport/generated/
 **/api_password
 **/admin_password
 **/message_key
+**/session_key
 **/tests/
 **/fixtures/
 **/fakes/

@@ -1,5 +1,5 @@
 import { expect, type Page } from "@playwright/test";
-import { provision, signInAndAccept, test } from "./browser";
+import { requestFailed, checkPreviewTraffic, provision, signInAndAccept, test } from "./browser";
 
 const heading = (page: Page, name: string) => page.getByRole("heading", { name, exact: true });
 const link = (page: Page, name: string | RegExp) => page.getByRole("link", { name, exact: typeof name === "string" });
@@ -8,26 +8,7 @@ const select = (page: Page, name: string) => page.getByRole("combobox", { name, 
 const field = (page: Page, name: string) => page.getByLabel(name, { exact: true });
 const shot = (page: Page, name: string) => page.screenshot({ path: "test-results/admin-" + name + ".png", animations: "disabled" });
 
-test.beforeEach(async ({ page }) => {
-  const traffic: string[] = [];
-  let navigations = 0;
-  page.on("request", request => {
-    if (request.isNavigationRequest()) navigations++;
-    const url = new URL(request.url());
-    if (url.origin !== "https://localhost:9443" || url.pathname.startsWith("/api/") || request.method() !== "GET") {
-      traffic.push(request.method() + " " + request.url().replace("https://localhost:9443", ""));
-    }
-  });
-  // Keep the request listener across reloads. Only the existing session may write.
-  page.on("pageerror", error => traffic.push("pageerror " + error.name));
-  checks.set(page, () => {
-    expect(traffic.filter(item => item === "POST /api/v1/auth/refresh").length).toBeLessThanOrEqual(navigations);
-    expect(traffic.filter(item => !["POST /api/v1/auth/refresh", "GET /api/v1/me", "GET /api/v1/conversations"].includes(item)))
-      .toEqual(["POST /api/v1/auth/login", "POST /api/v1/me/terms"]);
-  });
-});
-const checks = new WeakMap<Page, () => void>();
-test.afterEach(({ page }) => checks.get(page)!());
+checkPreviewTraffic();
 
 async function openAdmin(page: Page, email: string) {
   await signInAndAccept(page, email);
@@ -427,7 +408,7 @@ for (const role of ["USER", "LEGAL_OFFICER"] as const) {
     const scripts = new Set(requests.filter(req => req.url().endsWith(".js")).map(req => req.url()));
     expect(scripts.size).toBeGreaterThan(0);
     for (const url of scripts) {
-      const response = await page.request.get(url);
+      const response = await page.request.get(url).catch(requestFailed);
       expect(response.ok()).toBeTruthy();
       expect((await response.text()).match(/rollbackReady|req-gr06-act|req-role-12|giangvien@example|local\.example\.invalid/)).toBeNull();
     }
@@ -479,9 +460,9 @@ test("54 · ADMIN giữ chế độ USER qua Back, Forward, F5 và trở lại �
 });
 
 test("54 · Lỗi nạp giao diện và đường dẫn lạ có lối về an toàn", async ({ page, email }) => {
-  await signInAndAccept(page, email);
   const asset = /\/assets\/Admin-.*\.js$/;
   await page.route(asset, route => route.abort());
+  await signInAndAccept(page, email);
   await link(page, "Quản trị").click();
   await expect(page.getByRole("alert")).toContainText("Không tải được khu vực quản trị");
   await page.unroute(asset);

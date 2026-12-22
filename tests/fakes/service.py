@@ -49,6 +49,7 @@ else:
         limits=Limits(ip_limit=1000, account_limit=1000),
         event_ttl=2,
         queue_timeout=8,
+        session_key=bytes.fromhex(os.environ["TEST_SESSION_KEY"]),
         message_key=bytes.fromhex(os.environ["TEST_KEY"]),
         model=Script(),
     )

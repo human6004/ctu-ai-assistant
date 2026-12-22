@@ -4,7 +4,7 @@ $secrets = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot $directory))
 New-Item -ItemType Directory -Path $secrets -Force | Out-Null
 $random = [Security.Cryptography.RandomNumberGenerator]::Create()
 try {
-    foreach ($name in 'pg_password', 'api_password', 'admin_password', 'message_key') {
+    foreach ($name in 'pg_password', 'api_password', 'admin_password', 'message_key', 'session_key') {
         $file = Join-Path $secrets $name
         if (-not (Test-Path -LiteralPath $file)) {
             $bytes = New-Object byte[] 32
