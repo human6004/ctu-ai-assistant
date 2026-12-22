@@ -126,6 +126,9 @@ test("ADMIN chuyển sang chế độ USER và quay lại không gọi API đổ
   await nav.getByRole("link", { name: "Quản trị" }).click();
   await expect(page.getByRole("button", { name: "Chuyển sang chế độ USER" })).toBeVisible();
 
+  const production = process.env.VITE_UI_PREVIEW === "0";
+  const search = "**/api/v1/admin/users/search";
+  if (production) await expect(page.getByRole("list", { name: "Tài khoản" })).toBeVisible();
   const apiRequests: string[] = [];
   const track = (request: { url: () => string; method: () => string }) => {
     if (request.url().includes("/api/")) apiRequests.push(`${request.method()} ${request.url()}`);
@@ -168,7 +171,9 @@ test("ADMIN chuyển sang chế độ USER và quay lại không gọi API đổ
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(390);
   await page.screenshot({ path: shot("admin-user-mode-mobile-390.png"), animations: "disabled" });
 
-  // Switch back to Admin
+  // No API request can change the role. Returning to the real account list only reads its first page.
+  expect(apiRequests).toEqual([]);
+  const reload = production ? page.waitForResponse(search) : undefined;
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.getByRole("button", { name: "Quay lại chế độ Quản trị" }).click();
   await expect(page.getByRole("heading", { level: 1, name: "Quản trị" })).toBeVisible();
@@ -178,8 +183,13 @@ test("ADMIN chuyển sang chế độ USER và quay lại không gọi API đổ
   await expect(page.locator("header")).toContainText(adminEmail);
   await expect(page.locator("header")).toContainText("Quản trị viên");
 
+  const response = await reload;
   page.off("request", track);
-  expect(apiRequests).toEqual([]);
+  if (production) {
+    expect(response?.status()).toBe(200);
+    expect(response?.request().postDataJSON()).toEqual({});
+    expect(apiRequests).toEqual(["POST " + new URL("/api/v1/admin/users/search", page.url()).href]);
+  } else expect(apiRequests).toEqual([]);
   expect(await page.evaluate(() => [localStorage.length, sessionStorage.length])).toEqual([0, 0]);
 });
 

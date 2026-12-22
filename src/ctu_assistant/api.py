@@ -24,7 +24,7 @@ from starlette.exceptions import HTTPException
 from starlette.middleware.base import RequestResponseEndpoint
 
 from ctu_assistant.ai.runtime import DEFAULT_MODEL_TIMEOUT, Runtime
-from ctu_assistant.backend import conversations, identity
+from ctu_assistant.backend import accounts, conversations, identity
 from ctu_assistant.backend.events import DEFAULT_HEARTBEAT_SECONDS, Problem
 from ctu_assistant.backend.limits import Limits
 from ctu_assistant.models import ChatModelPort
@@ -38,7 +38,10 @@ async def problem(request: Request, exc: Exception) -> Response:
     if isinstance(exc, HTTPException):
         status, detail, headers = exc.status_code, exc.detail, exc.headers
     elif isinstance(exc, RequestValidationError):
-        if request.url.path == API_PREFIX + identity.LOGIN_PATH and isinstance(exc.body, dict):
+        if request.url.path in {
+            API_PREFIX + identity.LOGIN_PATH,
+            API_PREFIX + accounts.USERS,
+        } and isinstance(exc.body, dict):
             request.state.login_email = identity.normalized_email(exc.body.get("email"))
         status, detail, headers = 422, "Dữ liệu gửi lên không hợp lệ.", None
     else:
@@ -60,6 +63,7 @@ def create_app(
     dsn: str,
     *,
     message_key: bytes,
+    session_key: bytes,
     origin: str = "https://localhost:8443",
     model: ChatModelPort | None = None,
     event_ttl: int = 30,
@@ -71,6 +75,8 @@ def create_app(
     timezone: str = conversations.DEFAULT_TIMEZONE,
     limits: Limits | None = None,
 ) -> FastAPI:
+    if len(session_key) != 32 or session_key == message_key:
+        raise ValueError("Cần bí mật phiên riêng dài 32 byte.")
     if concurrency < 1 or queue_size < 0 or not 0 < queue_timeout < float("inf"):
         raise ValueError("Cấu hình hàng đợi không hợp lệ.")
     if event_ttl <= 0:
@@ -115,6 +121,7 @@ def create_app(
     )
 
     app.state.limits = limits or Limits()
+    app.state.session_key = session_key
     app.state.cipher = AESGCM(message_key)
     app.state.timezone = tz
 
@@ -130,8 +137,12 @@ def create_app(
             response = await call_next(request)
         except Exception as exc:  # noqa: BLE001 - do not serialize server exceptions or input
             response = await problem(request, exc)
-        action = AUDITED.get(request.url.path)
-        if action and request.method == "POST" and response.status_code >= 400:
+        action = AUDITED.get(request.url.path) if request.method == "POST" else None
+        if request.url.path.startswith(API_PREFIX + "/"):
+            action = action or accounts.management_action(
+                request, request.url.path.removeprefix(API_PREFIX)
+            )
+        if action and response.status_code >= 400:
             try:
                 await run_in_threadpool(identity.audit_failure, request, action)
             except Error:
@@ -155,7 +166,7 @@ def create_app(
         500: errors,
         503: errors,
     }
-    for router in (identity.router, conversations.router):
+    for router in (identity.router, accounts.router, conversations.router):
         app.include_router(router, prefix=API_PREFIX, responses=responses)
     return app
 
@@ -177,6 +188,7 @@ def from_env(*, model: ChatModelPort | None = None) -> FastAPI:
         ),
         model_timeout=float(os.environ.get("MODEL_TIMEOUT_SECONDS", str(DEFAULT_MODEL_TIMEOUT))),
         timezone=os.environ.get("APP_TIMEZONE", conversations.DEFAULT_TIMEZONE),
+        session_key=b64decode(Path("/run/secrets/session_key").read_text().strip(), validate=True),
         message_key=b64decode(Path("/run/secrets/message_key").read_text().strip(), validate=True),
         limits=Limits(
             **{

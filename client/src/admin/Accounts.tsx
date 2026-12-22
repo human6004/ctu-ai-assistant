@@ -1,102 +1,212 @@
-import { useState, type SubmitEvent } from "react";
+import { useLayoutEffect, useRef, useState, type SubmitEvent } from "react";
 import { UserPlus } from "lucide-react";
+import { type AccountProps } from "../account/Account";
+import { accountError, useAccountData } from "../account/Settings";
 import { StateView } from "../app/StateView";
-import { Filter, SampleDialog } from "../legal/Controls";
+import { Filter } from "../legal/Controls";
+import {
+  Conflict, createUser, searchUsers, units, updateUser,
+  type AccountUnit, type AdminUser, type GrantedRole, type UserSearch, type UpdateUserData,
+} from "../transport/accounts";
 import { passwordRules } from "../transport/session";
-import { accounts, units } from "./admin.sample";
+import "./admin.css";
 
-function CreateAccount({ close }: { close: () => void }) {
-  const [error, setError] = useState<{ field: string; message: string }>();
-  const [summary, setSummary] = useState("");
+export const actionLabels = {
+  lock: "Khóa", unlock: "Mở khóa", role: "Đổi vai trò", assignment: "Sửa công tác", create: "Cấp tài khoản",
+};
+export type Action = "lock" | "unlock" | "role";
+type Change = { account: AdminUser; action: Action | "assignment" };
+type Row = { email: string; role: string; unit: string; locked: boolean; position?: string | null };
+
+export function AccountList<T extends Row>({ items, label, change, edit }: {
+  items: T[];
+  label: string;
+  change: (event: { account: T; action: Action }) => void;
+  edit?: (account: T) => void;
+}) {
+  if (!items.length) return <StateView kind="empty" compact title="Không có tài khoản phù hợp" />;
+  return <ul className="result-list admin-accounts" aria-label={label}>
+    {items.map(account => {
+      const action = account.locked ? "unlock" : "lock";
+      return <li key={account.email}>
+        <div>
+          <strong>{account.email}</strong>
+          <small>{[account.role, account.unit, account.position].filter(Boolean).join(" · ")}</small>
+        </div>
+        <span className="state-badge">{status(account.locked)}</span>
+        {account.role !== "ADMIN" && <div className="action-row">
+          {edit && <button type="button" className="btn-secondary" onClick={() => edit(account)}>Sửa công tác</button>}
+          <button type="button" className="btn-secondary" onClick={() => change({ account, action: "role" })}>{actionLabels.role}</button>
+          <button type="button" className="btn-secondary" onClick={() => change({ account, action })}>{actionLabels[action]}</button>
+        </div>}
+      </li>;
+    })}
+  </ul>;
+}
+
+function Assignment({ offices, account }: { offices: AccountUnit[]; account?: AdminUser }) {
+  const [unit, setUnit] = useState(account?.unit?.id ?? "");
+  return <>
+    <label>Đơn vị
+      <select className="control" required name="unit" value={unit} onChange={event => setUnit(event.target.value)}>
+        <option value="">Chọn đơn vị</option>
+        <option value="new">Thêm đơn vị mới</option>
+        {offices.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
+      </select>
+    </label>
+    {unit === "new" && <label>Tên đơn vị mới
+      <input name="unit_name" className="control" required pattern=".*\S.*" maxLength={150} autoComplete="off" />
+    </label>}
+    <label>Chức danh
+      <input name="position" className="control" required pattern=".*\S.*" maxLength={150}
+        defaultValue={account?.position ?? ""} autoComplete="off" />
+    </label>
+    <small>Đơn vị chỉ dùng cho tài khoản, không xác định đối tượng áp dụng văn bản.</small>
+  </>;
+}
+
+async function loadOffices(sid: string, required: boolean) {
+  return required ? units(sid) : [];
+}
+
+function AccountDialog({ props, change, close }: {
+  props: AccountProps; change: Change | "create"; close: (saved?: AdminUser, reload?: boolean) => void;
+}) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  const [error, setError] = useState<Error>();
+  const [pending, setPending] = useState(false);
+  const sid = props.user.login_session_id;
+  const account = change === "create" ? undefined : change.account;
+  const action = change === "create" ? "create" : change.action;
+  const role = account?.role === "USER" ? "LEGAL_OFFICER" : "USER";
+  const { value, state } = useAccountData(props, loadOffices, !account || action === "assignment");
   const { minLength, maxLength } = passwordRules.new_password;
 
-  function validation(field: string) {
-    const invalid = error?.field === field;
-    return { "aria-invalid": invalid, "aria-describedby": invalid ? "account-error" : undefined };
-  }
+  useLayoutEffect(() => {
+    const element = dialog.current!;
+    element.showModal();
+    return () => element.close();
+  }, []);
 
-  function check(event: SubmitEvent<HTMLFormElement>) {
+  async function submit(event: SubmitEvent<HTMLFormElement>) {
     event.preventDefault();
-    const form = event.currentTarget;
-    const email = form.querySelector<HTMLInputElement>('[type="email"]')!;
-    const password = form.querySelector<HTMLInputElement>('[type="password"]')!;
-    const title = form.querySelector<HTMLInputElement>('[name="title"]')!;
-    if (!email.validity.valid || accounts.some(item => item.email === email.value.toLowerCase())) {
-      setError({ field: "email", message: "Email không hợp lệ hoặc trùng tài khoản mẫu." });
-      email.focus();
-    } else if (!password.validity.valid || !password.value.trim()) {
-      setError({ field: "password", message: `Mật khẩu minh họa cần từ ${minLength} đến ${maxLength} ký tự.` });
-      password.focus();
-    } else if (!title.value.trim()) {
-      setError({ field: "title", message: "Nhập chức danh minh họa." });
-      title.focus();
-    } else {
-      const data = new FormData(form);
-      setSummary([email.value, data.get("role"), data.get("unit"), title.value.trim()].join(" · "));
+    if (pending) return;
+    const data = new FormData(event.currentTarget);
+    const unit = data.get("unit");
+    if ((!account || action === "assignment") && !unit) return;
+    const assignment = {
+      position: String(data.get("position")).trim(),
+      ...(unit === "new" ? { unit_name: String(data.get("unit_name")).trim() } : { unit_id: String(unit) }),
+    };
+    setError(undefined);
+    setPending(true);
+    try {
+      if (!account) {
+        close(await createUser(sid, {
+          ...assignment, email: String(data.get("email")).trim(), password: String(data.get("password")),
+          role: data.get("role") as GrantedRole,
+        }));
+      } else {
+        const version = account.version;
+        const body: UpdateUserData["body"] = action === "assignment" ? { ...assignment, version }
+          : action === "role" ? { role, version } : { locked: !account.locked, version };
+        close(await updateUser(sid, account.id, body));
+      }
+    } catch (error) {
+      accountError(props, error, setError);
+    } finally {
+      setPending(false);
     }
   }
 
-  const alert = error && <p id="account-error" className="admin-error" role="alert">{error.message}</p>;
-  return <SampleDialog title="Cấp tài khoản mẫu" action="Cấp tài khoản" onClose={close}>
-    <p>Chỉ nhập thông tin minh họa. Không dùng mật khẩu thật.</p>
-    <form noValidate className="admin-flow" onSubmit={check} onChange={() => { setError(undefined); setSummary(""); }}>
-      <label>Email mẫu<input type="email" className="control" autoComplete="off" required maxLength={254} {...validation("email")} /></label>
-      {error?.field === "email" && alert}
-      <label>Mật khẩu ban đầu minh họa<input type="password" className="control" autoComplete="new-password"
-        required minLength={minLength} maxLength={maxLength} placeholder={`Ít nhất ${minLength} ký tự`} {...validation("password")} /></label>
-      {error?.field === "password" && alert}
-      <div className="admin-grid">
+  return <dialog ref={dialog} className="preview-dialog" aria-label={actionLabels[action]}
+    onCancel={event => { event.preventDefault(); if (!pending) close(); }}>
+    <h2>{actionLabels[action]}</h2>
+    <form className="preview-content admin-flow" id="account-action" onSubmit={submit} inert={pending} aria-busy={pending}>
+      {account ? <strong>{account.email}</strong> : <>
+        <label>Email<input className="control" required name="email" type="email" maxLength={254} autoComplete="off" /></label>
+        <label>Mật khẩu ban đầu
+          <input type="password" className="control" name="password" required pattern=".*\S.*"
+            minLength={minLength} maxLength={maxLength} autoComplete="new-password" placeholder={`Ít nhất ${minLength} ký tự`} />
+        </label>
         <label>Vai trò cấp<select className="control" name="role"><option>USER</option><option>LEGAL_OFFICER</option></select></label>
-        <label>Đơn vị<select className="control" name="unit">{units.map(unit => <option key={unit}>{unit}</option>)}</select></label>
-      </div>
-      <label>Chức danh<input name="title" className="control" autoComplete="off" required {...validation("title")} /></label>
-      {error?.field === "title" && alert}
-      <button type="submit" className="btn-secondary">Kiểm tra biểu mẫu</button>
-      {summary && <p role="status" ref={node => { node?.scrollIntoView({ block: "nearest" }); }}>
-        Xem trước · {summary}
-      </p>}
+      </>}
+      {!account || action === "assignment" ? state ?? <Assignment offices={value ?? []} account={account} /> : <>
+        <p>{action === "role" ? account.role + " → " + role :
+          action === "lock" ? "Đang hoạt động → Đã khóa" : "Đã khóa → Đang hoạt động"}</p>
+        <p>{action === "unlock" ? "Người dùng cần đăng nhập lại." :
+          "Tất cả phiên đăng nhập của tài khoản này sẽ kết thúc. Thay đổi chưa lưu có thể mất."}</p>
+      </>}
     </form>
-  </SampleDialog>;
+    {error && <p className="admin-error" role="alert">{error.message}</p>}
+    <div className="preview-actions">
+      <button type="button" className="btn-secondary" disabled={pending} onClick={() => close()}>Hủy</button>
+      {error instanceof Conflict && account ?
+        <button type="button" className="btn-primary" onClick={() => close(undefined, true)}>Tải lại danh sách</button> :
+        <button form="account-action" type="submit" className="btn-primary" disabled={pending || !!state}>
+          {pending ? "Đang lưu…" : !account ? "Xác nhận cấp" : action === "assignment" ? "Lưu công tác" : "Xác nhận"}
+        </button>}
+    </div>
+  </dialog>;
 }
 
-type Change = { account: typeof accounts[number]; action: "Khóa" | "Mở khóa" | "Đổi vai trò" };
+function status(locked: boolean) {
+  return locked ? "Đã khóa" : "Đang hoạt động";
+}
 
-export function Accounts() {
-  const [role, setRole] = useState("");
-  const [status, setStatus] = useState("");
+export function Accounts(props: AccountProps) {
+  const [query, search] = useState<UserSearch>({});
+  const [email, setEmail] = useState("");
   const [dialog, setDialog] = useState<"create" | Change>();
-  const filtered = accounts.filter(item => (!role || item.role === role) && (!status || item.status === status));
-  const close = () => setDialog(undefined);
+  const [notice, setNotice] = useState("");
+  const { value, state } = useAccountData(props, searchUsers, query);
+  function filter(filters: UserSearch) {
+    setNotice("");
+    search({ email: email.trim(), role: query.role, locked: query.locked, ...filters });
+  }
 
-  return <section className="shell-card admin-flow">
-    <div className="admin-grid">
-      <Filter label="Vai trò" options={accounts.map(item => item.role)} value={role} onChange={setRole} />
-      <Filter label="Trạng thái" options={accounts.map(item => item.status)} value={status} onChange={setStatus} />
-      <div className="action-row">
-        {(role || status) && <button type="button" className="btn-secondary" onClick={() => { setRole(""); setStatus(""); }}>Bỏ lọc</button>}
+  function close(saved?: AdminUser, reload?: boolean) {
+    setDialog(undefined);
+    if (saved) {
+      setNotice((dialog === "create" ? "Đã cấp tài khoản " : "Đã cập nhật ") + saved.email + ".");
+      if (dialog === "create") {
+        setEmail(saved.email);
+        search({ email: saved.email });
+      } else search({ ...query });
+    } else if (reload) search({ ...query });
+  }
+
+  return <section className="admin">
+    <div className="shell-card admin-flow">
+      <div className="page-tools">
+        <h2>Quản lý tài khoản</h2>
         <button type="button" className="btn-primary" onClick={() => setDialog("create")}><UserPlus />Cấp tài khoản</button>
       </div>
+      <form className="admin-grid" onSubmit={event => { event.preventDefault(); filter({}); }}>
+        <label>Tìm theo email
+          <input type="search" className="control" autoComplete="off" maxLength={254} value={email} onChange={event => setEmail(event.target.value)} />
+        </label>
+        <Filter label="Vai trò" options={["USER", "LEGAL_OFFICER", "ADMIN"]} value={query.role ?? ""}
+          onChange={value => filter({ role: (value || null) as UserSearch["role"] })} />
+        <Filter label="Trạng thái" options={[status(false), status(true)]} value={query.locked == null ? "" : status(query.locked)}
+          onChange={value => filter({ locked: value ? value === status(true) : null })} />
+        <div className="action-row">
+          <button type="submit" className="btn-secondary">Tìm</button>
+          {(email || query.email || query.role || query.locked != null) &&
+            <button type="button" className="btn-secondary" onClick={() => { setEmail(""); setNotice(""); search({}); }}>Bỏ lọc</button>}
+        </div>
+      </form>
+      {notice && <p role="status">{notice}</p>}
+      {state ?? <AccountList label="Tài khoản" items={(value?.items ?? []).map(user => ({
+        ...user, original: user, unit: user.unit?.name ?? "",
+      }))} change={({ account, action }) => setDialog({ account: account.original, action })}
+        edit={account => setDialog({ account: account.original, action: "assignment" })} />}
+      {(query.cursor || value?.next_cursor) && <div className="action-row">
+        {query.cursor && <button type="button" className="btn-secondary" onClick={() => search({ ...query, cursor: null })}>Trang đầu</button>}
+        {value?.next_cursor && <button type="button" className="btn-secondary"
+          onClick={() => search({ ...query, cursor: value.next_cursor })}>Trang sau</button>}
+      </div>}
+      {dialog && <AccountDialog props={props} change={dialog} close={close} />}
     </div>
-    {filtered.length ? <ul className="result-list admin-accounts" aria-label="Tài khoản mẫu">
-      {filtered.map(account => {
-        const action = account.status === "Đã khóa" ? "Mở khóa" : "Khóa";
-        return <li key={account.email}>
-          <div><strong>{account.email}</strong><small>{account.role} · {account.unit}</small></div>
-          <span className="state-badge">{account.status}</span>
-          <div className="action-row">
-            <button type="button" className="btn-secondary" onClick={() => setDialog({ account, action: "Đổi vai trò" })}>Đổi vai trò</button>
-            <button type="button" className="btn-secondary" onClick={() => setDialog({ account, action })}>{action}</button>
-          </div>
-        </li>;
-      })}
-    </ul> : <StateView kind="empty" compact title="Không có tài khoản phù hợp" />}
-    {dialog === "create" ? <CreateAccount close={close} /> : dialog &&
-      <SampleDialog title={dialog.action + " tài khoản"} action={dialog.action} onClose={close}>
-        <strong>{dialog.account.email}</strong>
-        <p>{dialog.action === "Đổi vai trò" ?
-          dialog.account.role === "USER" ? "USER → LEGAL_OFFICER" : "LEGAL_OFFICER → USER" :
-          dialog.action === "Khóa" ? "Đang hoạt động → Đã khóa" : "Đã khóa → Đang hoạt động"}</p>
-        <p>Tài khoản và phiên đăng nhập giữ nguyên.</p>
-      </SampleDialog>}
   </section>;
 }

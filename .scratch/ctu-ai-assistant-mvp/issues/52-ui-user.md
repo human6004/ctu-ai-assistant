@@ -289,3 +289,7 @@ Theo [review §7.1](../reviews/ticket-ownership-audit.md#state), còn các trư�
 ### 14/12/2026 · Kiểm lại trong bản tổng nghiệm thu UI First
 
 **UI Acceptance PASS** · 6/6 tiêu chí, 8/8 nhóm. Đã kiểm lại Chat và USER với các ca đăng nhập lại cùng chủ, đối chiếu danh sách khi Back và Forward qua Lịch sử sau F5 ở mục khác chủ. Đọc đúng bản lưu, không tự POST lại khi 201, 202 hoặc SSE bị gián đoạn. Kiểm về qua menu, Back, Forward, F5, đổi chủ và lỗi danh sách sau sửa 51. Đối soát, lịch sử đầy đủ, Feedback và khóa phiên thật chờ 04, 22, 28, 29. [Báo cáo chung](../reviews/ui-first-final-acceptance.md) ghi kết quả sau [sửa P2/P3 của 51](51-khung-ung-dung-va-dieu-huong.md#follow-up-51). Functional Acceptance của phần chưa tích hợp DEFERRED.
+
+### Tích hợp Ticket 29 · 22/12/2026
+
+Giới hạn RAM tại thời điểm nghiệm thu UI First chỉ còn áp dụng cho bản rõ của khóa chống trùng và khóa giải mã. 29 nối kho mã hóa, năm trường lọc cùng màn chi tiết trong luồng tra cứu mẫu và hồ sơ thật ở bản thường. Dữ liệu văn bản thật vẫn chờ ticket sở hữu. Xem [kết quả 29](../evidence/29/README.md) và [ADR-0006](../../../docs/adr/0006-khoi-phuc-phien-web.md).

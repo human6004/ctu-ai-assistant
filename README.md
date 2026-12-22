@@ -7,7 +7,7 @@ Trợ lý AI hỏi đáp văn bản pháp luật, quy định, quy chế và quy
 ## Trạng thái dự án
 
 - Dự án có [55 ticket MVP](.scratch/ctu-ai-assistant-mvp/README.md). 01, 02 và 51–55 đã merge. [UI First](.scratch/ctu-ai-assistant-mvp/reviews/ui-first-final-acceptance.md) đã đóng qua PR #9. Ticket 04 thuộc giai đoạn Backend và tích hợp theo DAG.
-- [Ticket 01](.scratch/ctu-ai-assistant-mvp/issues/01-dang-nhap-web.md) cung cấp đăng nhập Web, hồ sơ, đồng ý xử lý dữ liệu, đổi mật khẩu và đăng xuất. Tác giả chấp nhận phải đăng nhập lại nếu F5 làm mất phản hồi xoay cookie. [Follow-up 01](.scratch/ctu-ai-assistant-mvp/issues/01-dang-nhap-web.md#refresh-f5) vẫn mở để đánh giá tự khôi phục ở 29.
+- [Ticket 01](.scratch/ctu-ai-assistant-mvp/issues/01-dang-nhap-web.md) cung cấp đăng nhập Web, hồ sơ, đồng ý xử lý dữ liệu, đổi mật khẩu và đăng xuất. Tác giả chấp nhận phải đăng nhập lại nếu F5 làm mất phản hồi xoay cookie. [Follow-up 01](.scratch/ctu-ai-assistant-mvp/issues/01-dang-nhap-web.md#refresh-f5) đã được đánh giá ở 29. Giữ từ chối cookie đã dùng, kể cả khi phản hồi bị mất.
 - [Ticket 02](.scratch/ctu-ai-assistant-mvp/issues/02-hoi-dap-dau-tien.md) cung cấp hỏi đáp Web qua REST và SSE, lưu hội thoại riêng trong PostgreSQL. P1 chưa kết nối nguồn văn bản.
 - 51–55 dùng chung khung điều hướng cho USER, LEGAL_OFFICER và ADMIN trên Web, cùng giao diện cá nhân trên Mobile. [UI Acceptance](.scratch/ctu-ai-assistant-mvp/reviews/ui-first-final-acceptance.md) trên bản nghiệm thu đạt 30/30 tiêu chí và 28/28 nhóm sau khi sửa UUID cũ trong lịch sử và tên hai nút hồ sơ của 51. **Functional Acceptance của phần chưa tích hợp vẫn DEFERRED. Android APK Acceptance chưa kiểm, thuộc 30 và 39.**
 - Các nhãn quyết định trong spec, tài liệu thiết kế và ADR vẫn có hiệu lực. Việc triển khai thử một phương án không làm thay đổi nhãn của phương án đó.
@@ -33,6 +33,14 @@ Các giá trị thử nghiệm dưới đây thuộc phương án PROPOSED. Có 
 - Nếu xác thực thành công nhưng chưa tải được hồ sơ, chọn **Thử tải lại hồ sơ**. Trang chỉ mở lại thao tác sau khi xác minh danh tính. Nếu phát hiện tài khoản đã đổi, tải lại trang để xem phiên hiện tại.
 - Mật khẩu mới từ 15 đến 256 ký tự. Access token 10 phút trong bộ nhớ, refresh cookie 7 ngày, xoay khi làm mới. Đổi mật khẩu thu hồi mọi phiên của tài khoản. Câu chữ thông báo lần đầu vẫn là TBD. Chức năng thao tác trên lịch sử và bộ nhớ thuộc các ticket sau.
 
+## Tài khoản và phiên ở Ticket 29
+
+Ở bản thường, ADMIN mở **Quản trị** để tìm theo email, lọc vai trò, trạng thái và cấp tài khoản. Chỉ cấp USER hoặc LEGAL_OFFICER. Có thể thêm đơn vị dùng cho tài khoản khi cấp hoặc cập nhật công tác. Đổi vai trò hoặc khóa sẽ kết thúc mọi phiên của người đó. Mở khóa cần đăng nhập lại. Chế độ USER chỉ đổi giao diện.
+
+Mở **Tài khoản** để chọn đơn vị, sửa chức danh và cách xưng hô. Email, quyền và trạng thái không được sửa qua hồ sơ. Các form minh họa trong bản xem trước vẫn tách riêng.
+
+Khi nâng cấp, chạy lại `deploy/start.ps1` với đúng volume và thư mục bí mật. Giữ cả `.secrets/message_key` và `.secrets/session_key`. Script tạo bí mật thứ hai nếu chưa có. Thay bí mật này làm mất khả năng đọc trạng thái trình duyệt cũ. Xem [ADR-0006](docs/adr/0006-khoi-phuc-phien-web.md).
+
 <a id="hỏi-đáp-web-ở-ticket-02"></a>
 
 ## Hỏi đáp Web ở Ticket 02 và 04
@@ -42,7 +50,7 @@ Sau khi chạy lệnh trên, đăng nhập và đồng ý xử lý dữ liệu �
 - Thử “Trợ lý làm được gì?” để nhận giới thiệu (`ANSWERED`), “Tôi được nghỉ phép bao nhiêu ngày?” để kiểm tra khi nguồn chưa sẵn sàng (`UNAVAILABLE`) và “Hôm nay thời tiết thế nào?” để xem từ chối ngoài phạm vi (`ABSTAINED`, `out_of_scope`).
 - LangGraph chạy trong API, dùng quy tắc tiếng Việt và mẫu cố định đã kiểm tra. Bộ nhận diện còn giới hạn, câu chưa nhận diện được chuyển sang nhánh cần nguồn. Chưa có tra cứu pháp lý, Graph Release hay LLM thật. `release_id` để trống theo phương án PROPOSED. Chỉ kiểm thử mới lắp adapter giả vào `ChatModelPort`.
 - [Ticket 04](.scratch/ctu-ai-assistant-mvp/issues/04-noi-lai-va-huy.md) nối lại SSE sau mốc đã đọc. Chọn **Dừng** để hủy lượt đang chờ hoặc đang chạy. Đóng tab vẫn để máy chủ xử lý.
-- Mất 201 hoặc 202 thì chọn **Tải lại hội thoại** để đối soát. Nếu chưa chắc chắn, thử đọc lại. Không tự gửi lại. Khi biết hội thoại, gửi lại thủ công cùng câu chưa xác nhận trong phiên này dùng lại khóa. F5 làm mất khóa trong RAM. Chỉ đọc bản lưu nếu đã biết đích, giữ cảnh báo chưa xác nhận. Khôi phục khóa an toàn qua F5 chờ Ticket 29.
+- Mất 201 hoặc 202 thì chọn **Tải lại hội thoại** để đối soát. Nếu chưa chắc chắn, thử đọc lại. Không tự gửi lại. Khi biết hội thoại, gửi lại thủ công cùng câu chưa xác nhận trong phiên này dùng lại khóa. F5 trong cùng lần đăng nhập cho phép nhận lại khóa giải mã sau xác thực. Nếu không ghi được bản mã đối soát vào IndexedDB thì Web báo chưa gửi. Kiểm tra kết nối và quyền lưu, sau đó nhấn Gửi. Vẫn có thể đọc lịch sử khi đủ quyền.
 - Nội dung tin nhắn được mã hóa ở tầng ứng dụng. Giữ riêng khóa `.secrets/message_key` do script tạo và bảo quản cùng thông tin khôi phục môi trường. Mất hoặc thay khóa sẽ khiến lịch sử cũ không thể giải mã.
 - Khi thử lại POST hỏi đáp sau 401, Web giữ khóa xoay phiên và giới hạn lần thử đó ở 10 giây để tab khác có thể tiếp tục. Hết hạn không chứng minh giao dịch thất bại. Nếu chưa biết kết quả tạo hoặc gửi, dùng GET đối soát. Mốc này độc lập với hạn chờ hàng đợi.
 - Cấu hình thử nghiệm PROPOSED gồm 2.000 ký tự mỗi câu, một worker API, `SSE_HEARTBEAT_SECONDS` mặc định 5 giây im lặng, `SSE_KEEP_SECONDS` mặc định 30 giây giữ sự kiện tạm sau khi kết thúc, `MODEL_TIMEOUT_SECONDS` mặc định 30 giây và `APP_TIMEZONE` mặc định `Asia/Ho_Chi_Minh`. Không lưu bản ghi SSE lâu dài và không giữ heartbeat trong bộ đệm phát lại. Danh sách hội thoại và tin nhắn giới hạn tạm ở 100/200 mục trước khi bổ sung phân trang cursor. Tiến trình có thể trôi qua rất nhanh khi dùng mẫu cố định.

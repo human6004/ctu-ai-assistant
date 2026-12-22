@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { Trash2 } from "lucide-react";
+import { WorkFields } from "./Settings";
 import { memories, profile } from "../app/user.sample";
 
 export function SettingsPreview() {
@@ -13,12 +14,7 @@ export function SettingsPreview() {
         <h3>Thông tin công tác và xưng hô</h3>
         <p>Các mục này chỉ gợi ý ngữ cảnh, không cấp quyền. Bạn có thể nhập thử nhưng chưa thể lưu.</p>
         <label>Đơn vị công tác<input className="control" defaultValue={profile.office} autoComplete="off" /></label>
-        <label>Chức danh<input className="control" defaultValue={profile.position} autoComplete="off" /></label>
-        <label>Cách xưng hô
-          <select className="control" defaultValue={profile.formOfAddress}>
-            <option>Anh/Chị</option><option>Thầy/Cô</option><option>Trung tính</option>
-          </select>
-        </label>
+        <WorkFields position={profile.position} address={profile.formOfAddress} />
         <div className="preview-actions">
           <button className="btn-primary" disabled>Lưu thay đổi</button>
         </div>

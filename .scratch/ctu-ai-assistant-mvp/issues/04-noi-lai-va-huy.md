@@ -76,3 +76,7 @@ Không nghiệm thu toàn hệ thống. Sau 29 kiểm lại khôi phục khóa q
 [Review, test hồi quy và migration 003](../evidence/04/results.md#nghiệm-thu-độc-lập-trước-merge). Standards và Spec đã kiểm lại sau sửa. Không còn Blocking, Major hay P2 đã biết. Giữ nguyên năm tiêu chí. Đạt 5/5 trong phạm vi 04.
 
 Pytest 68/68, Node 19/19. Preview 182/182 và 1/1 ca chuyển trang khi thử lại. Production thử 5/5 Shell, 2/2 kiểm kênh và 9/9 giao dịch, phiên. 03 còn ready-for-agent. [Bốn nhóm kiểm sau 29](29-cap-va-quan-ly-tai-khoan.md#comments) còn mở, gồm khôi phục cùng phiên, thu hồi và đổi phiên, lỗi kho và riêng tư, năm bộ lọc của 52.
+
+### Tích hợp Ticket 29 · 22/12/2026
+
+Bàn giao đối soát cho 29 theo D1 và E1. Khóa chống trùng dạng rõ chỉ ở RAM. Trước mỗi POST, Web đợi IndexedDB hoàn tất ghi bản mã tối thiểu. F5 cùng phiên có thể mở lại sau xác thực. Khi mất 201 hoặc 202 chỉ GET đối soát, không tự POST. Giữ API và quyền theo chủ của 04. Xem [kết quả 29](../evidence/29/README.md) và [ADR-0006](../../../docs/adr/0006-khoi-phuc-phien-web.md).

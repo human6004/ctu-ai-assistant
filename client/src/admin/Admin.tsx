@@ -5,7 +5,7 @@ import {
 } from "lucide-react";
 import { normalizeHashPath } from "../app/navigation";
 import { StateView } from "../app/StateView";
-import { Accounts } from "./Accounts";
+import { Accounts } from "./AccountsPreview";
 import { Organization, type ProposalProps } from "./Organization";
 import { Models } from "./Models";
 import { jobs, unavailable } from "./admin.sample";

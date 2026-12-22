@@ -56,6 +56,22 @@ Client không bao giờ gọi trực tiếp AI Service, Builder, Neo4j hoặc mo
 
 Web và Mobile dùng chung Public API, AI Agent, tài khoản, lịch sử hội thoại và Memory (CONFIRMED, C-12, J-02). Đồng bộ khi mở hoặc tải lại; không có kênh đẩy cập nhật theo người dùng. APK lấy địa chỉ Backend từ cấu hình, không gắn cứng trong gói. Quyền chức năng tuân theo ma trận ở [FUNCTIONAL_DESIGN.md §2](FUNCTIONAL_DESIGN.md#2-phân-quyền) và [SECURITY.md §3](SECURITY.md#3-phân-quyền); endpoint xác nhận và kích hoạt release theo quy trình ở [FUNCTIONAL_DESIGN.md §2.2](FUNCTIONAL_DESIGN.md#22-quyền-phê-duyệt-nghiệp-vụ). Endpoint upload văn bản phụ thuộc cách tiếp nhận dữ liệu (TBD, xem [OPEN_QUESTIONS.md](OPEN_QUESTIONS.md#b-dataset-và-tiếp-nhận-dữ-liệu)).
 
+### Tài khoản và phiên đã tích hợp ở Ticket 29
+
+Các đường dẫn dưới đây dùng tiền tố `/api/v1`. Kiểu đầy đủ nằm trong OpenAPI sinh từ FastAPI.
+
+| Phương thức và tuyến | Phạm vi, dữ liệu |
+|---|---|
+| GET /me | Hồ sơ chính chủ kèm `login_session_id`, `version`, `unit`, `position`, `form_of_address` |
+| GET /me/units | Danh sách đơn vị tài khoản, mỗi mục có `account_only=true` |
+| PATCH /me/preferences | Chủ tài khoản gửi phiên bản cùng ba trường `unit_id`, `position`, `form_of_address`. Trả hồ sơ mới |
+| GET /me/session-key | Sau đồng ý, Bearer và cookie cùng phiên. Trả `login_session_id` và `key` Base64, cấm lưu cache |
+| POST /admin/users/search | ADMIN đã đồng ý. Lọc theo email chứa chuỗi, vai trò và trạng thái khóa. Body có cursor UUID và limit từ 1 đến 100, mặc định 20 |
+| POST /admin/users | ADMIN đã đồng ý. Cấp USER hoặc LEGAL_OFFICER với email, mật khẩu ban đầu, đơn vị và chức danh. Trả 201 |
+| GET hoặc PATCH /admin/users/{id} | ADMIN đã đồng ý. Đọc chi tiết hoặc gửi phiên bản kèm một thay đổi vai trò, trạng thái khóa hoặc công tác. Không được thay đổi ADMIN |
+
+Công tác gồm chức danh và đúng một trong `unit_id` hoặc `unit_name`. Email định danh cố định. Dữ liệu sai trả 422, thiếu quyền 403, không có đích 404, trùng hoặc phiên bản cũ 409. Không truyền email tìm kiếm, bí mật hoặc khóa đối soát qua URL. Hợp đồng lượt hỏi giữ nguyên.
+
 ## 4. Hợp đồng streaming
 
 ### 4.1. Lựa chọn giao thức

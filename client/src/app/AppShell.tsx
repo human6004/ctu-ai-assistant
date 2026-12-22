@@ -27,6 +27,8 @@ import {
 } from "lucide-react";
 import { Account, roles, type AccountProps } from "../account/Account";
 import { BackendUrlPreview } from "../account/BackendUrlPreview";
+import { Settings } from "../account/Settings";
+import { Accounts } from "../admin/Accounts";
 import { SettingsPreview } from "../account/SettingsPreview";
 import { ChatMain, ChatRecents, useChat } from "../chat/Chat";
 import { HistoryPage, HistoryPreview } from "../chat/HistoryPage";
@@ -124,7 +126,8 @@ export function AppShell(props: AccountProps & { channel?: AppChannel }) {
     history.replaceState(state, "");
   }
 
-  const documentViews = useMemo(createDocumentViews, [user.id]);
+  const documentViews = useMemo(() => createDocumentViews(user.login_session_id), [user.login_session_id]);
+  const lastDocument = useRef<string | undefined>(undefined);
   useEffect(() => () => documentViews.invalidate(), [documentViews]);
   const chatView = isChat || activeRouteId === "history" ? activeRouteId : null;
   const chatController = useChat(accountProps, chatView, focusTarget => {
@@ -209,9 +212,10 @@ export function AppShell(props: AccountProps & { channel?: AppChannel }) {
   function navigate(path: string, replace = false) {
     const nextHash = `#${path}`;
     if (window.location.hash !== nextHash) {
+      if (history.state?.documentView) lastDocument.current = history.state.documentView;
       const state = isChat && path === "/chat" ? history.state : {
         ...(userMode && { viewAsUser: true }),
-        ...(path.startsWith("/documents") && { documentView: history.state?.documentView }),
+        ...(path.startsWith("/documents") && { documentView: lastDocument.current }),
       };
       if (replace) history.replaceState(state, "", nextHash);
       else history.pushState(state, "", nextHash);
@@ -242,6 +246,7 @@ export function AppShell(props: AccountProps & { channel?: AppChannel }) {
     setProposal(undefined);
     setViewAsUser(true);
     navigate("/chat");
+    history.replaceState({ ...history.state, viewAsUser: true }, "");
   }
 
   function exitUserMode() {
@@ -365,14 +370,14 @@ export function AppShell(props: AccountProps & { channel?: AppChannel }) {
       if (item.id === "account") {
         return (
           <div className="shell-page">
-            <div className={uiPreview ? "shell-account-grid" : "shell-stack"}>
+            <div className="shell-account-grid">
               <section className="shell-card">
                 <Account {...accountProps} />
                 <div className="account-history">
                   <a className="user-link" href="#/history">Xem lịch sử hội thoại</a>
                 </div>
               </section>
-              {uiPreview && <SettingsPreview />}
+              {uiPreview ? <SettingsPreview /> : <Settings {...accountProps} />}
               {uiPreview && isMobile && <BackendUrlPreview />}
               {uiPreview && <HistoryPreview account />}
             </div>
@@ -397,6 +402,7 @@ export function AppShell(props: AccountProps & { channel?: AppChannel }) {
         return (
           <div className="shell-page">
             <div className="shell-stack">
+              <Accounts {...accountProps} />
               <section className="shell-card shell-mode-card">
                 <div className="shell-mode-copy">
                   <span className="state-badge">Chế độ hiển thị · C-03</span>
@@ -414,8 +420,8 @@ export function AppShell(props: AccountProps & { channel?: AppChannel }) {
                 <StateView
                   kind="empty"
                   badge={`Chưa có giao diện · ${item.plannedTicket}`}
-                  title={item.label}
-                  description={item.summary}
+                  title="Công cụ quản trị khác"
+                  description="Cấu hình hệ thống, đơn vị, tác vụ và nhật ký quản trị."
                   icon={ROUTE_ICONS[item.id]}
                   actions={
                     <button type="button" className="btn-secondary" onClick={() => navigate("/chat")}>

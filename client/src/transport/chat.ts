@@ -6,38 +6,38 @@ export type { Conversation, Message, Stage, StreamEvent } from "./generated";
 export const maxQuestion = QuestionSchema.properties.question.maxLength;
 
 // Keep the verified retry inside the session lock, but bound the wait for other tabs.
-function postSignal(signal: AbortSignal, retry: boolean) {
+function retrySignal(signal: AbortSignal, retry: boolean) {
   return retry ? AbortSignal.any([signal, AbortSignal.timeout(10_000)]) : signal;
 }
 
 export function conversations(owner: string, signal: AbortSignal) {
-  return authorized(owner, async auth =>
-    (await api.listConversations({ auth, signal, throwOnError: true })).data
+  return authorized(owner, async (auth, retry) =>
+    (await api.listConversations({ auth, signal: retrySignal(signal, retry), throwOnError: true })).data
   );
 }
 
 export function createConversation(owner: string, key: string, signal: AbortSignal) {
   return authorized(owner, async (auth, retry) =>
-    (await api.createConversation({ auth, signal: postSignal(signal, retry), headers: { "idempotency-key": key }, body: {}, throwOnError: true })).data
+    (await api.createConversation({ auth, signal: retrySignal(signal, retry), headers: { "idempotency-key": key }, body: {}, throwOnError: true })).data
   );
 }
 
 export function messages(owner: string, conversation_id: string, signal: AbortSignal) {
-  return authorized(owner, async auth =>
-    (await api.listMessages({ auth, signal, path: { conversation_id }, throwOnError: true })).data
+  return authorized(owner, async (auth, retry) =>
+    (await api.listMessages({ auth, signal: retrySignal(signal, retry), path: { conversation_id }, throwOnError: true })).data
   );
 }
 
 export function send(owner: string, conversation_id: string, question: string, key: string, signal: AbortSignal) {
   return authorized(owner, async (auth, retry) => (await api.sendMessage({
-    auth, signal: postSignal(signal, retry), path: { conversation_id }, headers: { "idempotency-key": key },
+    auth, signal: retrySignal(signal, retry), path: { conversation_id }, headers: { "idempotency-key": key },
     body: { question }, throwOnError: true,
   })).data);
 }
 
 export function getRun(owner: string, run_id: string, signal: AbortSignal) {
-  return authorized(owner, async auth => (await api.getRun({
-    auth, signal, path: {run_id}, throwOnError:true,
+  return authorized(owner, async (auth, retry) => (await api.getRun({
+    auth, signal: retrySignal(signal, retry), path: {run_id}, throwOnError:true,
   })).data);
 }
 
@@ -52,13 +52,20 @@ export async function follow(owner: string, run_id: string, signal: AbortSignal,
       path: { run_id }, signal, sseMaxRetryAttempts: 1,
       headers: cursor ? {"last-event-id":String(cursor)} : {},
       onSseEvent: frame => { id = Number(frame.id); },
-      fetch: request => authorized(owner, async auth => {
+      fetch: request => authorized(owner, async (auth, retry) => {
         const headers = new Headers((request as Request).headers);
         headers.set("Authorization", "Bearer " + auth);
-        const response = await fetch(request, { headers });
-        expired = response.status === 410;
-        if (!response.ok) throw requestError(await response.json().catch(() => undefined), response);
-        return response;
+        // Limit the handshake inside the rotation lock, never the live stream.
+        const controller = new AbortController();
+        const timer = retry ? setTimeout(() => controller.abort(), 10_000) : undefined;
+        try {
+          const response = await fetch(request, { headers, signal: AbortSignal.any([signal, controller.signal]) });
+          expired = response.status === 410;
+          if (!response.ok) throw requestError(await response.json().catch(() => undefined), response);
+          return response;
+        } finally {
+          clearTimeout(timer);
+        }
       }),
       onSseError: error => { failure = error; },
     });
@@ -82,8 +89,8 @@ export async function follow(owner: string, run_id: string, signal: AbortSignal,
 }
 
 export function reconcile(owner: string, key: string, signal: AbortSignal, conversationId?: string) {
-  return authorized(owner, async auth => (await api.reconcileRequest({
-    auth, signal, throwOnError: true,
+  return authorized(owner, async (auth, retry) => (await api.reconcileRequest({
+    auth, signal: retrySignal(signal, retry), throwOnError: true,
     headers: {
       "idempotency-key": key,
       "x-operation": conversationId ? "send_message" : "create_conversation",
@@ -94,6 +101,6 @@ export function reconcile(owner: string, key: string, signal: AbortSignal, conve
 
 export function cancel(owner: string, run_id: string, signal: AbortSignal) {
   return authorized(owner, async (auth, retry) => (await api.cancelRun({
-    auth, signal: postSignal(signal, retry), path: {run_id}, throwOnError:true,
+    auth, signal: retrySignal(signal, retry), path: {run_id}, throwOnError:true,
   })).data);
 }

@@ -6,8 +6,8 @@
 
 | Trạng thái tại lần đồng bộ | Số lượng | Phạm vi |
 |---|---:|---|
-| done | 9 | 01, 02, [04](issues/04-noi-lai-va-huy.md#comments), [05](issues/05-ci-luot-hoi.md#comments) và phạm vi UI của 51–55. |
-| ready-for-agent | 40 | 03–50 trừ 04, 05 và sáu ticket thiếu đầu vào. Kiểm điều kiện theo DAG. |
+| done | 10 | 01, 02, [04](issues/04-noi-lai-va-huy.md#comments), [05](issues/05-ci-luot-hoi.md#comments), [29](issues/29-cap-va-quan-ly-tai-khoan.md#comments) trên nhánh làm việc và phạm vi UI của 51–55. |
+| ready-for-agent | 39 | 03–50 trừ 04, 05, 29 và sáu ticket thiếu đầu vào. Kiểm điều kiện theo DAG. |
 | needs-info | 6 | 12, 13, 14, 40, 41, 50 còn chờ đầu vào thật. |
 | needs-triage, ready-for-human, wontfix, in-progress | 0 | Không có ticket ở bốn trạng thái này. |
 
@@ -19,7 +19,7 @@
 2. **UI First đạt Gate trên bản đã review.** 51–55 đã merge vào `master` đến `876135c`. [Bản tổng nghiệm thu](reviews/ui-first-final-acceptance.md) đã vào `master` qua PR #9 tại `aedc71e`, chính thức đóng UI First và chuyển sang Backend.
 3. **Chỉ mở Backend và tiếp tục 03–50 khi hoàn tất UI First.** Từng ticket 51–55 phải đạt [UI Acceptance](#acceptance) cho toàn bộ phạm vi đã duyệt và có đủ bằng chứng trong `Comments`. Mọi lỗi P2 chặn UI Acceptance phải được xử lý và kiểm lại hoặc có quyết định ngoại lệ do tác giả phê duyệt, ghi rõ trong ticket. Giữ nguyên `Blocked by` và điều kiện dữ liệu của từng ticket chức năng.
 
-**Status `done`** ghi nhận phạm vi đã nghiệm thu. UI Acceptance trên bản nghiệm thu đạt **30/30 tiêu chí, 28/28 nhóm**. Đã kiểm lại [51](issues/51-khung-ung-dung-va-dieu-huong.md#follow-up-51) sau sửa UUID và tên nút hồ sơ, cùng [điều hướng 52](issues/52-ui-user.md#final-52) và các luồng 53–55. [Mất phản hồi refresh khi F5](issues/01-dang-nhap-web.md#refresh-f5) đã được tác giả chấp nhận là giới hạn trải nghiệm, còn mở để đánh giá tự khôi phục tại 29. Đối soát lượt hỏi và khóa phiên vẫn thuộc 04 và 29. Android APK Acceptance chưa kiểm, thuộc 30 và 39. Xem [chạy Web](../../README.md#chạy-web-trên-windows) và [xem trước Mobile](../../README.md#xem-trước-web-và-mobile).
+**Status `done`** ghi nhận phạm vi đã nghiệm thu. UI Acceptance trên bản nghiệm thu đạt **30/30 tiêu chí, 28/28 nhóm**. Đã kiểm lại [51](issues/51-khung-ung-dung-va-dieu-huong.md#follow-up-51) sau sửa UUID và tên nút hồ sơ, cùng [điều hướng 52](issues/52-ui-user.md#final-52) và các luồng 53–55. [Mất phản hồi refresh khi F5](issues/01-dang-nhap-web.md#refresh-f5) đã được tác giả chấp nhận là giới hạn trải nghiệm, 29 đã đánh giá và giữ yêu cầu đăng nhập lại nếu không xác minh được cookie. Đối soát lượt hỏi và khóa phiên vẫn thuộc 04 và 29. Android APK Acceptance chưa kiểm, thuộc 30 và 39. Xem [chạy Web](../../README.md#chạy-web-trên-windows) và [xem trước Mobile](../../README.md#xem-trước-web-và-mobile).
 
 **Functional Acceptance** được kiểm riêng tại ticket chức năng tương ứng và có thể ở mức `DEFERRED` cho đến khi Backend hoàn thành. UI Acceptance không thay thế nghiệm thu chức năng.
 
@@ -71,7 +71,7 @@ Sau khi [hoàn tất UI First](#thứ-tự-ưu-tiên), mở 03–49 theo DAG. Ti
 
 | Luồng | UI | Nghiệp vụ và tích hợp |
 |---|---|---|
-| [Khôi phục giao dịch](reviews/ticket-ownership-audit.md#tach-52) | 51 giữ tuyến. 52 giữ trạng thái trang, Back, Forward, F5, năm bộ lọc, đọc đúng ID đã biết và báo chưa xác nhận. 55 giữ tương tác Mobile. | 04 chống trùng hai POST bằng hai khóa riêng, một GET chỉ đọc có kiểm chủ khi mất 201/202. 29 giữ `login_session_id` qua refresh, cấp và thu hồi khóa theo lần đăng nhập. 52 chỉ giữ khóa chống trùng trong RAM. [Hợp đồng 04](../../docs/API_DESIGN.md#42-vòng-đời-một-lượt-hỏi) đã duyệt. Kỹ thuật mật mã của 29 còn TBD. |
+| [Khôi phục giao dịch](reviews/ticket-ownership-audit.md#tach-52) | 51 giữ tuyến. 52 giữ trạng thái trang, Back, Forward, F5, năm bộ lọc, đọc đúng ID đã biết và báo chưa xác nhận. 55 giữ tương tác Mobile. | 04 chống trùng hai POST bằng hai khóa riêng, một GET chỉ đọc có kiểm chủ khi mất 201/202. 29 giữ `login_session_id` qua refresh, cấp và thu hồi khóa theo lần đăng nhập. 52 chỉ giữ **bản rõ** khóa chống trùng trong RAM. 29 lưu bản mã tối thiểu trước POST và chỉ mở lại sau xác thực đúng phiên. [Hợp đồng 04](../../docs/API_DESIGN.md#42-vòng-đời-một-lượt-hỏi) đã duyệt. Xem [ADR-0006](../../docs/adr/0006-khoi-phuc-phien-web.md). |
 | [J5 · Phản hồi](reviews/ticket-ownership-audit.md#tich-hop-j5) | 52 xem trước và gửi. 53 giữ duy nhất hàng đợi và số chờ. 54 mở hàng đợi đó, mặc định lọc mục chuyển ADMIN. | 28 tiếp nhận và giới hạn một lượt theo C-05, G-04 của OPEN_QUESTIONS. 37 tích hợp xử lý, phân loại dữ liệu, truy xuất, diễn giải hoặc ngoài phạm vi, chuyển tiếp, trạng thái, người xử lý và lịch sử. 42 chỉ giám sát kỹ thuật. 47 kiểm quyền và cách ly. Không chép hội thoại hay Memory vào log. |
 | [J6 · Graph Release](reviews/ticket-ownership-audit.md#graph-release-web) | 53 giữ một danh sách, bộ lọc, chi tiết, chạy Builder, báo cáo, so sánh và phê duyệt nội dung cho LEGAL_OFFICER và ADMIN. 54 gắn điều kiện vận hành, kích hoạt, rollback dành riêng cho ADMIN, giữ trang tác vụ, log kỹ thuật và giám sát. | 35 nối toàn bộ J6 Web vào 06–10. Hai lối vào cùng release_id và nguồn trạng thái. Kiểm hai dấu riêng, quyền, lý do chặn và đọc lại sau tải trang. Chỉ 10 chặn 35. |
 | [Cơ cấu tổ chức](reviews/ticket-ownership-audit.md#co-cau-36) | 54 tạo và theo dõi đề xuất có nguồn. 53 xem xét, xác minh cùng đề xuất. Cây pháp lý chỉ đọc. | 36 điều phối vòng đời, kiểm cây sau kích hoạt và rollback. 34 xác minh từng mục, 13 đối chiếu org_id và lịch sử thật, 35 tích hợp phát hành, 41 kiểm nguồn thật. Không ghi trực tiếp Neo4j. |
@@ -83,7 +83,7 @@ Sau khi [hoàn tất UI First](#thứ-tự-ưu-tiên), mở 03–49 theo DAG. Ti
 - **UI Acceptance** ở 51–55. Đối chiếu từng nhóm trên trình duyệt, ghi vai trò, kênh, kích thước, trạng thái, tương tác, điều hướng, responsive, accessibility, phím Tab, Escape, focus và cảm ứng khi phù hợp. Kiểm mạng, hủy, thử lại, bản build mặc định và không báo thành công giả. Tách fixture khỏi hồi quy 01–02.
 - **Functional Acceptance** ở ticket chức năng. Qua seam gốc, kiểm API, database thật, nghiệp vụ, quyền, AI/KG và liên thông theo phạm vi, kể cả truy cập trái quyền, lỗi và đọc lại sau F5. Tách dữ liệu thử khỏi bằng chứng nguồn thật. Ghi vào Comments của nơi nghiệm thu. Không dùng UI Acceptance thay thế.
 - **[18 · Phương án B](issues/18-doi-tuong-va-xung-dot.md)** chỉ chờ 15, 17 để bắt đầu S3 với hồ sơ fixture có kiểu. S1 bắt buộc dùng `user_context` thật do Backend của 29 lấy từ hai phiên có hồ sơ khác nhau, gồm hỏi thay. Frontend không quyết quyền hoặc đối tượng. Thiếu hoặc trượt S1 thì 18 chưa được done, 19–21 tiếp tục chờ.
-- **52** không chờ 04 hoặc 29 để làm UI. Sau khi cả hai hoàn tất, kiểm lại đối soát, phục hồi, nhiều tab, refresh và đăng nhập mới trên phiên thật. Trước đó ghi rõ chưa nghiệm thu tích hợp. 22 và 28 kiểm cặp tin cắt trang. 30 và 39 kiểm APK và hai kênh.
+- **52** không chờ 04 hoặc 29 để làm UI. Đã kiểm đối soát, phục hồi, nhiều tab, refresh và đăng nhập mới trên phiên thử thật ở [29](evidence/29/README.md). 22 và 28 kiểm cặp tin cắt trang. 30 và 39 kiểm APK và hai kênh.
 - **14, 41, 50** tách bằng chứng P1–P2 thật và 8/8 trước mở rộng, J4 thật và nghiệp vụ J1/J2/J3/J5/J7. 50 dùng Local LLM, Web và Android, đối chiếu từng Claim với căn cứ, hiệu lực, đối tượng, quy trình và Form đã xác minh. Thiếu mẫu phải ghi chưa kiểm. 46, 47, 48 vẫn kiểm riêng khôi phục, an toàn và tải.
 
 ## Ownership Map

@@ -120,6 +120,12 @@ Nhóm thực thể và ghi chú:
 | Cấu hình | `SYSTEM_SETTING`, `MODEL_PROFILE`, `MODEL_ASSIGNMENT` | Model profile: engine, endpoint nội bộ, model id, context window, khả năng tool calling và structured output; assignment: vai trò sử dụng (router, generator, judge, embedding, reranker) |
 | Kiểm toán | `AUDIT_LOG` | Chỉ ghi thêm; ai, làm gì, trên đối tượng nào, khi nào, kết quả |
 
+### Tài khoản và phiên trong migration 004
+
+`app.sessions.login_session_id` là UUID duy nhất, bắt buộc, mặc định ngẫu nhiên riêng từng dòng kể cả khi nâng cấp từ 003. Refresh thay các băm và thời hạn trên cùng dòng. Không lưu khóa giải mã phiên. `app.users` giữ email duy nhất, thêm `locked`, `version` dương, `position`, `form_of_address` và FK `unit_id` có thể trống. Khóa quản trị độc lập hạn khóa tạm khi đăng nhập sai.
+
+`app.account_units` giữ UUID nội bộ, tên hiển thị và tên chuẩn hóa duy nhất. Dữ liệu do ADMIN thêm trong giao dịch cấp hoặc sửa tài khoản. Chỉ liên kết danh mục chính thức sau khi có căn cứ, không dùng ID này làm mã tổ chức pháp lý. Bootstrap áp dụng lần lượt migration dưới khóa giao dịch. Chạy lại không đổi mật khẩu, cấp lại UUID phiên hay viết lại lịch sử.
+
 ### Metadata văn bản cần lưu ở registry (PROPOSED)
 
 Để đáp ứng yêu cầu lưu thuộc tính và liên kết giữa các văn bản (FR-LO-03, FR-LO-05), registry nên lưu tối thiểu: loại văn bản, số ký hiệu, trích yếu, cơ quan hoặc đơn vị ban hành, người ký, ngày ban hành, ngày có hiệu lực, ngày hết hiệu lực, tình trạng hiệu lực do LEGAL_OFFICER xác nhận trên hệ thống, lĩnh vực, đối tượng áp dụng tóm tắt, phạm vi áp dụng (toàn trường, đơn vị), văn bản căn cứ, văn bản bị sửa đổi, thay thế, bãi bỏ, nguồn và tệp gốc. Danh sách cuối cùng phụ thuộc dataset (TBD).

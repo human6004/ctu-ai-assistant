@@ -1,3 +1,4 @@
+import { fingerprint, SessionVault } from "./sessionVault";
 import * as api from "./generated";
 import { client } from "./generated/client.gen";
 import { PasswordChangeSchema } from "./generated/schemas.gen";
@@ -5,17 +6,72 @@ import { PasswordChangeSchema } from "./generated/schemas.gen";
 export type { UserProfile } from "./generated";
 export const passwordRules = PasswordChangeSchema.properties;
 
-let session: { owner: string; auth: string } | undefined;
+let session: { sid: string; auth: string } | undefined;
+let vault: SessionVault | undefined;
+let generation = 0;
+
+export function storageFor(sid: string) {
+  if (vault?.id !== sid) throw new Unauthorized("Phiên đã thay đổi.");
+  return vault;
+}
+
+export function clearSession(purge: boolean) {
+  generation++;
+  session = undefined;
+  vault?.close(purge);
+  vault = undefined;
+}
+
+function checkGeneration(expected: number) {
+  if (generation !== expected) throw new Unauthorized("Phiên đăng nhập đã thay đổi.");
+}
+
+let sessionFailure: ((error: Unauthorized | ProfileUnavailable) => void) | undefined;
+
+function invalidate(epoch: number, error: unknown) {
+  if (epoch === generation && (error instanceof Unauthorized || error instanceof ProfileUnavailable)) {
+    clearSession(error instanceof Unauthorized);
+    sessionFailure?.(error);
+  }
+}
+
+async function unlock(profile: api.UserProfile) {
+  const sid = profile.login_session_id;
+  if (session?.sid !== sid) throw new Unauthorized("Phiên đăng nhập đã thay đổi.");
+  if (!vault && profile.terms_accepted_at) {
+    const epochAtUnlock = generation;
+    const scope = await fingerprint(sid);
+    checkGeneration(epochAtUnlock);
+    vault = new SessionVault(sid, scope, async () => {
+      const epoch = generation;
+      try {
+        const data = await authorizedChat(sid, async auth =>
+          (await api.getSessionKey({auth, signal: AbortSignal.timeout(8000), throwOnError: true})).data);
+        if (data.login_session_id !== sid) throw new Unauthorized("Khóa khác phiên.");
+        return data.key;
+      } catch (error) {
+        invalidate(epoch, error);
+        throw error;
+      }
+    });
+    void vault.current();
+  }
+  return profile;
+}
 const changes = typeof BroadcastChannel === "undefined" ? undefined : new BroadcastChannel("ctu-session");
 
-export function watchSession(update: (signedIn: boolean) => void) {
+export function watchSession(update: (signedIn: boolean) => void, failed: typeof sessionFailure) {
+  sessionFailure = failed;
   function receive({ data }: MessageEvent<unknown>) {
     if (data !== "signed-in" && data !== "signed-out" && data !== "password-changed") return;
-    session = undefined;
+    clearSession(true);
     update(data === "signed-in");
   }
   changes?.addEventListener("message", receive);
-  return () => changes?.removeEventListener("message", receive);
+  return () => {
+    sessionFailure = undefined;
+    changes?.removeEventListener("message", receive);
+  };
 }
 
 client.setConfig({
@@ -44,25 +100,27 @@ export function requestError(error: unknown, response?: Response) {
 client.interceptors.error.use(requestError);
 
 export class Unauthorized extends Error {}
-type ExpectedUser = Pick<api.UserProfile, "id"> | Pick<api.UserProfile, "email">;
+type ExpectedUser = Pick<api.UserProfile, "login_session_id"> | Pick<api.UserProfile, "email">;
 export class ProfileUnavailable extends Error {
   constructor(message: string, readonly expected?: ExpectedUser) {
     super(`Không thể tải hồ sơ. ${message}`);
   }
 }
 
-async function openProfile(token: api.Token, expected?: ExpectedUser) {
-  session = undefined;
+async function openProfile(epoch: number, token: api.Token, expected?: ExpectedUser) {
+  checkGeneration(epoch);
   const auth = token.access_token;
-  const { data: profile } = await api.getProfile({ auth, throwOnError: true }).catch((error: Error) => {
+  const { data: profile } = await api.getProfile({ auth, signal: AbortSignal.timeout(10_000), throwOnError: true }).catch((error: Error) => {
     if (error instanceof Unauthorized) throw error;
     throw new ProfileUnavailable(error.message, expected);
   });
-  if (expected && ("id" in expected ? profile.id !== expected.id : profile.email !== expected.email)) {
+  checkGeneration(epoch);
+  if (expected && ("login_session_id" in expected
+    ? profile.login_session_id !== expected.login_session_id : profile.email !== expected.email)) {
     throw new Unauthorized("Tài khoản đã thay đổi. Vui lòng tải lại trang.");
   }
-  session = { owner: profile.id, auth };
-  return profile;
+  session = { sid: profile.login_session_id, auth };
+  return unlock(profile);
 }
 
 // The cookie is shared by tabs. Keep rotation, verification and any retry in one lock.
@@ -72,43 +130,63 @@ function withSessionLock<T>(work: () => Promise<T>): Promise<T> {
 
 export function signIn(body: api.CredentialsWritable) {
   return withSessionLock(async () => {
+    clearSession(true);
+    const epoch = generation;
     const { data } = await api.login({ body, throwOnError: true });
+    checkGeneration(epoch);
     changes?.postMessage("signed-in");
-    return openProfile(data, { email: body.email.toLowerCase() });
+    return openProfile(epoch, data, { email: body.email.toLowerCase() });
   });
 }
 
 async function refresh(expected?: ExpectedUser) {
+  const epoch = generation;
   session = undefined;
-  const { data } = await api.refresh({ throwOnError: true }).catch((error: Error) => {
+  const { data } = await api.refresh({ signal: AbortSignal.timeout(10_000), throwOnError: true }).catch((error: Error) => {
+    checkGeneration(epoch);
     if (!expected || error instanceof Unauthorized) throw error;
     throw new ProfileUnavailable(error.message, expected);
   });
-  return openProfile(data, expected);
+  return openProfile(epoch, data, expected);
+}
+
+// Refresh belongs to the whole session, even when the initiating view unmounts.
+async function renew(sid: string) {
+  const epoch = generation;
+  try {
+    await refresh({login_session_id: sid});
+  } catch (error) {
+    invalidate(epoch, error);
+    throw error;
+  }
 }
 
 export function restore(expected?: ExpectedUser) {
-  return withSessionLock(() => refresh(expected));
+  const epoch = generation;
+  return withSessionLock(() => {
+    checkGeneration(epoch);
+    return refresh(expected);
+  });
 }
 
-export function authorized<T>(owner: string, send: (auth: string) => Promise<T>) {
+export function authorized<T>(sid: string, send: (auth: string) => Promise<T>) {
   return withSessionLock(async () => {
-    if (session?.owner !== owner) throw new Unauthorized("Vui lòng xác minh lại phiên đăng nhập.");
+    if (session?.sid !== sid) throw new Unauthorized("Vui lòng xác minh lại phiên đăng nhập.");
     try {
       return await send(session.auth);
     } catch (error) {
       if (!(error instanceof Unauthorized)) throw error;
-      await refresh({ id: owner });
+      await renew(sid);
       return send(session.auth);
     }
   });
 }
 
 // A slow chat POST must not hold the cookie rotation lock across its network round trip.
-export async function authorizedChat<T>(owner: string, send: (auth: string, retry: boolean) => Promise<T>) {
+export async function authorizedChat<T>(sid: string, send: (auth: string, retry: boolean) => Promise<T>) {
   // A verified token can start another request while a retry holds the rotation lock.
-  const token = session?.owner === owner ? session.auth : await withSessionLock(async () => {
-    if (session?.owner !== owner) throw new Unauthorized("Vui lòng xác minh lại phiên đăng nhập.");
+  const token = session?.sid === sid ? session.auth : await withSessionLock(async () => {
+    if (session?.sid !== sid) throw new Unauthorized("Vui lòng xác minh lại phiên đăng nhập.");
     return session.auth;
   });
   try {
@@ -116,31 +194,66 @@ export async function authorizedChat<T>(owner: string, send: (auth: string, retr
   } catch (error) {
     if (!(error instanceof Unauthorized)) throw error;
     return withSessionLock(async () => {
-      if (session?.owner !== owner) throw error;
-      if (session.auth === token) await refresh({id:owner});
+      if (session?.sid !== sid) throw error;
+      if (session.auth === token) await renew(sid);
       return send(session.auth, true);
     });
   }
 }
 
-export function accept(owner: string) {
-  return authorized(owner, async (auth) =>
-    (await api.acceptTerms({ auth, body: { accepted: true }, throwOnError: true })).data
+export function accept(sid: string) {
+  return authorized(sid, async (auth) =>
+    unlock((await api.acceptTerms({ auth, body: { accepted: true }, throwOnError: true })).data)
   );
 }
 
-export function signOut(owner: string) {
-  return authorized(owner, async (auth) => {
+export function signOut(sid: string) {
+  return authorized(sid, async (auth) => {
     await api.logout({ auth, throwOnError: true });
-    session = undefined;
+    clearSession(true);
     changes?.postMessage("signed-out");
   });
 }
 
-export function changePassword(owner: string, body: api.PasswordChange) {
-  return authorized(owner, async (auth) => {
+export function changePassword(sid: string, body: api.PasswordChange) {
+  return authorized(sid, async (auth) => {
     await api.changePassword({ auth, body, throwOnError: true });
-    session = undefined;
+    clearSession(true);
     changes?.postMessage("password-changed");
   });
+}
+
+// Recheck active browser tabs after suspension and when another device revokes access.
+export function observeAccess(sid: string, invalid: (error: Unauthorized | ProfileUnavailable) => void) {
+  let active = true;
+  let checking = false;
+  async function check() {
+    if (checking || !active || !navigator.onLine || session?.sid !== sid) return;
+    checking = true;
+    const epoch = generation;
+    try {
+      await authorizedChat(sid, auth => api.getProfile({auth, signal: AbortSignal.timeout(8000), throwOnError: true}));
+    } catch (error) {
+      if (!active || generation !== epoch) return;
+      if (error instanceof Unauthorized || error instanceof ProfileUnavailable) invalid(error);
+      else invalid(new ProfileUnavailable(
+        error instanceof Error ? error.message : "Không thể xác minh phiên.",
+        {login_session_id:sid},
+      ));
+    } finally {
+      checking = false;
+    }
+  }
+  const visible = () => { if (!document.hidden) void check(); };
+  const timer = setInterval(check, 60_000);
+  window.addEventListener("online", check);
+  window.addEventListener("pageshow", check);
+  document.addEventListener("visibilitychange", visible);
+  return () => {
+    active = false;
+    clearInterval(timer);
+    window.removeEventListener("online", check);
+    window.removeEventListener("pageshow", check);
+    document.removeEventListener("visibilitychange", visible);
+  };
 }

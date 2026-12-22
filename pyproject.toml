@@ -22,6 +22,8 @@ dev = [
 ]
 
 [tool.pytest.ini_options]
+# Fixture arguments, rewritten assertions and captured logs can contain credentials.
+addopts = "--tb=short --no-showlocals --show-capture=no --assert=plain"
 pythonpath = ["src"]
 testpaths = ["tests"]
 

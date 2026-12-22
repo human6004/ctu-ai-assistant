@@ -136,3 +136,7 @@ Nền `origin/master` tại `eda4f8b4763512fc346a096ced3b2470ee8a4ea2` đã có 
 ### 14/12/2026 · Kiểm lại trong bản tổng nghiệm thu UI First
 
 **UI Acceptance PASS** · 7/7 tiêu chí, 6/6 nhóm, quản trị 19/19. Kiểm chế độ USER, J5, J6 và CC-04 dùng chung với 53. Không gọi model hoặc thay đổi release thật. [Mất phản hồi refresh khi F5](01-dang-nhap-web.md#refresh-f5) đã được tác giả chấp nhận là giới hạn trải nghiệm, còn mở để đánh giá ở 29. [Báo cáo chung](../reviews/ui-first-final-acceptance.md) ghi kết quả sau [sửa P2/P3 của 51](51-khung-ung-dung-va-dieu-huong.md#follow-up-51). Functional Acceptance của phần chưa tích hợp DEFERRED.
+
+### Tích hợp Ticket 29 · 22/12/2026
+
+Bản thường nối danh sách, cấp tài khoản, đơn vị công tác, chức danh, thay đổi vai trò và khóa hoặc mở khóa với API của 29. Giữ form minh họa tách riêng ở preview. Không mở thêm nghiệp vụ tổ chức, audit hay vận hành. Xem [kết quả 29](../evidence/29/README.md) và [ADR-0006](../../../docs/adr/0006-khoi-phuc-phien-web.md).

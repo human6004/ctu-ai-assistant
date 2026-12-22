@@ -1,4 +1,4 @@
-type SessionKey = { loginSessionId: string; handle: object };
+export type SessionKey = { loginSessionId: string; handle: object };
 export interface SessionKeyProvider {
   current(): Promise<SessionKey | undefined>;
 }
@@ -7,8 +7,7 @@ export interface EncryptedSessionStore {
   read(ref: string, key: SessionKey): Promise<unknown>;
 }
 
-// The authenticated shell owns one instance. Ticket 29 will supply the session
-// and key provider. Without them only this mount's private memory is usable.
+// Cache entries belong to one authenticated shell. Only verified reads repopulate it.
 export class SessionViews<T> {
   private readonly cache = new Map<string, T>();
   private readonly valid: (value: unknown) => value is T;
@@ -50,7 +49,24 @@ export class SessionViews<T> {
     if (!this.closed && key?.loginSessionId === this.session) return key;
   }
 
+  private readonly writes = new Map<string, Promise<boolean>>();
+
   async flush(ref: string) {
+    const previous = this.writes.get(ref);
+    const value = this.get(ref);
+    const commit = async () => {
+      if (previous) await previous;
+      if (value !== this.get(ref)) return false;
+      return this.persist(ref);
+    };
+    const pending = commit();
+    this.writes.set(ref, pending);
+    const result = await pending;
+    if (this.writes.get(ref) === pending) this.writes.delete(ref);
+    return result;
+  }
+
+  private async persist(ref: string) {
     try {
       const value = this.get(ref);
       const key = await this.key();
