@@ -17,3 +17,15 @@ client/src/transport/generated/
 !deploy/
 !deploy/Caddyfile
 **/__pycache__/
+**/.env*
+**/.secrets/
+**/*.pem
+**/*.key
+**/pg_password
+**/api_password
+**/admin_password
+**/message_key
+**/tests/
+**/fixtures/
+**/fakes/
+**/snapshots/

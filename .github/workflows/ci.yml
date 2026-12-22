@@ -1,0 +1,61 @@
+name: CI
+
+on: [push, pull_request]
+
+permissions:
+  contents: read
+
+jobs:
+  quality:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - &checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - &uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.13.0"
+          python-version: "3.12"
+      - &node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+      - run: uv sync --locked
+      - run: uv run --locked ruff check src tests
+      - run: uv run --locked ruff format --check src tests
+      - run: uv run --locked mypy src tests
+      - run: npm --prefix client ci --no-audit
+      - run: npm --prefix client run lint
+      - name: FastAPI → OpenAPI → SDK → TypeScript + Vite
+        run: |
+          uv run --locked python src/export_openapi.py
+          npm --prefix client run generate
+          npm --prefix client run build
+      - run: node --test client/tests/*.unit.ts client/tests/*.test.ts
+
+  integration:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - *checkout
+      - *uv
+      - run: uv sync --locked
+      - name: Pytest · HTTP, SSE, imports, docker build and production layers
+        run: uv run --locked pytest -v
+
+  audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - *checkout
+      - *uv
+      - *node
+      - name: Audit locked Python dependencies
+        run: |
+          uv export --locked --no-emit-project --quiet -o "$RUNNER_TEMP/requirements.txt"
+          uvx pip-audit==2.10.1 --strict --disable-pip --require-hashes -r "$RUNNER_TEMP/requirements.txt"
+      - if: ${{ !cancelled() }}
+        run: npm --prefix client audit

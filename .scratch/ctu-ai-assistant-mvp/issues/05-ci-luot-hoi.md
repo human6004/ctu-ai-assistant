@@ -1,6 +1,6 @@
 # 05: Phát hiện thay đổi làm hỏng lượt hỏi ngay trong CI
 
-Status: ready-for-agent
+Status: in-progress
 
 Blocked by: 02
 
@@ -39,3 +39,16 @@ User story: 3, 4, 119
 - [ ] Không đóng gói fixture, adapter giả, snapshot thử hoặc secret vào image chạy thật. Kiểm model thật chạy riêng khi cần, không thêm benchmark vào CI.
 
 ## Comments
+
+- Bắt đầu trên `codex/05-ci-luot-hoi` tại `origin/master` = `54f7ada` (PR #10). 02 đã done, UI First đã đóng. 03 và dataset thật không chặn 05.
+- Tác giả duyệt ba job song song `quality`, `integration`, `audit`. Playwright hồi quy local riêng. Giữ J-04, ADR-0004 và nhãn quyết định gốc.
+- [Ma trận nghiệm thu, baseline, thử lỗi và review](../evidence/05/results.md). Giữ `in-progress` tới khi kiểm trên GitHub. Chưa commit, push hay mở PR.
+
+### Kết quả local
+
+1. Ruff, mypy 16 tệp, ESLint, OpenAPI → SDK → TypeScript và Vite đạt. Pytest 103/103, Node 19/19, build api và proxy đạt. Hai audit báo 0 lỗ hổng đã biết. Workflow và Dependabot qua kiểm schema, actionlint đạt. Chưa có run GitHub.
+2. Đổi operation ID bị chặn tại client với TS2339. Import AI nội bộ và vòng identity ↔ conversations đều làm test lỗi. Đã sửa kiểm gói cha và bổ sung hồi quy sau review.
+3. Đã kiểm đăng nhập, HTTP và SSE với PostgreSQL testcontainers và ChatModelPort giả. Ép pytest lỗi, không còn container thử, mạng hay volume mới. Chưa cần Neo4j hoặc File Storage ở P1.
+4. Hai image mặc định qua kiểm. Bản chứa mật khẩu giả và bản bật preview đều bị chặn. Quét theo dấu hiệu, có giới hạn ghi trong báo cáo. Không chạy model thật hay benchmark.
+
+Baseline Playwright 181/183. Kiểm lại preview 183/183 trên Compose mới, production 7/7 và 9/9. Không sửa nghiệp vụ, test hay assertion cũ. Hai reviewer đã kiểm lại sau sửa. Còn kiểm push và pull request trên GitHub, ghi URL run và đối chiếu Dependabot.
