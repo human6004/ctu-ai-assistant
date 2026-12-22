@@ -1,6 +1,6 @@
 # Ticket 05 · CI lượt hỏi
 
-**in-progress · Chờ xác minh trên GitHub.** [Ticket và bốn tiêu chí gốc](../../issues/05-ci-luot-hoi.md#tiêu-chí-nghiệm-thu) · [Workflow](../../../../.github/workflows/ci.yml) · [Dependabot](../../../../.github/dependabot.yml)
+**done · Đạt 4/4 tiêu chí.** [Ticket và bốn tiêu chí gốc](../../issues/05-ci-luot-hoi.md#tiêu-chí-nghiệm-thu) · [Workflow](../../../../.github/workflows/ci.yml) · [Dependabot](../../../../.github/dependabot.yml)
 
 ## Đầu vào và phạm vi
 
@@ -24,11 +24,11 @@ Dependabot hằng tuần    uv / npm / github-actions / docker
 
 ## Đối chiếu nghiệm thu
 
-Thứ tự theo [nguyên văn trong ticket](../../issues/05-ci-luot-hoi.md#tiêu-chí-nghiệm-thu). Kết quả dưới đây thuộc local.
+Thứ tự theo [nguyên văn trong ticket](../../issues/05-ci-luot-hoi.md#tiêu-chí-nghiệm-thu). Kết quả local và GitHub được ghi riêng.
 
 | TC | Triển khai | Kiểm thử | Bằng chứng cần đối chiếu |
 |---|---|---|---|
-| 1 | Ba job trên, ESLint cho TypeScript/TSX, CLI đã có và Dependabot | Sinh mới SDK, biên dịch client thật, pytest, hai target Docker, audit cả dev | Log chất lượng, build và audit bên dưới. Chờ run push và PR, GitHub đọc cấu hình Dependabot. |
+| 1 | Ba job trên, ESLint cho TypeScript/TSX, CLI đã có và Dependabot | Sinh mới SDK, biên dịch client thật, pytest, hai target Docker, audit cả dev | Push và PR đều đạt 3/3 job. Dependabot đạt kiểm schema. |
 | 2 | [Kiểm import](../../../../tests/ci/test_imports.py) và client phụ thuộc kiểu, phương thức SDK | Đổi operation ID, thử import cấm, vòng, alias, import tương đối, phụ thuộc bắc cầu và gói cha | TS2339, forbidden import, CycleError. Khôi phục và kiểm ca đúng. |
 | 3 | [Identity](../../../../tests/api/test_identity.py), [hội thoại](../../../../tests/api/test_conversations.py), PostgreSQL 17.11, Caddy, API và [adapter thử](../../../../tests/fakes/service.py) | Dùng testcontainers với context manager, mật khẩu và khóa sinh trong test. Ép lỗi khi stack đang chạy | Đã đối chiếu container, network, volume sau lỗi. P1 chưa có ca cần Neo4j hoặc File Storage. |
 | 4 | [.dockerignore](../../../../.dockerignore), [hai image production](../../../../tests/ci/test_images.py) | Duyệt cấu hình, lịch sử và từng lớp từ docker image save. Kiểm đường dẫn, dấu hiệu mẫu, adapter, khóa riêng và chuỗi gán bí mật | Hai bản mặc định đạt. Bản ép preview bị loại. Không tạo workflow model hoặc benchmark. |
@@ -55,7 +55,7 @@ Windows, Python 3.12.10, uv 0.13.0, Node 24.15.0, npm 11.12.1, Docker Engine 29.
 - `npm --prefix client ci --no-audit`, ESLint 0 cảnh báo, xuất OpenAPI từ FastAPI, sinh SDK, TypeScript strict và Vite đạt. Hai cảnh báo directive của lucide-react giống baseline. Node 19/19, không skip.
 - `uv export --locked --no-emit-project` giữ hash và phụ thuộc dev. pip-audit 2.10.1 với `--strict --disable-pip --require-hashes` và npm audit đều báo 0 lỗ hổng đã biết tại thời điểm chạy. Không tắt lỗi audit.
 - `uv run --locked pytest -v` đạt **103/103** trong 123,66 giây. Identity 18, hội thoại 50, import 19, image 16 (14 mẫu bị chặn và 2 target build thật). Không bỏ test. API và proxy build theo `docker build --quiet --target <target> -f deploy/Dockerfile .`, không gắn tag phát hành.
-- `actionlint` 1.7.12 và `git diff --check` đạt. `check-jsonschema` kiểm [schema Dependabot v2](https://www.schemastore.org/dependabot-2.0.json) và [schema workflow](https://www.schemastore.org/github-workflow.json) đạt. Đã đối chiếu đường dẫn manifest. Chưa có run GitHub hay PR tự động.
+- `actionlint` 1.7.12 và `git diff --check` đạt. `check-jsonschema` kiểm [schema Dependabot v2](https://www.schemastore.org/dependabot-2.0.json) và [schema workflow](https://www.schemastore.org/github-workflow.json) đạt. Đã đối chiếu đường dẫn manifest.
 - Kiểm bổ sung trong container Linux tạm. Bind mount từ Windows hiển thị quyền 777 làm Ruff báo EXE002. Đối chiếu chỉ mục Git 100644, sao chép vào container và áp quyền 644 ở bản sao. Ruff lint, format, mypy, 19 ca import và xuất OpenAPI đạt. Node 24 Alpine cài sạch, ESLint, sinh SDK, TypeScript, Vite, 19 ca Node và npm audit đạt. Không sửa mode trong repo.
 
 Image API chỉ có binary `uv`. Kiểm bổ sung pip-audit trên Linux bằng `uv tool run` thay lời gọi tắt `uvx` sau khi gặp `uvx: not found`. Không có lỗ hổng đã biết. Job audit cài uv qua setup-uv trên runner riêng.
@@ -76,7 +76,7 @@ Reviewer độc lập tái hiện vòng và phụ thuộc bị bỏ sót qua `__
 
 ## Spec
 
-Reviewer độc lập tái hiện hai nhóm lỗi, gồm worker hoặc backend nạp phụ thuộc qua gói cha và bí mật viết hoa trong mã Python hoặc JSON. Đã có test đỏ trước sửa và xanh sau sửa. Reviewer kiểm lại các tình huống cũ, ai.public hợp lệ, ba job và hai sự kiện. Không phát hiện mở rộng phạm vi. Còn thiếu bằng chứng từ GitHub.
+Reviewer độc lập tái hiện hai nhóm lỗi, gồm worker hoặc backend nạp phụ thuộc qua gói cha và bí mật viết hoa trong mã Python hoặc JSON. Đã có test đỏ trước sửa và xanh sau sửa. Reviewer kiểm lại các tình huống cũ, ai.public hợp lệ, ba job và hai sự kiện. Không phát hiện mở rộng phạm vi.
 
 ## Tệp thay đổi
 
@@ -85,9 +85,15 @@ Reviewer độc lập tái hiện hai nhóm lỗi, gồm worker hoặc backend n
 - Đóng gói và kiểm kỹ thuật trong `.dockerignore`, `tests/ci/test_images.py`, `tests/ci/test_imports.py`.
 - Hướng dẫn ở `README.md`. Trong `.scratch/ctu-ai-assistant-mvp/` cập nhật `README.md`, `issues/05-ci-luot-hoi.md` và `evidence/05/results.md`.
 
+## Nghiệm thu GitHub Actions · 4/4
+
+[PR #11](https://github.com/human6004/ctu-ai-assistant/pull/11), commit `4c7e6541130341da7dab9c4222ce5663a6e59327`. Cả [push](https://github.com/human6004/ctu-ai-assistant/actions/runs/50951488372) và [pull_request](https://github.com/human6004/ctu-ai-assistant/actions/runs/50951873844) đều đạt ba job `quality`, `integration`, `audit`. Mỗi run đạt 103/103 pytest, 19/19 Node, build và kiểm hai image api, proxy. pip-audit và npm audit không báo lỗ hổng đã biết. Kết hợp các phép thử lỗi local ở trên, đủ bốn tiêu chí của 05.
+
+Cấu hình Dependabot đã qua kiểm schema. Hoạt động cập nhật phiên bản trên nhánh mặc định cần xác minh sau merge.
+
 ## Giới hạn và bước trên GitHub
 
 - Phân tích import tĩnh dưới `src/ctu_assistant` không phát hiện mọi cách nạp mã động hoặc truy vấn thực thi. Kiểm quyền dữ liệu qua hành vi ở seam 1. Build kiểm tương thích với client hiện tại, không xác nhận tương thích với mọi phiên bản client cũ.
 - Kiểm image theo mẫu đã biết, không bảo đảm tìm được mọi bí mật. Bỏ qua thư viện, binary hệ thống và môi trường Python bên thứ ba tại `usr/lib/`, `usr/local/`, `usr/bin/`, `app/.venv/`. Không in nội dung tệp bị chặn. Không xóa bộ nhớ đệm Docker dùng chung.
 - Pytest tự thu nhận các ca mới trong `tests/`. Khi có seam 2 và 3, dùng testcontainers Neo4j theo nhu cầu, File Storage qua `tmp_path`, adapter sau các port tương ứng. Chưa kiểm APK, LLM thật, Graph Release hoặc nguồn pháp lý. Thêm target khi có image ứng dụng mới.
-- Chờ tác giả cho phép commit và push nhánh, rồi mở PR vào master. Kiểm ba job trên cả hai sự kiện, log test, build và audit. Kiểm Dependabot sau khi cấu hình có trên nhánh mặc định. Ghi URL run và kết quả vào Comments trước khi kết luận. Giữ nguyên branch protection.
+- Các URL trên ứng với commit triển khai trước khi bổ sung bằng chứng. Kiểm lại cả push và pull_request trên HEAD cuối trước khi squash merge. Theo dõi CI trên master và tách kết quả đọc cấu hình Dependabot khỏi bằng chứng job cập nhật đã chạy.

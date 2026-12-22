@@ -6,11 +6,10 @@
 
 | Trạng thái tại lần đồng bộ | Số lượng | Phạm vi |
 |---|---:|---|
-| done | 8 | 01, 02, [04](issues/04-noi-lai-va-huy.md#comments) và phạm vi UI của 51–55. |
-| in-progress | 1 | [05 · CI lượt hỏi](issues/05-ci-luot-hoi.md#comments) |
+| done | 9 | 01, 02, [04](issues/04-noi-lai-va-huy.md#comments), [05](issues/05-ci-luot-hoi.md#comments) và phạm vi UI của 51–55. |
 | ready-for-agent | 40 | 03–50 trừ 04, 05 và sáu ticket thiếu đầu vào. Kiểm điều kiện theo DAG. |
 | needs-info | 6 | 12, 13, 14, 40, 41, 50 còn chờ đầu vào thật. |
-| needs-triage, ready-for-human, wontfix | 0 | Không có ticket ở ba trạng thái này. |
+| needs-triage, ready-for-human, wontfix, in-progress | 0 | Không có ticket ở bốn trạng thái này. |
 
 01–50 giữ 216 tiêu chí và 95 cạnh. 51–55 giữ 30 tiêu chí và 7 cạnh. Các nhóm UI, ranh giới tích hợp và điều kiện nghiệm thu diễn giải phạm vi đã duyệt. Không thêm hay đánh số lại ô nghiệm thu.
 
