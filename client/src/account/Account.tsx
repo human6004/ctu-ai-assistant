@@ -40,8 +40,9 @@ export function Account({ user, onChange, onExit }: AccountProps) {
       return;
     }
     void run(async () => {
-      await changePassword(user.login_session_id, { current_password, new_password });
-      onExit("Đã đổi mật khẩu. Vui lòng đăng nhập lại.", true);
+      const cleared = await changePassword(user.login_session_id, { current_password, new_password });
+      onExit(cleared ? "Đã đổi mật khẩu. Vui lòng đăng nhập lại."
+        : "Đã đổi mật khẩu và thu hồi phiên. Chưa xóa được phiên trên thiết bị.", cleared);
     });
   }
 
@@ -91,7 +92,10 @@ export function Account({ user, onChange, onExit }: AccountProps) {
       </>}
       {error && <p role="alert">{error}</p>}
       <button type="button" className="secondary" disabled={pending}
-        onClick={() => run(async () => { await signOut(user.login_session_id); onExit(""); })}>
+        onClick={() => run(async () => {
+          const cleared = await signOut(user.login_session_id);
+          onExit(cleared ? "" : "Đã đăng xuất. Chưa xóa được phiên trên thiết bị.");
+        })}>
         <LogOut /> Đăng xuất
       </button>
     </div>

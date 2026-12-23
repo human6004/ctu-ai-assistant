@@ -218,3 +218,6 @@ dd + dt { margin-top: var(--space-4); }
   padding-bottom: max(var(--space-8), calc(var(--space-6) + var(--safe-bottom)));
   padding-left: max(var(--space-4), var(--safe-left));
 }
+.server-choice { overflow-wrap: anywhere; }
+.panel:has(form[aria-busy="true"]) .server-choice { display: none; }
+.panel .backend-url-settings { display: block; }

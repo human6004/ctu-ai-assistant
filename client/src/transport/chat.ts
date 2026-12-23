@@ -1,3 +1,4 @@
+import { isApk } from "./android";
 import * as api from "./generated";
 import { QuestionSchema } from "./generated/schemas.gen";
 import { authorizedChat as authorized, requestError } from "./session";
@@ -59,7 +60,8 @@ export async function follow(owner: string, run_id: string, signal: AbortSignal,
         const controller = new AbortController();
         const timer = retry ? setTimeout(() => controller.abort(), 10_000) : undefined;
         try {
-          const response = await fetch(request, { headers, signal: AbortSignal.any([signal, controller.signal]) });
+          const response = await fetch(request, { headers,
+            ...(isApk && { redirect: "error", credentials: "omit" }), signal: AbortSignal.any([signal, controller.signal]) });
           expired = response.status === 410;
           if (!response.ok) throw requestError(await response.json().catch(() => undefined), response);
           return response;

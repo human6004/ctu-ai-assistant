@@ -1486,3 +1486,46 @@ def test_admin_audit_via_proxy_survives_rollback_without_private_data(
         surfaces.extend([logs, str(db.execute("TABLE app.audit_log").fetchall())])
         if any(marker in surface for marker in private for surface in surfaces):
             pytest.fail("Private data in audit, error response or application log")
+
+
+@pytest.mark.parametrize("role", ["USER", "LEGAL_OFFICER", "ADMIN"])
+def test_android_personal_routes_through_proxy(
+    stack: tuple[str, str, DockerContainer], role: str
+) -> None:
+    url, owner, _ = stack
+    with browser(url) as phone:
+        del phone.headers["Origin"]
+        phone.headers["X-CTU-Client"] = "android"
+        sign_in(phone, owner, role)
+        phone.headers["Origin"] = "https://ctu.localhost"
+        assert phone.post("me/terms", json={"accepted": True}).is_success
+        cid = create(phone)
+        run = ask(phone, cid, "Xin chào").json()["run_id"]
+        stream = events(phone, run)
+        assert any(event["event"] == "progress" for event in stream)
+        assert [event["text"] for event in stream if event["event"] == "answer.delta"] == [INTRO]
+        assert events(phone, run, last_event_id="1") == stream[1:]
+        saved = phone.get(f"conversations/{cid}/messages")
+        assert saved.headers["access-control-allow-origin"] == "https://ctu.localhost"
+        assert saved.json()[1]["text"] == INTRO
+        headers = {
+            "Idempotency-Key": "first",
+            "X-Operation": "send_message",
+            "X-Conversation-ID": cid,
+        }
+        assert phone.get("requests/reconcile", headers=headers).json()["run_id"] == run
+        assert ask(phone, cid, "Xin chào").json()["run_id"] == run
+        outside = ask(phone, cid, "Hôm nay thời tiết thế nào?", "second").json()["run_id"]
+        final = events(phone, outside)[-1]
+        assert final["status"] == "ABSTAINED" and final["abstain_reason"] == "out_of_scope"
+        pending = ask(phone, cid, "Chào trợ lý", "third").json()["run_id"]
+        assert phone.post(f"runs/{pending}/cancel").json()["execution"] == "cancelled"
+        del phone.headers["X-CTU-Client"]
+        preflight = phone.options(
+            "admin/users/search",
+            headers={
+                "Access-Control-Request-Method": "POST",
+                "Access-Control-Request-Headers": "authorization,x-ctu-client",
+            },
+        )
+        assert "access-control-allow-origin" not in preflight.headers

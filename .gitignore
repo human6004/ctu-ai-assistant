@@ -8,6 +8,12 @@ __pycache__/
 .secrets/
 node_modules/
 client/dist/
+client/dist-android/
+client/android/local.properties
+client/android/app/src/dev/res/raw/
+*.apk
+*.jks
+*.keystore
 client/openapi.json
 client/src/transport/generated/
 client/test-results/

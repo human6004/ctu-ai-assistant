@@ -26,6 +26,7 @@ import {
   X,
 } from "lucide-react";
 import { Account, roles, type AccountProps } from "../account/Account";
+import { isApk, server } from "../transport/android";
 import { BackendUrlPreview } from "../account/BackendUrlPreview";
 import { Settings } from "../account/Settings";
 import { Audit } from "../admin/Audit";
@@ -381,6 +382,10 @@ export function AppShell(props: AccountProps & { channel?: AppChannel }) {
               </section>
               {uiPreview ? <SettingsPreview /> : <Settings {...accountProps} />}
               {uiPreview && isMobile && <BackendUrlPreview />}
+              {isApk && <section className="shell-card backend-url-settings">
+                <h3>Địa chỉ máy chủ Backend</h3><p className="server-choice">{server}</p>
+                <p>Đăng xuất để đổi máy chủ.</p>
+              </section>}
               {uiPreview && <HistoryPreview account />}
             </div>
           </div>
@@ -400,10 +405,10 @@ export function AppShell(props: AccountProps & { channel?: AppChannel }) {
           </Suspense>
         );
       }
-      if (item.id === "admin" && normalizeHashPath(hash) === "/admin/audit") {
+      if (!isApk && item.id === "admin" && normalizeHashPath(hash) === "/admin/audit") {
         return <Audit {...accountProps} />;
       }
-      if (item.id === "admin") {
+      if (!isApk && item.id === "admin") {
         return (
           <div className="shell-page">
             <div className="shell-stack">

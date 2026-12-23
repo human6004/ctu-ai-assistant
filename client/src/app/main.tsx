@@ -6,6 +6,8 @@ import "./page.css";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { LoaderCircle } from "lucide-react";
 import { createRoot } from "react-dom/client";
+import { BackendUrl } from "../account/BackendUrl";
+import { isApk, server, startAndroid } from "../transport/android";
 import { Account } from "../account/Account";
 import { Login } from "../account/Login";
 import { AppShell } from "./AppShell";
@@ -17,6 +19,7 @@ import { bindVisualViewport } from "./viewport";
 import { clearSession, observeAccess, ProfileUnavailable, restore, Unauthorized, watchSession, type UserProfile } from "../transport/session";
 
 function currentChannel() {
+  if (isApk) return "mobile" as const;
   return detectChannel({
     nativeBridge: readNativeBridge(),
     buildChannel: import.meta.env.VITE_APP_CHANNEL,
@@ -31,6 +34,7 @@ function resetLocationState() {
 
 function App() {
   const channel = currentChannel();
+  const [editing, setEditing] = useState(isApk && !server);
   const [user, setUser] = useState<UserProfile | ProfileUnavailable | null>();
   const [message, setMessage] = useState<{ text: string; success: boolean }>();
   const signedOut = user === null || (user !== undefined && !(user instanceof ProfileUnavailable) && !user.terms_accepted_at);
@@ -71,7 +75,7 @@ function App() {
         setUser(null);
       }
     }, handleFailure);
-    resume();
+    if (!isApk || server) resume();
     return unsubscribe;
   }, []);
   function exit(text: string, success = false) {
@@ -118,7 +122,8 @@ function App() {
         <p>Trợ lý tra cứu văn bản và quy trình nghiệp vụ dành cho cán bộ, giảng viên.</p>
       </div>
       <section className="panel" aria-label="Tài khoản" aria-live="polite">
-        {user === undefined ? <p className="loading"><LoaderCircle className="spin" /> Đang kiểm tra phiên…</p>
+        {editing ? <BackendUrl cancel={server ? () => setEditing(false) : undefined} />
+          : user === undefined ? <p className="loading"><LoaderCircle className="spin" /> Đang kiểm tra phiên…</p>
           : user instanceof ProfileUnavailable ? <>
               <h2>Hồ sơ chưa sẵn sàng</h2>
               <p role="alert">{user.message}</p>
@@ -126,9 +131,15 @@ function App() {
             </>
           : user ? <Account key={user.login_session_id} user={user} onChange={update} onExit={leave} />
           : <Login onLogin={next => { if (ticket === request.current) { resetLocationState(); update(next); } }} message={message} />}
+        {isApk && !editing && (user === null || user instanceof ProfileUnavailable) &&
+          <button className="secondary server-choice" onClick={() => setEditing(true)}>Đổi máy chủ · {server}</button>}
       </section>
     </main>
   );
 }
 
-createRoot(document.getElementById("root")!).render(<App />);
+const root = createRoot(document.getElementById("root")!);
+if (isApk) {
+  startAndroid().then(() => root.render(<App />)).catch(() =>
+    root.render(<main className="page"><p role="alert">Không thể mở kho phiên Android. Vui lòng mở lại ứng dụng.</p></main>));
+} else root.render(<App />);

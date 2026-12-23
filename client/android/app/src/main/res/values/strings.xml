@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">CTU AI Assistant</string>
+    <string name="title_activity_main">CTU AI Assistant</string>
+    <string name="package_name">vn.edu.ctu.assistant</string>
+    <string name="custom_url_scheme">vn.edu.ctu.assistant</string>
+</resources>

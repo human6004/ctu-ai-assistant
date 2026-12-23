@@ -48,8 +48,12 @@ Mọi dữ liệu từ client, từ văn bản và từ output của LLM đều 
 | Phiên | Access token thời hạn ngắn; refresh token xoay vòng, lưu dạng băm, thu hồi được | PROPOSED |
 | Bảo vệ đăng nhập | Giới hạn số lần thử, khóa tạm thời, ghi audit | PROPOSED |
 | Tài khoản đặc quyền | Xác thực đa yếu tố cho LEGAL_OFFICER và ADMIN để giai đoạn triển khai tại trường | CONFIRMED (không làm ở giai đoạn luận văn) |
-| Mobile | Lưu token trong kho an toàn của hệ điều hành (Keychain, Keystore) | PROPOSED |
+| Android | Plugin nội bộ giữ refresh token ở native, dùng Android Keystore. Access token và khóa khôi phục chỉ ở RAM | Tác giả duyệt phương án A trong [ADR-0007](adr/0007-phien-android.md) |
 | Web | Refresh token trong cookie `HttpOnly`, `Secure`, `SameSite`; access token chỉ giữ trong bộ nhớ trang; chống CSRF cho endpoint dùng cookie | PROPOSED |
+
+**Android trong Ticket 30.** Khóa AES-256 không xuất được nằm trong [Android Keystore](https://developer.android.com/privacy-and-security/keystore). Preferences riêng chỉ giữ origin, IV và bản mã GCM gắn với origin. Mất khóa hoặc sai xác thực thì bỏ bản mã. Khi máy chủ cũ ngoại tuyến, đổi đích xóa bí mật trên máy nhưng không thể thu hồi từ xa. Mất phản hồi sau xoay có thể buộc đăng nhập lại. Không ghi header phiên vào log. Không dùng cookie Web cho Android.
+
+WebView chỉ mở trang trong gói. Plugin xác minh máy chủ qua HTTPS trước khi đổi và từ chối redirect. [Cấu hình mạng Android](https://developer.android.com/privacy-and-security/security-config) cấm cleartext. Chỉ bản debug có tệp CA thử mới dùng CA đó cho đúng `localhost`. Bản release dùng kho tin cậy hệ thống.
 
 **Web trong Ticket 01 (PROPOSED).** Cookie làm mới dùng một lần. Các tab cùng nguồn dùng Web Locks để tuần tự hóa xác thực, xoay cookie, xác minh `GET /me` và gửi lại thao tác tối đa một lần. Token tạm chỉ dùng để lấy hồ sơ. Khi đăng nhập, Web so khớp email đã chuẩn hóa. Khi khôi phục một thao tác, Web so khớp UUID của chính lần đăng nhập, đã gắn với chủ hồ sơ, trước khi dùng token cho thao tác đó. Nếu không xác minh được, ẩn hồ sơ cũ và yêu cầu thử lại. Không tự gửi lại thao tác sau lỗi mạng.
 

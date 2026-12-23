@@ -187,6 +187,8 @@ def authenticated(
     *,
     lock: bool = False,
 ) -> UserProfile:
+    if credentials and not matches_channel(request, credentials.credentials):
+        raise HTTPException(401, "Phiên đăng nhập khác kênh.")
     user = session_profile(db, credentials.credentials) if credentials else None
     if not user:
         raise HTTPException(401, "Phiên đăng nhập không hợp lệ hoặc đã hết hạn.")
@@ -200,10 +202,33 @@ def authenticated(
     return user
 
 
+def is_android(request: Request) -> bool:
+    return request.headers.get("x-ctu-client") == "android"
+
+
+def matches_channel(request: Request, token: str) -> bool:
+    return token.startswith("apk.") == is_android(request)
+
+
+def refresh_secret(request: Request, *, strict: bool = True) -> str:
+    value = (
+        request.headers.get("x-ctu-refresh", "")
+        if is_android(request)
+        else request.cookies.get(COOKIE, "")
+    )
+    if value and not matches_channel(request, value):
+        if not strict:
+            return ""
+        raise HTTPException(401, "Phiên đăng nhập khác kênh.")
+    return value
+
+
 def issue_session(
-    db: DB, user_id: UUID, response: Response, *, previous: bytes | None = None
+    db: DB, user_id: UUID, request: Request, response: Response, *, previous: bytes | None = None
 ) -> Token:
-    access, refresh = token_urlsafe(), token_urlsafe()
+    # The channel prefix is part of the hashed credential. Relabelling it invalidates it.
+    prefix = "apk." if is_android(request) else ""
+    access, refresh = prefix + token_urlsafe(), prefix + token_urlsafe()
     if previous is None:
         db.execute(
             """INSERT INTO app.sessions
@@ -221,9 +246,12 @@ def issue_session(
         )
         if not rotated.rowcount:
             raise HTTPException(401, "Phiên đã hết hạn. Vui lòng đăng nhập lại.")
-    response.set_cookie(
-        COOKIE, refresh, max_age=REFRESH_SECONDS, httponly=True, secure=True, samesite="strict"
-    )
+    if is_android(request):
+        response.headers["X-CTU-Refresh"] = refresh
+    else:
+        response.set_cookie(
+            COOKIE, refresh, max_age=REFRESH_SECONDS, httponly=True, secure=True, samesite="strict"
+        )
     return Token(access_token=access)
 
 
@@ -237,7 +265,7 @@ def login(request: Request, response: Response, body: Credentials) -> Token:
         # A concurrent refresh can replace the cookie while login waits on the account.
         previous = db.execute(
             "SELECT login_session_id FROM app.sessions WHERE refresh_hash=%s",
-            (digest(request.cookies.get(COOKIE, "")),),
+            (digest(refresh_secret(request, strict=False)),),
         ).fetchone()
         check_account(db, email, limits)
         user = db.execute(
@@ -265,14 +293,14 @@ def login(request: Request, response: Response, body: Credentials) -> Token:
             "success",
             target=user["id"],
         )
-        return issue_session(db, user["id"], response)
+        return issue_session(db, user["id"], request, response)
 
 
 @router.post("/auth/refresh", operation_id="refresh")
 def refresh(request: Request, response: Response) -> Token:
     pool: Pool = request.app.state.pool
     with pool.connection() as db:
-        cookie_hash = digest(request.cookies.get(COOKIE, ""))
+        cookie_hash = digest(refresh_secret(request))
         user = db.execute(
             """SELECT u.email,u.id FROM app.users u JOIN app.sessions s ON u.id = s.user_id
                WHERE s.refresh_hash = %s""",
@@ -286,7 +314,7 @@ def refresh(request: Request, response: Response) -> Token:
             "SELECT id FROM app.users WHERE id=%s AND NOT locked FOR UPDATE", (user["id"],)
         ).fetchone():
             raise denied
-        return issue_session(db, user["id"], response, previous=cookie_hash)
+        return issue_session(db, user["id"], request, response, previous=cookie_hash)
 
 
 @router.post("/auth/logout", status_code=204, operation_id="logout")
@@ -294,7 +322,11 @@ def logout(request: Request, response: Response, credentials: Bearer) -> None:
     """Đăng xuất vẫn kiểm tra CSRF và hạn mức IP, miễn hạn mức tài khoản để thu hồi phiên."""
     pool: Pool = request.app.state.pool
     with pool.connection() as db:
-        cookie = request.cookies.get(COOKIE)
+        cookie = refresh_secret(request)
+        if credentials and not matches_channel(request, credentials.credentials):
+            raise HTTPException(401, "Phiên đăng nhập khác kênh.")
+        if is_android(request) and not (credentials and cookie):
+            raise HTTPException(401, "Thiếu thông tin phiên Android.")
         if not credentials and not cookie:
             raise HTTPException(401, "Chưa đăng nhập.")
         # Bind both presented credentials to one login, even if rotation holds the row lock.
@@ -311,7 +343,8 @@ def logout(request: Request, response: Response, credentials: Bearer) -> None:
         )
         if not removed.rowcount:
             raise HTTPException(401, "Phiên đăng nhập đã thay đổi.")
-    response.delete_cookie(COOKIE, httponly=True, secure=True, samesite="strict")
+    if not is_android(request):
+        response.delete_cookie(COOKIE, httponly=True, secure=True, samesite="strict")
 
 
 @router.get("/me", operation_id="getProfile")
@@ -336,7 +369,7 @@ def session_key(request: Request, credentials: Bearer) -> SessionKey:
         if not db.execute(
             """SELECT 1 FROM app.sessions WHERE login_session_id=%s
                            AND refresh_hash=%s AND refresh_expires_at > clock_timestamp()""",
-            (user.login_session_id, digest(request.cookies.get(COOKIE, ""))),
+            (user.login_session_id, digest(refresh_secret(request))),
         ).fetchone():
             raise HTTPException(401, "Phiên đăng nhập đã thay đổi.")
         info = b"ctu:web-session:v1:" + user.id.bytes + user.login_session_id.bytes
@@ -397,7 +430,8 @@ def change_password(
         audit.record(
             db, request.state.request_id, user.id, AUDITED[PASSWORD_PATH], "success", target=user.id
         )
-    response.delete_cookie(COOKIE, httponly=True, secure=True, samesite="strict")
+    if not is_android(request):
+        response.delete_cookie(COOKIE, httponly=True, secure=True, samesite="strict")
 
 
 def audit_failure(request: Request, action: str) -> None:
