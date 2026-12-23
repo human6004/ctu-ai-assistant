@@ -19,6 +19,7 @@ Action = Literal[
     "unlock_user",
     "change_assignment",
     "change_config",
+    "create_build",
 ]
 Result = Literal["success", "failure"]
 
@@ -34,7 +35,9 @@ def record(
 ) -> None:
     if action not in get_args(Action):
         raise ValueError("Hành động ngoài danh mục kiểm toán.")
-    fallback = "configuration" if action == "change_config" else "account"
+    fallback = {"change_config": "configuration", "create_build": "build_job"}.get(
+        action, "account"
+    )
     db.execute(
         """INSERT INTO app.audit_log (request_id, actor, action, target, result)
            VALUES (%s, %s, %s, %s, %s)""",

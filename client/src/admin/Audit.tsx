@@ -7,11 +7,16 @@ import { StateView } from "../app/StateView";
 import { auditDetail, searchAudit, type AuditEvent, type AuditSearch } from "../transport/audit";
 
 const actions = {
+  create_build: "Tạo tác vụ Builder",
   login: "Đăng nhập", change_password: "Đổi mật khẩu", update_preferences: "Cập nhật hồ sơ",
   search_users: "Tìm tài khoản", get_user: "Xem tài khoản", create_user: "Cấp tài khoản",
   update_user: "Sửa tài khoản", change_role: "Đổi vai trò", lock_user: "Khóa tài khoản",
   unlock_user: "Mở khóa tài khoản", change_assignment: "Sửa công tác", change_config: "Đổi cấu hình",
 } satisfies Record<NonNullable<AuditEvent["action"]>, string>;
+
+const targets: Record<string, string> = {
+  account: "Tài khoản", configuration: "Cấu hình hệ thống", build_job: "Tác vụ Builder",
+};
 
 const timeZone = "Asia/Ho_Chi_Minh";
 const hidden = "Đã ẩn";
@@ -23,8 +28,7 @@ function display(event: AuditEvent) {
     time: at.toLocaleTimeString("vi-VN", { timeZone, hourCycle: "h23" }),
     action: event.action ? actions[event.action] : hidden,
     actor: event.actor === "anonymous" ? "Chưa xác thực" : event.actor ?? hidden,
-    target: event.target === "account" ? "Tài khoản" :
-      event.target === "configuration" ? "Cấu hình hệ thống" : event.target ?? hidden,
+    target: event.target ? targets[event.target] ?? event.target : hidden,
     result: event.result,
   };
 }
@@ -137,8 +141,10 @@ export function Audit(account: AccountProps) {
             {Object.entries(actions).map(([key, label]) => <option key={key} value={key}>{label}</option>)}
           </select></label>
           <label>Đối tượng<input className="control" name="target" list="targets" placeholder="UUID hoặc loại đối tượng"
-            pattern={uuid + "|account|configuration"} maxLength={36} /></label>
-          <datalist id="targets"><option value="account">Tài khoản</option><option value="configuration">Cấu hình</option></datalist>
+            pattern={[uuid, ...Object.keys(targets)].join("|")} maxLength={36} /></label>
+          <datalist id="targets">
+            {Object.entries(targets).map(([key, label]) => <option key={key} value={key}>{label}</option>)}
+          </datalist>
           <label>Kết quả<select className="control" name="result">
             <option value="">Tất cả</option><option value="success">Thành công</option><option value="failure">Thất bại</option>
           </select></label>
