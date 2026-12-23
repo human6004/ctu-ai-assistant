@@ -27,10 +27,13 @@ router = APIRouter(prefix="/admin/audit", dependencies=[Depends(check_ip)])
 SELECT = "SELECT request_id, occurred_at, actor, action, target, result FROM app.audit_log"
 
 
+TargetLabel = Literal["account", "configuration", "build_job"]
+
+
 class AuditSearch(BaseModel):
     model_config = ConfigDict(extra="forbid")
     actor: UUID | Literal["anonymous"] | None = None
-    target: UUID | Literal["account", "configuration"] | None = None
+    target: UUID | TargetLabel | None = None
     action: Action | None = None
     result: Result | None = None
     request_id: UUID | None = None
@@ -58,7 +61,7 @@ class AuditEvent(BaseModel):
     occurred_at: datetime
     actor: UUID | Literal["anonymous"] | None
     action: Action | None
-    target: UUID | Literal["account", "configuration"] | None
+    target: UUID | TargetLabel | None
     result: Result
 
     # The original text columns are unconstrained. Never echo arbitrary legacy text.
@@ -70,7 +73,7 @@ class AuditEvent(BaseModel):
     @field_validator("actor", "target", mode="before")
     @classmethod
     def safe_reference(cls, value: str, info: ValidationInfo) -> str | None:
-        labels = ("anonymous",) if info.field_name == "actor" else ("account", "configuration")
+        labels = ("anonymous",) if info.field_name == "actor" else get_args(TargetLabel)
         if value in labels:
             return value
         try:

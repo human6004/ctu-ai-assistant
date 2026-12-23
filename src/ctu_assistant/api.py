@@ -25,7 +25,7 @@ from starlette.middleware.base import RequestResponseEndpoint
 from starlette.middleware.cors import CORSMiddleware
 
 from ctu_assistant.ai.runtime import DEFAULT_MODEL_TIMEOUT, Runtime
-from ctu_assistant.backend import accounts, conversations, identity, operations
+from ctu_assistant.backend import accounts, conversations, identity, operations, releases
 from ctu_assistant.backend.events import DEFAULT_HEARTBEAT_SECONDS, Problem
 from ctu_assistant.backend.limits import Limits
 from ctu_assistant.models import ChatModelPort
@@ -33,7 +33,7 @@ from ctu_assistant.models import ChatModelPort
 logger = logging.getLogger("ctu.requests")
 API_PREFIX = "/api/v1"
 AUDITED = {API_PREFIX + path: name for path, name in identity.AUDITED.items()}
-
+AUDITED[API_PREFIX + releases.JOBS] = "create_build"
 
 ANDROID_ORIGIN = "https://ctu.localhost"
 NATIVE_AUTH = {"/auth/login", "/auth/refresh", "/auth/logout", "/me/session-key"}
@@ -215,7 +215,13 @@ def create_app(
         500: errors,
         503: errors,
     }
-    for router in (identity.router, accounts.router, conversations.router, operations.router):
+    for router in (
+        identity.router,
+        accounts.router,
+        conversations.router,
+        operations.router,
+        releases.router,
+    ):
         app.include_router(router, prefix=API_PREFIX, responses=responses)
     return app
 

@@ -14,6 +14,7 @@ UNSAFE_PATH = re.compile(
     re.IGNORECASE,
 )
 MARKERS = (
+    "CTU06-ONLY-IN-TESTS",
     "test-model:call",
     "UNSAFE_DRAFT",
     "Dữ liệu mẫu",
