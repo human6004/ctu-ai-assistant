@@ -11,7 +11,7 @@ import { Models } from "./Models";
 import { jobs, unavailable } from "./admin.sample";
 import { Jobs, jobFilters } from "./Jobs";
 import { Monitoring } from "./Monitoring";
-import { Audit } from "./Audit";
+import { AuditPreview } from "./AuditPreview";
 import "./admin.css";
 
 const tools = [
@@ -90,7 +90,7 @@ export default function Admin({ hash, enterUserMode, ...proposal }: ProposalProp
         section === "models" ? <Models /> :
         section === "jobs" ? <Jobs key={hash} initial={filter?.status} /> :
         section === "monitoring" ? <Monitoring /> :
-        section === "audit" ? <Audit /> :
+        section === "audit" ? <AuditPreview /> :
         <Dashboard />}
     </div>
   </div>;

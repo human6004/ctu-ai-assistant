@@ -134,3 +134,4 @@
 .admin-event .state-badge { margin-left: 10px; }
 .admin-event small { margin-top: 4px; }
 .admin-event summary { padding-block: 2px; }
+.admin-event[open] > summary { margin-bottom: var(--space-3); }

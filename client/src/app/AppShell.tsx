@@ -28,6 +28,7 @@ import {
 import { Account, roles, type AccountProps } from "../account/Account";
 import { BackendUrlPreview } from "../account/BackendUrlPreview";
 import { Settings } from "../account/Settings";
+import { Audit } from "../admin/Audit";
 import { Accounts } from "../admin/Accounts";
 import { SettingsPreview } from "../account/SettingsPreview";
 import { ChatMain, ChatRecents, useChat } from "../chat/Chat";
@@ -38,6 +39,7 @@ import type { AppChannel } from "./channel";
 import { uiPreview } from "./preview";
 import {
   groupedNavItems,
+  normalizeHashPath,
   isUserModeActive,
   resolveRoute,
   type RouteId,
@@ -398,10 +400,17 @@ export function AppShell(props: AccountProps & { channel?: AppChannel }) {
           </Suspense>
         );
       }
+      if (item.id === "admin" && normalizeHashPath(hash) === "/admin/audit") {
+        return <Audit {...accountProps} />;
+      }
       if (item.id === "admin") {
         return (
           <div className="shell-page">
             <div className="shell-stack">
+              <section className="shell-card admin page-tools">
+                <h2>Nhật ký thao tác</h2>
+                <a href="#/admin/audit">Audit Log <ChevronRight /></a>
+              </section>
               <Accounts {...accountProps} />
               <section className="shell-card shell-mode-card">
                 <div className="shell-mode-copy">
@@ -421,7 +430,7 @@ export function AppShell(props: AccountProps & { channel?: AppChannel }) {
                   kind="empty"
                   badge={`Chưa có giao diện · ${item.plannedTicket}`}
                   title="Công cụ quản trị khác"
-                  description="Cấu hình hệ thống, đơn vị, tác vụ và nhật ký quản trị."
+                  description="Cấu hình hệ thống, đơn vị và tác vụ."
                   icon={ROUTE_ICONS[item.id]}
                   actions={
                     <button type="button" className="btn-secondary" onClick={() => navigate("/chat")}>

@@ -72,6 +72,20 @@ Các đường dẫn dưới đây dùng tiền tố `/api/v1`. Kiểu đầy đ
 
 Công tác gồm chức danh và đúng một trong `unit_id` hoặc `unit_name`. Email định danh cố định. Dữ liệu sai trả 422, thiếu quyền 403, không có đích 404, trùng hoặc phiên bản cũ 409. Không truyền email tìm kiếm, bí mật hoặc khóa đối soát qua URL. Hợp đồng lượt hỏi giữ nguyên.
 
+### Nhật ký thao tác ở Ticket 38
+
+Cả hai tuyến dưới `/api/v1` chỉ đọc nhật ký. Backend kiểm hạn mức, Bearer, sự đồng ý và quyền ADMIN. Phiên hết hạn, bị thu hồi hoặc tài khoản bị khóa trả 401. Thiếu quyền hoặc chưa đồng ý trả 403. Kiểm lại phiên và vai trò sau khi chờ đọc, kể cả khi không tìm thấy sự kiện hoặc cursor. Kết quả và lỗi đều có `Cache-Control: no-store`. Mã trên header `X-Request-ID` thuộc lần tra cứu. Trường `request_id` trong từng sự kiện thuộc thao tác gốc.
+
+| Tuyến | Hợp đồng đang triển khai |
+|---|---|
+| POST /admin/audit/search | Body JSON, tối thiểu `{}`. Dùng POST như tìm tài khoản để giữ bộ lọc ngoài URL. Trả `items` và `next_cursor` hoặc null khi hết trang. Không tạo sự kiện mới khi tra cứu. |
+| GET /admin/audit/{request_id} | Trả một sự kiện theo khóa UUID. Trả 404 nếu không có. |
+
+- Các bộ lọc tùy chọn kết hợp bằng AND. So khớp chính xác `actor` (UUID hoặc `anonymous`), `target` (UUID, `account`, `configuration`), `action` (danh mục OpenAPI), `result` (`success`, `failure`) và `request_id` (UUID). `since` tính cả mốc đầu, `until` loại mốc cuối. Dùng ISO 8601 có T và múi giờ. Ví dụ ngày 01/12/2026 tại Việt Nam dùng `2026-12-01T00:00:00+07:00` đến `2026-12-02T00:00:00+07:00`.
+- Cursor (PROPOSED) dùng UUID của dòng cuối đã trả. Giữ nguyên bộ lọc khi đi tiếp, bỏ cursor khi đổi bộ lọc. Sắp giảm theo `(occurred_at, request_id)`. `limit` là số nguyên từ 1 đến 100, mặc định 20. Trường thừa, khoảng rỗng hoặc đảo, mã sai định dạng và mốc không còn tồn tại trả 422. Hạn mức trả 429 kèm Retry-After.
+- Chỉ trả `request_id`, `occurred_at`, `actor`, `action`, `target`, `result`. Trường text cũ ngoài danh mục được trả dưới dạng null. Không trả tên, email, nội dung lỗi gốc hay dữ liệu riêng. Khi đăng nhập sai, người thực hiện là `anonymous`. Mã tài khoản khớp, nếu có, chỉ nằm ở `target`.
+- Ghi thành công cùng giao dịch, ghi thất bại trong giao dịch riêng theo cơ chế 01 và 29 (PROPOSED). Nếu không ghi được lỗi DB, API báo lỗi thay vì xác nhận thành công. Không có API sửa hoặc xóa audit. Quyền LEGAL_OFFICER xem audit văn bản vẫn PROPOSED và chưa cấp.
+
 ## 4. Hợp đồng streaming
 
 ### 4.1. Lựa chọn giao thức

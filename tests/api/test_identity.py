@@ -9,7 +9,7 @@ from secrets import token_bytes, token_urlsafe
 from threading import Barrier
 from time import sleep
 from typing import Annotated, Any
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import psycopg
 import pytest
@@ -17,8 +17,10 @@ from argon2 import PasswordHasher
 from fastapi import Depends, FastAPI
 from fastapi.testclient import TestClient
 from psycopg.conninfo import make_conninfo
+from psycopg.rows import dict_row
 from testcontainers.community.postgres import PostgresContainer
 
+from ctu_assistant import audit
 from ctu_assistant.api import create_app
 from ctu_assistant.backend import identity
 from ctu_assistant.backend.limits import Limits
@@ -26,6 +28,8 @@ from ctu_assistant.bootstrap import install
 
 ORIGIN = "https://localhost:8443"
 ADMIN = "admin@example.org"
+AUDIT = "admin/audit"
+SEARCH = AUDIT + "/search"
 PASSWORD = token_urlsafe(24)
 DB_PASSWORD = token_urlsafe(24)
 SESSION_ROOT = token_bytes(32)
@@ -342,10 +346,20 @@ def test_bootstrap_rejects_bad_email_without_disclosing_input(empty_database: st
     assert "ADMIN_EMAIL" in str(failure.value)
 
 
+def read_event(admin: TestClient, key: str) -> dict[str, Any]:
+    detail = admin.get(f"{AUDIT}/{key}")
+    listing = admin.post(SEARCH, json={"request_id": key})
+    assert listing.status_code == detail.status_code == 200
+    visible: dict[str, Any] = detail.json()
+    assert visible["request_id"] == key
+    assert listing.json()["items"] == [visible]
+    return visible
+
+
 def test_integration_security_events_distinguish_actor_and_target(
     database: str, owner: str
 ) -> None:
-    """Supplementary check of the audit output until the audit reader is available."""
+    """Compare the stored events with what a new ADMIN session can actually read."""
     with browser(database) as web, psycopg.connect(owner) as reader:
         missing = web.post("auth/login", json={"email": ADMIN.upper()})
         unknown = web.post("auth/login", json={"email": "not-an-email", "password": ""})
@@ -357,7 +371,9 @@ def test_integration_security_events_distinguish_actor_and_target(
         invalid = web.post("me/password", json={**form, "new_password": "short"})
         wrong = web.post("me/password", json={**form, "current_password": "wrong"})
         changed = web.post("me/password", json=form)
-        # Audit is an output of these HTTP requests. Only the isolated test owner can read it.
+        assert changed.status_code == 204
+        login(web, ADMIN, form["new_password"])
+        assert web.post("me/terms", json={"accepted": True}).status_code == 200
         events = []
         for response, status in [
             (missing, 422),
@@ -374,6 +390,9 @@ def test_integration_security_events_distinguish_actor_and_target(
                 (response.headers["X-Request-ID"],),
             ).fetchone()
             assert row is not None and row[0].utcoffset() is not None
+            visible = read_event(web, response.headers["X-Request-ID"])
+            assert datetime.fromisoformat(visible["occurred_at"]) == row[0]
+            assert tuple(visible[k] for k in ("actor", "action", "target", "result")) == row[1:]
             events.append(row[1:])
         assert events == [
             ("anonymous", "login", account, "failure"),
@@ -386,16 +405,20 @@ def test_integration_security_events_distinguish_actor_and_target(
         ]
 
 
+def install_legacy(db: psycopg.Connection[tuple[Any, ...]], versions: tuple[str, ...]) -> None:
+    if not db.execute("SELECT 1 FROM pg_roles WHERE rolname='ctu_api'").fetchone():
+        verifier = db.pgconn.encrypt_password(DB_PASSWORD.encode(), b"ctu_api")
+        db.execute(
+            psycopg.sql.SQL("CREATE ROLE ctu_api LOGIN PASSWORD {}").format(verifier.decode())
+        )
+    for number in versions:
+        db.execute(next(Path("migrations").glob(f"{number}_*.sql")).read_text())
+
+
 def test_upgrade_preserves_003_and_rolls_back_failed_ddl(empty_database: str) -> None:
     owner = empty_database
     with psycopg.connect(owner) as db:
-        if not db.execute("SELECT 1 FROM pg_roles WHERE rolname='ctu_api'").fetchone():
-            verifier = db.pgconn.encrypt_password(DB_PASSWORD.encode(), b"ctu_api")
-            db.execute(
-                psycopg.sql.SQL("CREATE ROLE ctu_api LOGIN PASSWORD {}").format(verifier.decode())
-            )
-        for number in ("001", "002", "003"):
-            db.execute(next(Path("migrations").glob(f"{number}_*.sql")).read_text())
+        install_legacy(db, ("001", "002", "003"))
         db.execute(
             """INSERT INTO app.users(email,password_hash,role)
                       VALUES (%s,%s,'ADMIN')""",
@@ -677,7 +700,11 @@ def test_parallel_creation_and_management_audit(
         csrf = admin.patch(path, json={}, headers={"Origin": "invalid"})
         role = admin.patch(path, json={"version": 1, "role": "LEGAL_OFFICER"})
         stale = admin.patch(path, json={"version": 1, "locked": True})
+        locked = admin.patch(path, json={"version": 2, "locked": True})
+        unlocked = admin.patch(path, json={"version": 3, "locked": False})
         for response, status, action in [
+            (locked, 200, "lock_user"),
+            (unlocked, 200, "unlock_user"),
             (created, 201, "create_user"),
             (duplicate, 409, "create_user"),
             (invalid, 422, "update_user"),
@@ -691,6 +718,8 @@ def test_parallel_creation_and_management_audit(
                 (response.headers["X-Request-ID"],),
             ).fetchone()
             assert event == (actor, target, action, "success" if status < 400 else "failure")
+            visible = read_event(admin, response.headers["X-Request-ID"])
+            assert tuple(visible[k] for k in ("actor", "target", "action", "result")) == event
         traces = [json.loads(r.getMessage()) for r in caplog.records if r.name == "ctu.requests"]
         assert traces and all(set(t) == {"request_id", "status"} for t in traces)
         for sensitive in (
@@ -828,6 +857,8 @@ def test_management_audit_failure_rolls_back_revocation(database: str, owner: st
             (result.headers["X-Request-ID"],),
         ).fetchone()
         assert audit_row == (actor["id"], user["id"], "lock_user", "failure")
+        visible = read_event(admin, result.headers["X-Request-ID"])
+        assert tuple(visible[k] for k in ("actor", "target", "action", "result")) == audit_row
         denied = web.patch(f"{USERS}/{actor['id']}", json={"version": 1, "locked": True})
         assert denied.status_code == 403
         assert db.execute(
@@ -913,3 +944,333 @@ def test_expiry_during_profile_update_rolls_back(database: str, owner: str) -> N
         )
         assert response.status_code == 401
         assert web.get("me").json() == before
+
+
+def test_audit_admin_can_find_login_and_account_by_request(database: str) -> None:
+    with browser(database) as admin:
+        actor = consent(admin)["id"]
+        created = admin.post(USERS, json=CREATE)
+        assert created.status_code == 201
+        response = admin.post(SEARCH, json={})
+        assert response.status_code == 200
+        assert response.headers["cache-control"] == "no-store"
+        latest, first = response.json()["items"]
+        assert datetime.fromisoformat(latest["occurred_at"]).utcoffset() is not None
+        assert latest == {
+            "request_id": created.headers["X-Request-ID"],
+            "occurred_at": latest["occurred_at"],
+            "actor": actor,
+            "action": "create_user",
+            "target": created.json()["id"],
+            "result": "success",
+        }
+        assert first["actor"] == first["target"] == actor
+        assert first["action"] == "login"
+        assert response.json()["next_cursor"] is None
+
+
+def test_audit_upgrade_004_atomic_repeatable_and_append_only(empty_database: str) -> None:
+    with psycopg.connect(empty_database) as owner:
+        install_legacy(owner, ("001", "002", "003", "004"))
+        row = owner.execute("""INSERT INTO app.audit_log SELECT gen_random_uuid(), now(),
+                             'anonymous','login','account','failure' RETURNING *""").fetchone()
+        owner.commit()
+        # The missing result column breaks the grant after index creation.
+        owner.execute("ALTER TABLE app.audit_log RENAME COLUMN result TO bad_result")
+        owner.commit()
+        with pytest.raises(psycopg.Error):
+            install(empty_database, DB_PASSWORD, ADMIN, PASSWORD)
+        assert owner.execute("SELECT to_regclass('app.audit_recent')").fetchone() == (None,)
+        assert owner.execute("""SELECT has_column_privilege(
+            'ctu_api','app.audit_log','actor','SELECT')""").fetchone() == (False,)
+        owner.execute("ALTER TABLE app.audit_log RENAME COLUMN bad_result TO result")
+        owner.commit()
+    for _ in range(2):
+        install(empty_database, DB_PASSWORD, ADMIN, PASSWORD)
+    with psycopg.connect(empty_database, user="ctu_api", password=DB_PASSWORD) as api:
+        assert api.execute("TABLE app.audit_log").fetchall() == [row]
+        for statement in (
+            "UPDATE app.audit_log SET actor='anonymous'",
+            "DELETE FROM app.audit_log",
+            "TRUNCATE app.audit_log",
+        ):
+            with pytest.raises(psycopg.errors.InsufficientPrivilege), api.transaction():
+                api.execute(statement)
+
+
+def test_audit_detail_is_admin_only_and_read_only(database: str, owner: str) -> None:
+    with browser(database) as admin, browser(database) as web, psycopg.connect(owner) as db:
+        login(admin)
+        assert admin.post(SEARCH, json={}).status_code == 403
+        assert admin.get(f"{AUDIT}/{uuid4()}").status_code == 403
+        actor = consent(admin)["id"]
+        event = admin.post(SEARCH, json={}).json()["items"][0]
+        path = f"{AUDIT}/{event['request_id']}"
+        assert admin.get(path).json() == event
+        assert admin.get(f"{AUDIT}/{uuid4()}").status_code == 404
+        assert admin.get(f"{AUDIT}/invalid").status_code == 422
+        for method in ("PATCH", "DELETE", "PUT", "POST"):
+            assert admin.request(method, path).status_code == 405
+        for route in (AUDIT, SEARCH):
+            for method in ("PATCH", "DELETE", "PUT"):
+                assert admin.request(method, route).status_code in {404, 405}
+
+        def denied(client: TestClient, code: int) -> None:
+            for response in (client.get(path), client.post(SEARCH, json={})):
+                assert response.status_code == code
+                assert actor not in response.text and event["request_id"] not in response.text
+
+        denied(web, 401)
+        login(web, "user@example.org")
+        denied(web, 403)
+        for email in ("user@example.org", "legal_officer@example.org"):
+            consent(web, email)
+            denied(web, 403)
+        db.execute("UPDATE app.sessions SET access_expires_at=now() WHERE user_id=%s", (actor,))
+        db.commit()
+        denied(admin, 401)
+        login(admin)
+        assert admin.post("auth/logout").status_code == 204
+        denied(admin, 401)
+        login(admin)
+        db.execute("UPDATE app.users SET locked=true WHERE id=%s", (actor,))
+        db.commit()
+        denied(admin, 401)
+
+
+def test_audit_filters_boundaries_and_cursor(database: str, owner: str) -> None:
+    with browser(database) as admin, psycopg.connect(owner) as db:
+        actor = consent(admin)["id"]
+        ids = [str(uuid4()) for _ in range(6)]
+        start = "2026-12-01T00:00:00+07:00"
+        end = "2026-12-02T00:00:00+07:00"
+        for i, key in enumerate(ids):
+            db.execute(
+                "INSERT INTO app.audit_log VALUES (%s,%s,%s,'change_config','configuration',%s)",
+                (
+                    key,
+                    end if i == 5 else start,
+                    actor if i != 4 else "anonymous",
+                    "success" if i < 3 else "failure",
+                ),
+            )
+        db.commit()
+
+        def keys(**filters: object) -> list[str]:
+            response = admin.post(SEARCH, json=filters)
+            assert response.status_code == 200
+            return [row["request_id"] for row in response.json()["items"]]
+
+        ordered = [ids[5], *sorted(ids[:5], reverse=True)]
+        assert keys(target="configuration") == ordered
+        assert keys(action="change_config") == ordered
+        assert keys(result="failure") == [key for key in ordered if key in ids[3:]]
+        assert keys(actor="anonymous") == [ids[4]]
+        assert keys(request_id=ids[1]) == [ids[1]]
+        assert keys(since=start, until=end, action="change_config") == ordered[1:]
+        assert keys(
+            since="2026-11-30T17:00:00Z",
+            until=end,
+            actor=actor,
+            action="change_config",
+            target="configuration",
+            result="failure",
+        ) == [ids[3]]
+        assert keys(action="login", target="configuration") == []
+        cursor = None
+        found: list[str] = []
+        for _ in range(3):
+            page = admin.post(
+                SEARCH, json={"action": "change_config", "limit": 2, "cursor": cursor}
+            ).json()
+            assert len(page["items"]) == 2
+            found.extend(row["request_id"] for row in page["items"])
+            cursor = page["next_cursor"]
+        assert cursor is None and found == ordered
+
+        # A newer event between pages must not push older entries across a cursor.
+        first = admin.post(SEARCH, json={"action": "change_config", "limit": 2}).json()
+        assert [row["request_id"] for row in first["items"]] == ordered[:2]
+        newest = str(uuid4())
+        db.execute(
+            """INSERT INTO app.audit_log VALUES
+               (%s,'2026-12-03T00:00:00+07:00',%s,'change_config','configuration','success')""",
+            (newest, actor),
+        )
+        db.commit()
+        for _ in range(2):
+            assert keys(action="change_config", cursor=first["next_cursor"]) == ordered[2:]
+        assert keys(action="change_config") == [newest, *ordered]
+
+        for invalid in (
+            {"limit": 0},
+            {"limit": 101},
+            {"limit": True},
+            {"limit": "2"},
+            {"cursor": "invalid"},
+            {"cursor": str(uuid4())},
+            {"request_id": 1},
+            {"actor": ADMIN},
+            {"target": "not-a-target"},
+            {"action": "unknown"},
+            {"result": "error"},
+            {"extra": True},
+            {"until": "2026-12-01T00:00:00"},
+            {"since": 12345},
+            {"since": "12345"},
+            {"since": end, "until": start},
+            {"since": start, "until": start},
+        ):
+            rejected = admin.post(SEARCH, json=invalid)
+            assert rejected.status_code == 422 and ADMIN not in rejected.text
+
+
+def test_audit_no_private_fields_even_for_legacy_text(
+    database: str, owner: str, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level(logging.INFO, logger="ctu.requests")
+    with browser(database) as admin, psycopg.connect(owner) as db:
+        actor = consent(admin)["id"]
+        private = [
+            ADMIN,
+            "0900000038",
+            "000038000038",
+            "0000380000380000",
+            PASSWORD,
+            admin.headers["Authorization"].split()[1],
+            admin.cookies[identity.COOKIE],
+            admin.get("me/session-key").json()["key"],
+            "api-key-" + token_urlsafe(),
+            "secret-" + token_urlsafe(),
+            "question-" + token_urlsafe(),
+            "answer-" + token_urlsafe(),
+            "memory-" + token_urlsafe(),
+            "private-chat-" + token_urlsafe(),
+        ]
+        hashed = db.execute("SELECT password_hash FROM app.users WHERE id=%s", (actor,)).fetchone()
+        assert hashed
+        private.append(hashed[0])
+        payload = " ".join(private)
+        rejected = admin.post(USERS, json={**CREATE, "extra": payload})
+        assert rejected.status_code == 422
+        stored = db.execute("TABLE app.audit_log").fetchall()
+        # Simulate a legacy writer separately. New HTTP writes must be clean at rest.
+        key = str(uuid4())
+        db.execute(
+            "INSERT INTO app.audit_log VALUES (%s,clock_timestamp(),%s,%s,%s,'failure')",
+            (key, payload, payload, payload),
+        )
+        db.execute("""INSERT INTO app.audit_log VALUES
+                       (gen_random_uuid(),now(),'account','login','anonymous','failure')""")
+        db.commit()
+        page = admin.post(SEARCH, json={})
+        detail = admin.get(f"{AUDIT}/{key}")
+        invalid = admin.post(SEARCH, json={"action": payload})
+        assert invalid.status_code == 422
+        assert page.status_code == detail.status_code == 200
+        assert rejected.headers["X-Request-ID"] in caplog.text
+        for marker in private:
+            if any(
+                marker in surface
+                for surface in (
+                    str(stored),
+                    page.text,
+                    detail.text,
+                    caplog.text,
+                    invalid.text,
+                    rejected.text,
+                )
+            ):
+                pytest.fail("Private marker reached audit or logs")
+        assert detail.json() == page.json()["items"][0]
+        assert all(detail.json()[field] is None for field in ("actor", "action", "target"))
+
+
+@pytest.mark.parametrize("detail", [False, True])
+@pytest.mark.parametrize("missing", [False, True])
+@pytest.mark.parametrize("change", ["expired", "revoked", "demoted"])
+def test_audit_session_changes_while_waiting_for_read(
+    database: str, owner: str, detail: bool, change: str, missing: bool
+) -> None:
+    with browser(database) as admin, psycopg.connect(owner) as db, ThreadPoolExecutor() as pool:
+        actor = consent(admin)["id"]
+        event = admin.post(SEARCH, json={}).json()["items"][0]
+        key = str(uuid4()) if missing else event["request_id"]
+        filters = {"cursor": key} if missing else {}
+        db.execute("SET LOCAL lock_timeout = '3s'")
+        db.execute("LOCK TABLE app.audit_log IN ACCESS EXCLUSIVE MODE")
+        try:
+            read = (
+                pool.submit(admin.get, f"{AUDIT}/{key}")
+                if detail
+                else pool.submit(admin.post, SEARCH, json=filters)
+            )
+            for _ in range(500):
+                if db.execute("""SELECT 1 FROM pg_locks WHERE relation='app.audit_log'::regclass
+                              AND NOT granted""").fetchone():
+                    break
+                sleep(0.01)
+            else:
+                pytest.fail("Audit read did not reach the locked table")
+            if change == "demoted":
+                db.execute("UPDATE app.users SET role='USER' WHERE id=%s", (actor,))
+            elif change == "revoked":
+                db.execute("DELETE FROM app.sessions WHERE user_id=%s", (actor,))
+            else:
+                db.execute(
+                    "UPDATE app.sessions SET access_expires_at=clock_timestamp() WHERE user_id=%s",
+                    (actor,),
+                )
+        finally:
+            db.commit()
+        response = read.result(timeout=5)
+        assert response.status_code == (403 if change == "demoted" else 401)
+        assert event["request_id"] not in response.text
+
+
+def test_audit_configuration_event_from_fixture(database: str) -> None:
+    with browser(database) as admin:
+        actor = consent(admin)["id"]
+        key = str(uuid4())
+        with psycopg.connect(database, row_factory=dict_row) as fixture:
+            audit.record(fixture, key, UUID(actor), "change_config", "success", target=None)
+        event = admin.get(f"{AUDIT}/{key}").json()
+        assert event["action"] == "change_config"
+        assert event["actor"] == actor and event["target"] == "configuration"
+
+
+@pytest.mark.parametrize("detail", [False, True])
+def test_audit_expiry_while_waiting_for_session_lock(
+    database: str, owner: str, detail: bool
+) -> None:
+    with browser(database) as admin, psycopg.connect(owner) as db, ThreadPoolExecutor() as pool:
+        actor = consent(admin)["id"]
+        event = admin.post(SEARCH, json={}).json()["items"][0]
+        db.execute(
+            "UPDATE app.sessions SET access_expires_at=clock_timestamp()+interval '3 seconds' WHERE user_id=%s",
+            (actor,),
+        )
+        db.commit()
+        db.execute("SELECT 1 FROM app.sessions WHERE user_id=%s FOR UPDATE", (actor,))
+        try:
+            read = (
+                pool.submit(admin.get, f"{AUDIT}/{event['request_id']}")
+                if detail
+                else pool.submit(admin.post, SEARCH, json={})
+            )
+            for _ in range(250):
+                if db.execute(
+                    "SELECT 1 FROM pg_locks WHERE pg_backend_pid()=ANY(pg_blocking_pids(pid))"
+                ).fetchone():
+                    break
+                sleep(0.01)
+            else:
+                pytest.fail("Audit reader did not wait for session lock")
+            db.execute(
+                """SELECT pg_sleep(greatest(0, extract(epoch FROM
+                        access_expires_at-clock_timestamp()))+0.1) FROM app.sessions WHERE user_id=%s""",
+                (actor,),
+            )
+        finally:
+            db.commit()
+        assert read.result(timeout=5).status_code == 401

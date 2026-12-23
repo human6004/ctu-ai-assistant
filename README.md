@@ -41,6 +41,12 @@ Mở **Tài khoản** để chọn đơn vị, sửa chức danh và cách xưng
 
 Khi nâng cấp, chạy lại `deploy/start.ps1` với đúng volume và thư mục bí mật. Giữ cả `.secrets/message_key` và `.secrets/session_key`. Script tạo bí mật thứ hai nếu chưa có. Thay bí mật này làm mất khả năng đọc trạng thái trình duyệt cũ. Xem [ADR-0006](docs/adr/0006-khoi-phuc-phien-web.md).
 
+## Nhật ký thao tác ở Ticket 38
+
+ADMIN mở **Quản trị → Audit Log** trên Web. Tra cứu theo UUID người thực hiện, đối tượng, hành động, kết quả, ngày hoặc mã yêu cầu. Nhập `anonymous` cho lần đăng nhập chưa xác thực. Hai ngày đều tính theo giờ Việt Nam, kể cả ngày kết thúc. Mở từng dòng để đọc chi tiết. Tải lại trang sẽ đọc trang đầu, không lưu bộ lọc và dữ liệu audit vào lịch sử trình duyệt.
+
+Bản thường dùng [API tra cứu](docs/API_DESIGN.md#nhật-ký-thao-tác-ở-ticket-38). Migration 005 chạy cùng bootstrap, không sửa dữ liệu cũ. Bản xem trước 54 vẫn dùng mẫu riêng. [Cách kiểm và bằng chứng](.scratch/ctu-ai-assistant-mvp/evidence/38/README.md).
+
 <a id="hỏi-đáp-web-ở-ticket-02"></a>
 
 ## Hỏi đáp Web ở Ticket 02 và 04
@@ -112,7 +118,7 @@ Pytest dùng PostgreSQL testcontainers. Playwright dùng Compose riêng ở cổ
 
 Chạy nhanh `uv run --locked pytest -q tests/ci` nếu chỉ sửa ranh giới hoặc đóng gói. Khi thêm image chạy thật, thêm target vào `test_production_image`. Các ca mới dưới `tests/` được pytest thu nhận theo quy ước đặt tên. Dùng testcontainers khi cần kho thật và `tmp_path` cho File Storage tạm. Xem [bằng chứng và giới hạn của 05](.scratch/ctu-ai-assistant-mvp/evidence/05/results.md).
 
-Ca `uv run pytest -k integration_security_events` đối soát riêng đầu ra audit của các yêu cầu HTTP theo `X-Request-ID`. Chỉ tài khoản chủ PostgreSQL trong testcontainers đọc nhật ký thử. Kiểm tra này chạy cùng bộ hồi quy, không cần thêm API xem audit vào sản phẩm.
+Chạy `uv run --locked pytest -k "audit or integration_security_events"` để đối chiếu `X-Request-ID` qua REST, PostgreSQL và log kỹ thuật. Bộ kiểm dùng DB thử và có ca ép lỗi khi commit.
 
 ## Kiểm thử ticket 02 và 04
 

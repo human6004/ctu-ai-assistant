@@ -1424,3 +1424,65 @@ def test_pending_message_cannot_commit_after_logout(
         db.commit()
         assert send.result().status_code == 401
         assert not db.execute("SELECT 1 FROM app.runs WHERE conversation_id=%s", (cid,)).fetchone()
+
+
+def test_admin_audit_via_proxy_survives_rollback_without_private_data(
+    stack: tuple[str, str, DockerContainer], web: http.Client
+) -> None:
+    url, owner, api = stack
+    with browser(url) as admin, psycopg.connect(owner, autocommit=True) as db:
+        sign_in(admin, owner, "ADMIN")
+        actor = admin.post("me/terms", json={"accepted": True}).json()["id"]
+        target = web.get("me").json()
+        path = "admin/users/" + target["id"]
+        cid = create(web)
+        question = "Câu hỏi riêng " + token_urlsafe()
+        events(web, ask(web, cid, question).json()["run_id"])
+        answer = web.get(f"conversations/{cid}/messages").json()[1]["text"]
+        private = [
+            target["email"],
+            "0900000038",
+            "000038000038",
+            "0000380000380000",
+            question,
+            answer,
+            "memory-" + token_urlsafe(),
+            "api-key-" + token_urlsafe(),
+            PASSWORD,
+            web.headers["Authorization"].split()[1],
+            web.cookies[identity.COOKIE],
+            web.get("me/session-key").json()["key"],
+        ]
+        # Even a valid bearer accompanying a failed login cannot identify the actor.
+        login = admin.post("auth/login", json={"email": target["email"], "password": "wrong"})
+        assert login.status_code == 401
+        rejected = admin.post("admin/users", json={"extra": private})
+        assert rejected.status_code == 422
+        # Reject at COMMIT, after both the business update and the success audit INSERT.
+        db.execute("""CREATE FUNCTION fail_lock() RETURNS trigger LANGUAGE plpgsql AS $$
+                   BEGIN RAISE EXCEPTION 'test rollback'; END $$""")
+        try:
+            db.execute("""CREATE CONSTRAINT TRIGGER fail_lock AFTER INSERT ON app.audit_log
+                       DEFERRABLE INITIALLY DEFERRED FOR EACH ROW
+                       WHEN (NEW.action='lock_user' AND NEW.result='success')
+                       EXECUTE FUNCTION fail_lock()""")
+            lock = admin.patch(path, json={"version": target["version"], "locked": True})
+            assert lock.status_code == 500
+            assert web.get("me").json() == target
+        finally:
+            db.execute("DROP FUNCTION fail_lock() CASCADE")
+        surfaces = [login.text, rejected.text, lock.text]
+        for response, who, action in [(login, "anonymous", "login"), (lock, actor, "lock_user")]:
+            key = response.headers["X-Request-ID"]
+            detail = admin.get("admin/audit/" + key)
+            page = admin.post("admin/audit/search", json={"request_id": key})
+            assert detail.status_code == page.status_code == 200
+            assert page.json()["items"] == [detail.json()]
+            assert detail.json()["actor"] == who and detail.json()["target"] == target["id"]
+            assert detail.json()["action"] == action and detail.json()["result"] == "failure"
+            surfaces.extend([detail.text, page.text])
+        logs = b"".join(api.get_logs()).decode()
+        assert lock.headers["X-Request-ID"] in logs
+        surfaces.extend([logs, str(db.execute("TABLE app.audit_log").fetchall())])
+        if any(marker in surface for marker in private for surface in surfaces):
+            pytest.fail("Private data in audit, error response or application log")

@@ -151,17 +151,27 @@ def session_profile(db: DB, token: str, *, lock: bool = False) -> UserProfile | 
     return UserProfile(**row) if row else None
 
 
+def active_session_role(
+    db: DB, user_id: UUID, login_session_id: UUID, *, lock: bool = False
+) -> Role | None:
+    # Evaluate expiration only after acquiring both locks, even if the wait crossed expiry.
+    row = db.execute(
+        """WITH live AS MATERIALIZED (
+            SELECT u.role, s.access_expires_at, s.refresh_expires_at
+            FROM app.users u JOIN app.sessions s ON u.id=s.user_id
+            WHERE u.id=%s AND s.login_session_id=%s AND NOT u.locked
+              AND u.terms_accepted_at IS NOT NULL"""
+        + (" FOR SHARE OF u,s" if lock else "")
+        + """) SELECT role FROM live WHERE access_expires_at>clock_timestamp()
+              AND refresh_expires_at>clock_timestamp()""",
+        (user_id, login_session_id),
+    ).fetchone()
+    role: Role | None = row["role"] if row else None
+    return role
+
+
 def session_active(db: DB, user_id: UUID, login_session_id: UUID, *, lock: bool = False) -> bool:
-    return (
-        db.execute(
-            """SELECT 1 FROM app.users u JOIN app.sessions s ON u.id=s.user_id
-        WHERE u.id=%s AND s.login_session_id=%s AND NOT u.locked AND u.terms_accepted_at IS NOT NULL
-          AND s.access_expires_at>clock_timestamp() AND s.refresh_expires_at>clock_timestamp()"""
-            + (" FOR SHARE OF u,s" if lock else ""),
-            (user_id, login_session_id),
-        ).fetchone()
-        is not None
-    )
+    return active_session_role(db, user_id, login_session_id, lock=lock) is not None
 
 
 def guard_write(db: DB, user_id: UUID, login_session_id: UUID) -> None:

@@ -118,7 +118,7 @@ Nhóm thực thể và ghi chú:
 | Dữ liệu và đồ thị | `DATA_SNAPSHOT`, `GRAPH_RELEASE`, `RELEASE_VERIFICATION`, `GRAPH_TARGET` | Descriptor, không chứa nội dung đồ thị |
 | Tác vụ | `JOB`, `JOB_EVENT` | Builder, embedding. Sao lưu là script ngoài, áp dụng lại yêu cầu xóa từ nhật ký độc lập với bản dump trước khi phục vụ theo [DEPLOYMENT §4](DEPLOYMENT.md#4-sao-lưu-và-khôi-phục). Không có bảng quản lý sao lưu riêng |
 | Cấu hình | `SYSTEM_SETTING`, `MODEL_PROFILE`, `MODEL_ASSIGNMENT` | Model profile: engine, endpoint nội bộ, model id, context window, khả năng tool calling và structured output; assignment: vai trò sử dụng (router, generator, judge, embedding, reranker) |
-| Kiểm toán | `AUDIT_LOG` | Chỉ ghi thêm; ai, làm gì, trên đối tượng nào, khi nào, kết quả |
+| Kiểm toán | `AUDIT_LOG` | Chỉ ghi thêm. Khóa chính `request_id`, thời điểm, người, hành động, đối tượng, kết quả. [005](../migrations/005_audit_reader.sql) bổ sung chỉ mục giảm dần theo thời điểm và mã yêu cầu, cấp SELECT cho sáu cột bên cạnh INSERT của 001. Không cấp UPDATE, DELETE hoặc TRUNCATE cho ctu_api. |
 
 ### Tài khoản và phiên trong migration 004
 
