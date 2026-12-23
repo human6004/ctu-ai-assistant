@@ -1274,3 +1274,98 @@ def test_audit_expiry_while_waiting_for_session_lock(
         finally:
             db.commit()
         assert read.result(timeout=5).status_code == 401
+
+
+def test_android_native_login_and_rotation_do_not_use_browser_cookies(database: str) -> None:
+    with browser(database) as phone:
+        del phone.headers["Origin"]
+        phone.headers["X-CTU-Client"] = "android"
+        first = phone.post("auth/login", json={"email": ADMIN, "password": PASSWORD})
+        assert first.status_code == 200
+        assert "set-cookie" not in first.headers
+        assert set(first.json()) == {"access_token"}
+        refresh = {"X-CTU-Refresh": first.headers["X-CTU-Refresh"]}
+        rotated = phone.post("auth/refresh", headers=refresh)
+        assert rotated.status_code == 200
+        assert "set-cookie" not in rotated.headers
+        assert rotated.headers["X-CTU-Refresh"] != refresh["X-CTU-Refresh"]
+        assert phone.post("auth/refresh", headers=refresh).status_code == 401
+        phone.headers["X-CTU-Refresh"] = rotated.headers["X-CTU-Refresh"]
+        phone.headers["Authorization"] = "Bearer " + rotated.json()["access_token"]
+        assert phone.post("auth/logout").status_code == 204
+        assert phone.post("auth/refresh").status_code == 401
+
+
+APP_ORIGIN = "https://ctu.localhost"
+
+
+def test_android_binds_session_key_to_native_refresh_and_limits_webview(database: str) -> None:
+    with browser(database) as phone, browser(database) as web:
+        del phone.headers["Origin"]
+        phone.headers["X-CTU-Client"] = "android"
+        body = {"email": ADMIN, "password": PASSWORD}
+        token = phone.post("auth/login", json=body)
+        secret = {"X-CTU-Refresh": token.headers["X-CTU-Refresh"]}
+        phone.headers["Authorization"] = "Bearer " + token.json()["access_token"]
+        view = {"Origin": APP_ORIGIN}
+        preflight = phone.options(
+            "me/terms",
+            headers={
+                **view,
+                "Access-Control-Request-Method": "POST",
+                "Access-Control-Request-Headers": "content-type,authorization,x-ctu-client",
+            },
+        )
+        assert preflight.headers.get("access-control-allow-origin") == APP_ORIGIN
+        assert "access-control-allow-credentials" not in preflight.headers
+        assert phone.get("me/session-key", headers=secret).status_code == 403
+        accepted = phone.post("me/terms", headers=view, json={"accepted": True})
+        assert accepted.status_code == 200
+        assert accepted.headers.get("access-control-allow-origin") == APP_ORIGIN
+        assert phone.get("me/session-key").status_code == 401
+        key = phone.get("me/session-key", headers=secret)
+        assert key.status_code == 200
+        assert key.json()["login_session_id"] == accepted.json()["login_session_id"]
+        assert phone.get("me/session-key", headers={**view, **secret}).status_code == 403
+        assert phone.post("auth/login", headers=view, json=body).status_code == 403
+        assert phone.post("admin/users/search", headers=view, json={}).status_code == 403
+        assert web.post(
+            "admin/users/search", headers={"Authorization": phone.headers["Authorization"]}, json={}
+        ).status_code in (401, 403)
+        web.cookies.set("__Host-ctu", secret["X-CTU-Refresh"])
+        assert web.post("auth/refresh").status_code == 401
+        login(web)
+        assert web.post("auth/refresh", headers={"X-CTU-Client": "android"}).status_code == 403
+        assert web.post("auth/refresh").status_code == 200
+        assert phone.post("auth/refresh", headers=secret).status_code == 200
+
+
+@pytest.mark.parametrize("missing", ["Authorization", "X-CTU-Refresh"])
+def test_android_logout_needs_both_credentials(database: str, missing: str) -> None:
+    with browser(database) as phone:
+        del phone.headers["Origin"]
+        phone.headers["X-CTU-Client"] = "android"
+        login_response = phone.post("auth/login", json={"email": ADMIN, "password": PASSWORD})
+        pair = {
+            "Authorization": "Bearer " + login_response.json()["access_token"],
+            "X-CTU-Refresh": login_response.headers["X-CTU-Refresh"],
+        }
+        incomplete = {key: value for key, value in pair.items() if key != missing}
+        assert phone.post("auth/logout", headers=incomplete).status_code == 401
+        assert phone.post("auth/logout", headers=pair).status_code == 204
+
+
+def test_android_logout_cannot_revoke_a_web_session_or_the_reverse(database: str) -> None:
+    with browser(database) as web, browser(database) as phone, browser(database) as fresh:
+        login(web)
+        del phone.headers["Origin"]
+        phone.headers["X-CTU-Client"] = "android"
+        result = phone.post("auth/login", json={"email": ADMIN, "password": PASSWORD})
+        native = {"Authorization": "Bearer " + result.json()["access_token"]}
+        web_access = {"Authorization": web.headers["Authorization"]}
+        assert phone.post("auth/logout", headers=web_access).status_code == 401
+        assert fresh.post("auth/logout", headers=native).status_code == 401
+        mismatched = {**native, "X-CTU-Refresh": web.cookies["__Host-ctu"]}
+        assert phone.post("auth/logout", headers=mismatched).status_code == 401
+        assert web.get("me").status_code == 200
+        assert phone.get("me", headers={**native, "Origin": APP_ORIGIN}).status_code == 200

@@ -38,6 +38,12 @@ Client không bao giờ gọi trực tiếp AI Service, Builder, Neo4j hoặc mo
 | Rate limit | Theo người dùng và IP. Trả `429` kèm `Retry-After`. Riêng `POST /auth/logout` miễn hạn mức tài khoản để có thể thu hồi phiên, vẫn áp dụng hạn mức IP và kiểm tra CSRF. |
 | Truy vết | `request_id` trả về ở mọi phản hồi, truyền xuống AI Service |
 
+### Kênh Android trong Ticket 30
+
+[ADR-0007](adr/0007-phien-android.md) dùng lại các tuyến dưới `/api/v1`. Plugin HTTPS gửi `X-CTU-Client: android`, không gửi Origin hoặc cookie trên `POST /auth/login`, `POST /auth/refresh`, `POST /auth/logout`, `GET /me/session-key`. Refresh token xoay trong header `X-CTU-Refresh`, không nằm trong JSON hay header CORS được phép đọc. Đăng xuất và cấp khóa trên Android đều bắt buộc Bearer và X-CTU-Refresh cùng phiên. Tiền tố kênh là một phần của giá trị được băm.
+
+WebView gửi Bearer, nhãn Android và Origin `https://ctu.localhost` cho hồ sơ cá nhân, hội thoại, run và đối soát. Chỉ các tuyến này nhận CORS của ứng dụng. Không gửi cookie, không theo redirect. SSE tiếp tục dùng `Last-Event-ID` và hai POST giữ `Idempotency-Key`. Nhãn kênh không thay thế xác thực. Giao thức cookie và CSRF của Web giữ nguyên.
+
 ## 3. Nhóm endpoint của Public API
 
 | Nhóm | Ví dụ | Vai trò |

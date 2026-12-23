@@ -22,6 +22,7 @@ from psycopg_pool import ConnectionPool
 from starlette.concurrency import run_in_threadpool
 from starlette.exceptions import HTTPException
 from starlette.middleware.base import RequestResponseEndpoint
+from starlette.middleware.cors import CORSMiddleware
 
 from ctu_assistant.ai.runtime import DEFAULT_MODEL_TIMEOUT, Runtime
 from ctu_assistant.backend import accounts, conversations, identity, operations
@@ -32,6 +33,44 @@ from ctu_assistant.models import ChatModelPort
 logger = logging.getLogger("ctu.requests")
 API_PREFIX = "/api/v1"
 AUDITED = {API_PREFIX + path: name for path, name in identity.AUDITED.items()}
+
+
+ANDROID_ORIGIN = "https://ctu.localhost"
+NATIVE_AUTH = {"/auth/login", "/auth/refresh", "/auth/logout", "/me/session-key"}
+
+
+def check_channel(request: Request, web_origin: str) -> None:
+    headers = request.headers
+    origin = headers.get("origin")
+    path = request.url.path.removeprefix(API_PREFIX)
+    if origin == ANDROID_ORIGIN:
+        personal = path in {
+            "/me",
+            "/me/terms",
+            "/me/password",
+            "/me/preferences",
+            "/me/units",
+            "/conversations",
+            "/requests/reconcile",
+        } or path.startswith(("/conversations/", "/runs/"))
+        if (
+            personal
+            and "cookie" not in headers
+            and "x-ctu-refresh" not in headers
+            and (request.method == "OPTIONS" or identity.is_android(request))
+        ):
+            return
+        raise HTTPException(403, "Yêu cầu WebView không hợp lệ.")
+    if identity.is_android(request):
+        # Only native HTTPS calls can rotate or present the refresh secret.
+        if origin is None and path in NATIVE_AUTH and "cookie" not in headers:
+            return
+        raise HTTPException(403, "Yêu cầu Android không hợp lệ.")
+    if "x-ctu-refresh" in headers or (
+        request.method not in {"GET", "HEAD", "OPTIONS"}
+        and (origin != web_origin or headers.get("x-ctu-client") != "web")
+    ):
+        raise HTTPException(403, "Yêu cầu không đến từ trang của hệ thống.")
 
 
 async def problem(request: Request, exc: Exception) -> Response:
@@ -120,6 +159,20 @@ def create_app(
         exception_handlers={HTTPException: problem, RequestValidationError: problem},
     )
 
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=[ANDROID_ORIGIN],
+        allow_methods=["GET", "POST", "PATCH"],
+        allow_headers=[
+            "Authorization",
+            "X-CTU-Client",
+            "Idempotency-Key",
+            "Last-Event-ID",
+            "X-Operation",
+            "X-Conversation-ID",
+        ],
+        expose_headers=["Retry-After", "X-Request-ID"],
+    )
     app.state.limits = limits or Limits()
     app.state.session_key = session_key
     app.state.cipher = AESGCM(message_key)
@@ -129,11 +182,7 @@ def create_app(
     async def trace(request: Request, call_next: RequestResponseEndpoint) -> Response:
         request.state.request_id = str(uuid4())
         try:
-            if request.method not in {"GET", "HEAD", "OPTIONS"} and (
-                request.headers.get("origin") != origin
-                or request.headers.get("x-ctu-client") != "web"
-            ):
-                raise HTTPException(403, "Yêu cầu không đến từ trang của hệ thống.")
+            check_channel(request, origin)
             response = await call_next(request)
         except Exception as exc:  # noqa: BLE001 - do not serialize server exceptions or input
             response = await problem(request, exc)

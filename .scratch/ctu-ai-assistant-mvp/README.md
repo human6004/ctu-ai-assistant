@@ -6,8 +6,8 @@
 
 | Trạng thái tại lần đồng bộ | Số lượng | Phạm vi |
 |---|---:|---|
-| done | 11 | 01, 02, [04](issues/04-noi-lai-va-huy.md#comments), [05](issues/05-ci-luot-hoi.md#comments), [29](issues/29-cap-va-quan-ly-tai-khoan.md#comments), [38](issues/38-tra-cuu-audit.md#comments) trên nhánh làm việc và phạm vi UI của 51–55. |
-| ready-for-agent | 38 | 03–50 trừ 04, 05, 29, 38 và sáu ticket thiếu đầu vào. Kiểm điều kiện theo DAG. |
+| done | 12 | 01, 02, [04](issues/04-noi-lai-va-huy.md#comments), [05](issues/05-ci-luot-hoi.md#comments), [29](issues/29-cap-va-quan-ly-tai-khoan.md#comments), [30](issues/30-hoi-dap-tren-apk.md#comments), [38](issues/38-tra-cuu-audit.md#comments) và phạm vi UI của 51–55. |
+| ready-for-agent | 37 | 03–50 trừ 04, 05, 29, 30, 38 và sáu ticket thiếu đầu vào. Kiểm điều kiện theo DAG. |
 | needs-info | 6 | 12, 13, 14, 40, 41, 50 còn chờ đầu vào thật. |
 | needs-triage, ready-for-human, wontfix, in-progress | 0 | Không có ticket ở bốn trạng thái này. |
 
@@ -19,7 +19,7 @@
 2. **UI First đạt Gate trên bản đã review.** 51–55 đã merge vào `master` đến `876135c`. [Bản tổng nghiệm thu](reviews/ui-first-final-acceptance.md) đã vào `master` qua PR #9 tại `aedc71e`, chính thức đóng UI First và chuyển sang Backend.
 3. **Chỉ mở Backend và tiếp tục 03–50 khi hoàn tất UI First.** Từng ticket 51–55 phải đạt [UI Acceptance](#acceptance) cho toàn bộ phạm vi đã duyệt và có đủ bằng chứng trong `Comments`. Mọi lỗi P2 chặn UI Acceptance phải được xử lý và kiểm lại hoặc có quyết định ngoại lệ do tác giả phê duyệt, ghi rõ trong ticket. Giữ nguyên `Blocked by` và điều kiện dữ liệu của từng ticket chức năng.
 
-**Status `done`** ghi nhận phạm vi đã nghiệm thu. UI Acceptance trên bản nghiệm thu đạt **30/30 tiêu chí, 28/28 nhóm**. Đã kiểm lại [51](issues/51-khung-ung-dung-va-dieu-huong.md#follow-up-51) sau sửa UUID và tên nút hồ sơ, cùng [điều hướng 52](issues/52-ui-user.md#final-52) và các luồng 53–55. [Mất phản hồi refresh khi F5](issues/01-dang-nhap-web.md#refresh-f5) đã được tác giả chấp nhận là giới hạn trải nghiệm, 29 đã đánh giá và giữ yêu cầu đăng nhập lại nếu không xác minh được cookie. Đối soát lượt hỏi và khóa phiên vẫn thuộc 04 và 29. Android APK Acceptance chưa kiểm, thuộc 30 và 39. Xem [chạy Web](../../README.md#chạy-web-trên-windows) và [xem trước Mobile](../../README.md#xem-trước-web-và-mobile).
+**Status `done`** ghi nhận phạm vi đã nghiệm thu. UI Acceptance trên bản nghiệm thu đạt **30/30 tiêu chí, 28/28 nhóm**. Đã kiểm lại [51](issues/51-khung-ung-dung-va-dieu-huong.md#follow-up-51) sau sửa UUID và tên nút hồ sơ, cùng [điều hướng 52](issues/52-ui-user.md#final-52) và các luồng 53–55. [Mất phản hồi refresh khi F5](issues/01-dang-nhap-web.md#refresh-f5) đã được tác giả chấp nhận là giới hạn trải nghiệm, 29 đã đánh giá và giữ yêu cầu đăng nhập lại nếu không xác minh được cookie. Đối soát lượt hỏi và khóa phiên vẫn thuộc 04 và 29. [Bằng chứng APK của 30](evidence/30/README.md) tách riêng với Web. Đồng bộ hai chiều thuộc 39. Xem [chạy Web](../../README.md#chạy-web-trên-windows) và [xem trước Mobile](../../README.md#xem-trước-web-và-mobile).
 
 **Functional Acceptance** được kiểm riêng tại ticket chức năng tương ứng và có thể ở mức `DEFERRED` cho đến khi Backend hoàn thành. UI Acceptance không thay thế nghiệm thu chức năng.
 

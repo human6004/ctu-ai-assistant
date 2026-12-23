@@ -120,13 +120,18 @@ test("Điều hướng theo 3 vai trò và chặn truy cập trực tiếp ngoà
 
 test("ADMIN chuyển sang chế độ USER và quay lại không gọi API đổi vai trò", async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
+  const production = process.env.VITE_UI_PREVIEW === "0";
+  // Establish a fully loaded chat before measuring requests made by the mode switch.
+  // Leaving during the initial GET intentionally causes chat to read the list on return.
+  const recents = page.waitForResponse("**/api/v1/conversations");
   const adminEmail = await signInAs(page, "ADMIN");
+  expect((await recents).ok()).toBe(true);
+  await expect(page.locator(".recents")).toContainText("Chưa có hội thoại nào.");
   const nav = page.getByRole("navigation", { name: "Điều hướng chính" });
 
   await nav.getByRole("link", { name: "Quản trị" }).click();
   await expect(page.getByRole("button", { name: "Chuyển sang chế độ USER" })).toBeVisible();
 
-  const production = process.env.VITE_UI_PREVIEW === "0";
   const search = "**/api/v1/admin/users/search";
   if (production) await expect(page.getByRole("list", { name: "Tài khoản" })).toBeVisible();
   const apiRequests: string[] = [];

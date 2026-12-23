@@ -1,0 +1,12 @@
+{
+  "appId": "vn.edu.ctu.assistant",
+  "appName": "CTU AI Assistant",
+  "webDir": "dist-android",
+  "loggingBehavior": "none",
+  "server": { "hostname": "ctu.localhost", "androidScheme": "https" },
+  "android": { "webContentsDebuggingEnabled": false, "allowMixedContent": false },
+  "plugins": {
+    "CapacitorHttp": { "disabled": true },
+    "CapacitorCookies": { "disabled": true }
+  }
+}

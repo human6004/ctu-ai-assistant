@@ -1,3 +1,4 @@
+import { forgetAndroidSession, isApk, server } from "./android";
 import { fingerprint, SessionVault } from "./sessionVault";
 import * as api from "./generated";
 import { client } from "./generated/client.gen";
@@ -40,7 +41,7 @@ async function unlock(profile: api.UserProfile) {
   if (session?.sid !== sid) throw new Unauthorized("Phiên đăng nhập đã thay đổi.");
   if (!vault && profile.terms_accepted_at) {
     const epochAtUnlock = generation;
-    const scope = await fingerprint(sid);
+    const scope = await fingerprint(isApk ? JSON.stringify([server, sid]) : sid);
     checkGeneration(epochAtUnlock);
     vault = new SessionVault(sid, scope, async () => {
       const epoch = generation;
@@ -74,7 +75,7 @@ export function watchSession(update: (signedIn: boolean) => void, failed: typeof
   };
 }
 
-client.setConfig({
+if (!isApk) client.setConfig({
   baseUrl: window.location.origin,
   credentials: "same-origin",
   headers: { "X-CTU-Client": "web" },
@@ -212,6 +213,7 @@ export function signOut(sid: string) {
     await api.logout({ auth, throwOnError: true });
     clearSession(true);
     changes?.postMessage("signed-out");
+    return forgetAndroidSession();
   });
 }
 
@@ -220,6 +222,7 @@ export function changePassword(sid: string, body: api.PasswordChange) {
     await api.changePassword({ auth, body, throwOnError: true });
     clearSession(true);
     changes?.postMessage("password-changed");
+    return forgetAndroidSession();
   });
 }
 

@@ -9,7 +9,8 @@ Trợ lý AI hỏi đáp văn bản pháp luật, quy định, quy chế và quy
 - Dự án có [55 ticket MVP](.scratch/ctu-ai-assistant-mvp/README.md). 01, 02 và 51–55 đã merge. [UI First](.scratch/ctu-ai-assistant-mvp/reviews/ui-first-final-acceptance.md) đã đóng qua PR #9. Ticket 04 thuộc giai đoạn Backend và tích hợp theo DAG.
 - [Ticket 01](.scratch/ctu-ai-assistant-mvp/issues/01-dang-nhap-web.md) cung cấp đăng nhập Web, hồ sơ, đồng ý xử lý dữ liệu, đổi mật khẩu và đăng xuất. Tác giả chấp nhận phải đăng nhập lại nếu F5 làm mất phản hồi xoay cookie. [Follow-up 01](.scratch/ctu-ai-assistant-mvp/issues/01-dang-nhap-web.md#refresh-f5) đã được đánh giá ở 29. Giữ từ chối cookie đã dùng, kể cả khi phản hồi bị mất.
 - [Ticket 02](.scratch/ctu-ai-assistant-mvp/issues/02-hoi-dap-dau-tien.md) cung cấp hỏi đáp Web qua REST và SSE, lưu hội thoại riêng trong PostgreSQL. P1 chưa kết nối nguồn văn bản.
-- 51–55 dùng chung khung điều hướng cho USER, LEGAL_OFFICER và ADMIN trên Web, cùng giao diện cá nhân trên Mobile. [UI Acceptance](.scratch/ctu-ai-assistant-mvp/reviews/ui-first-final-acceptance.md) trên bản nghiệm thu đạt 30/30 tiêu chí và 28/28 nhóm sau khi sửa UUID cũ trong lịch sử và tên hai nút hồ sơ của 51. **Functional Acceptance của phần chưa tích hợp vẫn DEFERRED. Android APK Acceptance chưa kiểm, thuộc 30 và 39.**
+- 51–55 dùng chung khung điều hướng cho USER, LEGAL_OFFICER và ADMIN trên Web, cùng giao diện cá nhân trên Mobile. [UI Acceptance](.scratch/ctu-ai-assistant-mvp/reviews/ui-first-final-acceptance.md) trên bản nghiệm thu đạt 30/30 tiêu chí và 28/28 nhóm sau khi sửa UUID cũ trong lịch sử và tên hai nút hồ sơ của 51. **Functional Acceptance của phần chưa tích hợp vẫn DEFERRED.**
+- [Ticket 30](.scratch/ctu-ai-assistant-mvp/evidence/30/README.md) đóng gói React bằng Capacitor, cấu hình máy chủ HTTPS trực tiếp trong APK và dùng [phiên Android](docs/adr/0007-phien-android.md). Nghiệm thu đồng bộ hai chiều thuộc 39.
 - Các nhãn quyết định trong spec, tài liệu thiết kế và ADR vẫn có hiệu lực. Việc triển khai thử một phương án không làm thay đổi nhãn của phương án đó.
 - Dataset văn bản đang được xây dựng riêng, nằm ngoài phạm vi repo này ở giai đoạn hiện tại (xem [SCOPE.md](docs/SCOPE.md#dataset-là-phụ-thuộc-bên-ngoài)).
 
@@ -138,7 +139,7 @@ Chạy riêng API hỏi đáp bằng `uv run pytest -q tests/api/test_conversati
 
 ## Nhận diện Web
 
-Logo dùng [PNG gốc của Đại học Cần Thơ](https://www.ctu.edu.vn/images/branding/logo/CTU_logo.png). Màu xanh lấy từ [bộ nhận diện CTU](https://www.ctu.edu.vn/branding). Tranh nền minh họa lấy cảm hứng từ khuôn viên và cầu Cần Thơ. Font Be Vietnam Pro đóng gói nội bộ. [Design token](client/src/app/tokens.css) dùng chung cho giao diện React trên Web và WebView Android sau này.
+Logo dùng [PNG gốc của Đại học Cần Thơ](https://www.ctu.edu.vn/images/branding/logo/CTU_logo.png). Màu xanh lấy từ [bộ nhận diện CTU](https://www.ctu.edu.vn/branding). Tranh nền minh họa lấy cảm hứng từ khuôn viên và cầu Cần Thơ. Font Be Vietnam Pro đóng gói nội bộ. [Design token](client/src/app/tokens.css) dùng chung cho giao diện React trên Web và WebView Android.
 
 ## Quy ước trạng thái quyết định
 
