@@ -1,10 +1,26 @@
 """Only fixed fields reach the append-only audit log."""
 
-from typing import Literal
+from typing import Literal, get_args
 from uuid import UUID
 
 from psycopg import Connection
 from psycopg.rows import DictRow
+
+Action = Literal[
+    "login",
+    "change_password",
+    "update_preferences",
+    "search_users",
+    "get_user",
+    "create_user",
+    "update_user",
+    "change_role",
+    "lock_user",
+    "unlock_user",
+    "change_assignment",
+    "change_config",
+]
+Result = Literal["success", "failure"]
 
 
 def record(
@@ -12,10 +28,13 @@ def record(
     request_id: str,
     actor: UUID | None,
     action: str,
-    result: Literal["success", "failure"],
+    result: Result,
     *,
     target: UUID | None,
 ) -> None:
+    if action not in get_args(Action):
+        raise ValueError("Hành động ngoài danh mục kiểm toán.")
+    fallback = "configuration" if action == "change_config" else "account"
     db.execute(
         """INSERT INTO app.audit_log (request_id, actor, action, target, result)
            VALUES (%s, %s, %s, %s, %s)""",
@@ -23,7 +42,7 @@ def record(
             request_id,
             str(actor) if actor else "anonymous",
             action,
-            str(target) if target else "account",
+            str(target) if target else fallback,
             result,
         ),
     )

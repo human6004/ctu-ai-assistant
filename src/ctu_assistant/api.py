@@ -24,7 +24,7 @@ from starlette.exceptions import HTTPException
 from starlette.middleware.base import RequestResponseEndpoint
 
 from ctu_assistant.ai.runtime import DEFAULT_MODEL_TIMEOUT, Runtime
-from ctu_assistant.backend import accounts, conversations, identity
+from ctu_assistant.backend import accounts, conversations, identity, operations
 from ctu_assistant.backend.events import DEFAULT_HEARTBEAT_SECONDS, Problem
 from ctu_assistant.backend.limits import Limits
 from ctu_assistant.models import ChatModelPort
@@ -166,7 +166,7 @@ def create_app(
         500: errors,
         503: errors,
     }
-    for router in (identity.router, accounts.router, conversations.router):
+    for router in (identity.router, accounts.router, conversations.router, operations.router):
         app.include_router(router, prefix=API_PREFIX, responses=responses)
     return app
 

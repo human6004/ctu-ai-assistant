@@ -153,7 +153,7 @@ def admin_profile(
 
 def require_admin(actor: UserProfile) -> UserProfile:
     if require_consent(actor).role != "ADMIN":
-        raise HTTPException(403, "Chỉ ADMIN được quản trị tài khoản.")
+        raise HTTPException(403, "Chỉ ADMIN được thực hiện thao tác này.")
     return actor
 
 
