@@ -14,7 +14,7 @@ USER root
 COPY src/export_openapi.py src/
 RUN mkdir client && python src/export_openapi.py
 
-FROM node:24-alpine AS web
+FROM node:26-alpine AS web
 WORKDIR /web
 COPY client/package*.json ./
 RUN npm ci --no-audit --no-fund
