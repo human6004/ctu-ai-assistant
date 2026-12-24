@@ -12,19 +12,24 @@ async function openAudit(page: Page, email: string) {
 }
 
 if (process.env.VITE_UI_PREVIEW === "0") {
-  test("06 · lọc tác vụ Builder bị từ chối theo request_id", async ({ page, email, request, baseURL }) => {
-    const denied = await request.post("/api/v1/releases/jobs", {
-      headers: { Origin: baseURL!, "X-CTU-Client": "web" }, data: { path: "invalid" },
-    }).catch(requestFailed);
-    expect(denied.status()).toBe(422);
-    await openAudit(page, email);
-    await page.getByLabel("Hành động").selectOption("create_build");
-    await page.getByLabel("Đối tượng").fill("build_job");
-    await page.getByLabel("Mã yêu cầu").fill(denied.headers()["x-request-id"]);
-    await page.getByRole("button", { name: "Tra cứu", exact: true }).click();
-    await expect(list(page).locator("summary")).toContainText("Tạo tác vụ Builder · Tác vụ Builder");
-    await expect(list(page)).toContainText("Thất bại");
-  });
+  for (const [ticket, path, action, target, summary] of [
+    ["06", "jobs", "create_build", "build_job", "Tạo tác vụ Builder · Tác vụ Builder"],
+    ["09", "invalid/approve", "approve_release", "release", "Xác nhận nội dung Graph Release · Graph Release"],
+  ]) {
+    test(`${ticket} · lọc ${action} bị từ chối theo request_id`, async ({ page, email, request, baseURL }) => {
+      const denied = await request.post(`/api/v1/releases/${path}`, {
+        headers: { Origin: baseURL!, "X-CTU-Client": "web" },
+      }).catch(requestFailed);
+      expect(denied.status()).toBe(422);
+      await openAudit(page, email);
+      await page.getByLabel("Hành động").selectOption(action);
+      await page.getByLabel("Đối tượng").fill(target);
+      await page.getByLabel("Mã yêu cầu").fill(denied.headers()["x-request-id"]);
+      await page.getByRole("button", { name: "Tra cứu", exact: true }).click();
+      await expect(list(page).locator("summary")).toContainText(summary);
+      await expect(list(page)).toContainText("Thất bại");
+    });
+  }
 
   test("38 · đăng nhập, tra cứu và chi tiết chỉ đọc qua proxy", async ({ page, email }) => {
     const login = page.waitForResponse("**/auth/login").catch(requestFailed);

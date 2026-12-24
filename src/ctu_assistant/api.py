@@ -2,6 +2,7 @@ import asyncio
 import json
 import logging
 import os
+import re
 from base64 import b64decode
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
@@ -191,6 +192,10 @@ def create_app(
             action = action or accounts.management_action(
                 request, request.url.path.removeprefix(API_PREFIX)
             )
+        if request.method == "POST" and re.fullmatch(
+            API_PREFIX + r"/releases/[^/]+/approve", request.url.path
+        ):
+            action = "approve_release"
         if action and response.status_code >= 400:
             try:
                 await run_in_threadpool(identity.audit_failure, request, action)

@@ -1,0 +1,172 @@
+{
+  "full": {
+    "edges": 94,
+    "errors": [],
+    "nodes": 44,
+    "questions": {
+      "application": {
+        "as_of": "2026-02-01",
+        "status": "passed"
+      },
+      "bases": {
+        "as_of": "2026-01-02",
+        "status": "passed"
+      },
+      "comparison": {
+        "as_of": "2026-02-01",
+        "status": "passed"
+      },
+      "effects": {
+        "as_of": "2026-04-01",
+        "status": "passed"
+      },
+      "functions": {
+        "as_of": "2026-02-01",
+        "status": "passed"
+      },
+      "responsibility": {
+        "as_of": "2026-02-01",
+        "status": "passed"
+      },
+      "transition": {
+        "as_of": "2026-04-01",
+        "status": "passed"
+      },
+      "version": {
+        "as_of": "2026-01-02",
+        "creator": "TEST/3",
+        "status": "passed"
+      }
+    },
+    "state": "Verified"
+  },
+  "invalid_vector": {
+    "edges": 9,
+    "errors": [
+      {
+        "code": "invalid_vector",
+        "field": "embedding",
+        "record": null
+      }
+    ],
+    "nodes": 6,
+    "questions": {
+      "application": {
+        "reason": "missing_data",
+        "status": "unchecked"
+      },
+      "bases": {
+        "reason": "missing_data",
+        "status": "unchecked"
+      },
+      "comparison": {
+        "reason": "missing_data",
+        "status": "unchecked"
+      },
+      "effects": {
+        "reason": "missing_data",
+        "status": "unchecked"
+      },
+      "functions": {
+        "reason": "missing_data",
+        "status": "unchecked"
+      },
+      "responsibility": {
+        "reason": "missing_data",
+        "status": "unchecked"
+      },
+      "transition": {
+        "reason": "missing_data",
+        "status": "unchecked"
+      },
+      "version": {
+        "as_of": "2026-01-02",
+        "creator": "TEST/1",
+        "status": "passed"
+      }
+    },
+    "state": "Failed"
+  },
+  "minimal": {
+    "edges": 9,
+    "errors": [],
+    "nodes": 6,
+    "questions": {
+      "application": {
+        "reason": "missing_data",
+        "status": "unchecked"
+      },
+      "bases": {
+        "reason": "missing_data",
+        "status": "unchecked"
+      },
+      "comparison": {
+        "reason": "missing_data",
+        "status": "unchecked"
+      },
+      "effects": {
+        "reason": "missing_data",
+        "status": "unchecked"
+      },
+      "functions": {
+        "reason": "missing_data",
+        "status": "unchecked"
+      },
+      "responsibility": {
+        "reason": "missing_data",
+        "status": "unchecked"
+      },
+      "transition": {
+        "reason": "missing_data",
+        "status": "unchecked"
+      },
+      "version": {
+        "as_of": "2026-01-02",
+        "creator": "TEST/1",
+        "status": "passed"
+      }
+    },
+    "state": "Verified"
+  },
+  "missing_query": {
+    "edges": 9,
+    "errors": [],
+    "nodes": 6,
+    "questions": {
+      "application": {
+        "reason": "missing_data",
+        "status": "unchecked"
+      },
+      "bases": {
+        "reason": "missing_data",
+        "status": "unchecked"
+      },
+      "comparison": {
+        "reason": "missing_data",
+        "status": "unchecked"
+      },
+      "effects": {
+        "reason": "missing_data",
+        "status": "unchecked"
+      },
+      "functions": {
+        "reason": "missing_query",
+        "status": "unchecked"
+      },
+      "responsibility": {
+        "reason": "missing_data",
+        "status": "unchecked"
+      },
+      "transition": {
+        "reason": "missing_data",
+        "status": "unchecked"
+      },
+      "version": {
+        "as_of": "2026-01-02",
+        "creator": "TEST/1",
+        "status": "passed"
+      }
+    },
+    "state": "Verified"
+  }
+}

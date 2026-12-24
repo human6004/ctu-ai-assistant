@@ -1,14 +1,16 @@
 from collections.abc import Iterator
 from hashlib import sha256
-from secrets import token_urlsafe
+from secrets import token_bytes, token_urlsafe
 from uuid import UUID, uuid4
 
 import psycopg
 import pytest
+from fastapi.testclient import TestClient
 from psycopg import sql
 from psycopg.conninfo import make_conninfo
 from testcontainers.community.postgres import PostgresContainer
 
+from ctu_assistant.api import create_app
 from ctu_assistant.bootstrap import install
 
 SOURCE = b"CTU06-ONLY-IN-TESTS"
@@ -69,3 +71,26 @@ def record(number: int = 1) -> dict[str, object]:
         "distribution": "all",
         "publish_metadata": True,
     }
+
+
+ORIGIN = "https://localhost:8443"
+
+
+@pytest.fixture
+def web(owner: str) -> Iterator[TestClient]:
+    app = create_app(
+        make_conninfo(owner, user="ctu_api", password=API_PASSWORD),
+        message_key=token_bytes(32),
+        session_key=token_bytes(32),
+    )
+    with TestClient(
+        app, base_url=ORIGIN + "/api/v1/", headers={"Origin": ORIGIN, "X-CTU-Client": "web"}
+    ) as client:
+        yield client
+
+
+def login(web: TestClient, role: str = "ADMIN") -> str:
+    body = {"email": role.lower() + "@example.org", "password": PASSWORD}
+    token = web.post("auth/login", json=body).json()["access_token"]
+    web.headers["Authorization"] = "Bearer " + token
+    return str(web.post("me/terms", json={"accepted": True}).json()["id"])

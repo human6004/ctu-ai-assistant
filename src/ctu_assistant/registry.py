@@ -42,7 +42,9 @@ class Report(BaseModel):
 
 class BuildJob(BaseModel):
     job_id: UUID
-    state: Literal["Draft", "Validated", "Planned", "Writing", "Readback", "Failed"]
+    state: Literal[
+        "Draft", "Validated", "Planned", "Writing", "Readback", "Verified", "Approved", "Failed"
+    ]
     progress: Literal["queued", "checking", "finished", "embedding", "writing"]
     report: Report | None
     staging: dict[str, object] | None = None
@@ -89,7 +91,7 @@ def finish(db: DB, job_id: UUID, report: Report) -> None:
     )
 
 
-def lock_graph(db: DB, job_id: UUID) -> DictRow | None:
+def lock_graph(db: DB, job_id: UUID, *, readback: bool = False) -> DictRow | None:
     # The dedicated worker connection owns this lock until it closes, including on crash.
     locked = db.execute(
         "SELECT pg_try_advisory_lock(707,hashtext(target)) AS ok FROM app.build_jobs WHERE job_id=%s",
@@ -99,8 +101,8 @@ def lock_graph(db: DB, job_id: UUID) -> DictRow | None:
         return None
     return db.execute(
         """SELECT target,release_id,snapshot_hash,embedding,version,report,staging FROM app.build_jobs
-           WHERE job_id=%s AND state IN ('Validated','Planned','Writing')""",
-        (job_id,),
+           WHERE job_id=%s AND state=ANY(%s)""",
+        (job_id, ["Readback"] if readback else ["Validated", "Planned", "Writing"]),
     ).fetchone()
 
 
@@ -115,15 +117,29 @@ def writable_database(db: DB, job_id: UUID, target: str) -> str | None:
 def update_staging(
     db: DB,
     job_id: UUID,
-    state: Literal["Planned", "Writing", "Readback", "Failed"],
+    state: Literal["Planned", "Writing", "Readback", "Verified", "Failed"],
     report: Report,
     info: dict[str, object] | None,
 ) -> None:
     progress = {"Planned": "embedding", "Writing": "writing"}.get(state, "finished")
     cursor = db.execute(
         """UPDATE app.build_jobs SET state=%s, progress=%s, report=%s, staging=%s
-           WHERE job_id=%s AND state IN ('Validated','Planned','Writing')""",
+           WHERE job_id=%s AND state IN ('Validated','Planned','Writing','Readback')""",
         (state, progress, Jsonb(report.model_dump()), Jsonb(info) if info else None, job_id),
     )
     if cursor.rowcount != 1:
         raise RuntimeError("Build job no longer writable")
+
+
+def baseline(db: DB) -> DictRow:
+    row = db.execute("SELECT * FROM app.release_baseline").fetchone()
+    if not row:
+        raise ValueError("Missing build settings")
+    return row
+
+
+def approve(db: DB, release_id: UUID, actor: UUID) -> BuildJob | None:
+    row = db.execute("SELECT app.approve_release(%s,%s) AS job_id", (release_id, actor)).fetchone()
+    if row and row["job_id"]:
+        return get_job(db, row["job_id"])
+    return None

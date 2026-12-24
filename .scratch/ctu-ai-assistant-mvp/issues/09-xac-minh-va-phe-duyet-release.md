@@ -1,6 +1,6 @@
 # 09: Xem chênh lệch và xác nhận Graph Release đã kiểm tra
 
-Status: ready-for-agent
+Status: done
 
 Blocked by: 07
 
@@ -36,10 +36,28 @@ User story: 76, 81, 82, 83, 87, 93, 99, 109, 110, 112
 
 ## Tiêu chí nghiệm thu
 
-- [ ] Đối chiếu số node, quan hệ và mẫu với GraphPlan. Thiếu nguồn, chồng lấn phiên bản không giải thích được, vector sai, index chưa ONLINE hoặc cấu hình analyzer sai khiến release `Failed`. Active cũ giữ nguyên. Kiểm full-text F-06 với analyzer khai báo rõ, tách âm tiết, giữ dấu, không lọc từ dừng.
-- [ ] Báo cáo đủ 8 câu hỏi năng lực KNOWLEDGE_GRAPH §9. Chạy các truy vấn đã đăng ký, không dùng LLM. Kiểm ngay phiên bản và nguồn tạo trên fixture tối thiểu của 07. Phân biệt đạt, sai, chưa kiểm được vì thiếu dữ liệu hoặc truy vấn. Chưa kiểm không tính đạt. Khi có 08, báo cáo phải chạy đủ tám truy vấn đã đăng ký. Lát 34 đối chiếu báo cáo trên Web.
-- [ ] `Verified` chỉ khi kiểm hợp lệ, toàn vẹn và nhất quán đạt trong phạm vi release. Không đòi đủ runtime P3–P4 để thử P2. Benchmark và ngưỡng điểm vẫn DEFERRED (I-04).
-- [ ] Báo cáo nêu mốc so sánh hoặc lần dựng đầu, văn bản mới, phiên bản mới, tác động mới và quan hệ bị mất. Kiểm lần đầu và hai bản tối thiểu có thay đổi phiên bản. Descriptor giữ ID release, hash snapshot và plan, fingerprint schema, phiên bản Builder, profile embedding, số chiều, cấu hình full-text, trạng thái index, số node và cạnh, báo cáo và diff. Nội dung bản dựng bất biến.
-- [ ] Chỉ LEGAL_OFFICER hoặc ADMIN xác nhận được `Verified`. Từ chối USER, trạng thái sai và xác nhận trùng. Ghi người, thời điểm vào descriptor và audit. Worker không tự phê duyệt hay kích hoạt.
+- [x] Đối chiếu số node, quan hệ và mẫu với GraphPlan. Thiếu nguồn, chồng lấn phiên bản không giải thích được, vector sai, index chưa ONLINE hoặc cấu hình analyzer sai khiến release `Failed`. Active cũ giữ nguyên. Kiểm full-text F-06 với analyzer khai báo rõ, tách âm tiết, giữ dấu, không lọc từ dừng.
+- [x] Báo cáo đủ 8 câu hỏi năng lực KNOWLEDGE_GRAPH §9. Chạy các truy vấn đã đăng ký, không dùng LLM. Kiểm ngay phiên bản và nguồn tạo trên fixture tối thiểu của 07. Phân biệt đạt, sai, chưa kiểm được vì thiếu dữ liệu hoặc truy vấn. Chưa kiểm không tính đạt. Khi có 08, báo cáo phải chạy đủ tám truy vấn đã đăng ký. Lát 34 đối chiếu báo cáo trên Web.
+- [x] `Verified` chỉ khi kiểm hợp lệ, toàn vẹn và nhất quán đạt trong phạm vi release. Không đòi đủ runtime P3–P4 để thử P2. Benchmark và ngưỡng điểm vẫn DEFERRED (I-04).
+- [x] Báo cáo nêu mốc so sánh hoặc lần dựng đầu, văn bản mới, phiên bản mới, tác động mới và quan hệ bị mất. Kiểm lần đầu và hai bản tối thiểu có thay đổi phiên bản. Descriptor giữ ID release, hash snapshot và plan, fingerprint schema, phiên bản Builder, profile embedding, số chiều, cấu hình full-text, trạng thái index, số node và cạnh, báo cáo và diff. Nội dung bản dựng bất biến.
+- [x] Chỉ LEGAL_OFFICER hoặc ADMIN xác nhận được `Verified`. Từ chối USER, trạng thái sai và xác nhận trùng. Ghi người, thời điểm vào descriptor và audit. Worker không tự phê duyệt hay kích hoạt.
 
 ## Comments
+
+### 24/12/2026 · Nghiệm thu S2 và S1 trên fixture
+
+Đạt 5/5 AC ở `codex/09-verify`, từ master `4dccb83` đã có 06–08. [Bằng chứng và lệnh chạy](../evidence/09/README.md) · [Kết quả REST trích gọn](../evidence/09/reports.json) · [Kiểm thử](../../../tests/builder/test_staging.py).
+
+- AC1. Đối chiếu toàn bộ node, cạnh, thuộc tính, nguồn, khoảng hiệu lực, vector và index. Sai lệch làm release Failed. Full-text F-06 giữ dấu, tách âm tiết và giữ từ dừng.
+- AC2. Fixture 07 đạt câu phiên bản và nguồn tạo, bảy câu thiếu dữ liệu. Fixture 08 đạt đủ 8/8 mẫu có ngày. Phân biệt sai, thiếu dữ liệu và thiếu truy vấn.
+- AC3. Chỉ đi từ Readback tới Verified sau khi các kiểm tra bắt buộc đạt. Sai plan hash hoặc thiếu manifest mốc làm release Failed. Không dùng LLM hay ngưỡng I-04.
+- AC4. Kiểm lần đầu và hai snapshot trên hai Neo4j. Đúng một văn bản, một phiên bản và một tác động mới, mất một cạnh CITES. Giữ nguyên active. Lưu descriptor, diff và bản chiếu tổ chức thử.
+- AC5. LEGAL_OFFICER và ADMIN duyệt được Verified. Từ chối USER, sai trạng thái, duyệt trùng. Hai yêu cầu đồng thời chỉ một thành công. Lỗi audit hoàn tác phê duyệt. Worker không tự duyệt hoặc kích hoạt.
+
+Pytest 268/268, gồm 73 ca Builder và 18 ca mới. Chromium Audit Log 9/9, Node 21/21. Ruff, mypy, ESLint, OpenAPI, SDK, TypeScript và Vite qua. Chưa kiểm dữ liệu thật, model local, APK hoặc toàn bộ Web. Kích hoạt thuộc 10, tập thật thuộc 14, giao diện tích hợp thuộc 34–35.
+
+### 24/12/2026 · Review độc lập Standards và Spec
+
+Không có lỗi chặn. Sửa ba lỗi trong phạm vi 09 theo TDD: duyệt song song với giao dịch gán lại đích nay chờ rồi trả 409, staging có giá trị sai kiểu chuyển Failed thay vì kẹt Readback, ràng buộc `entity_id` bị thay bằng index thường làm release Failed. Pytest 271/271, Ruff, mypy qua. [Chi tiết](../evidence/09/README.md#review-độc-lập-và-sửa-lỗi).
+
+Chuyển cho 10: kích hoạt phải kiểm `graph_targets.job_id` dưới GraphLock vì bản Approved vẫn có thể bị job sau ghi đè.

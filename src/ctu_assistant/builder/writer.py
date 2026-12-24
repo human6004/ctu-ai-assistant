@@ -85,7 +85,7 @@ def describe(
         **SCHEMA,
         "schema_fingerprint": fingerprint,
         "manifest_hash": manifest,
-        "builder_version": "trial-2",
+        "builder_version": "trial-3",
         "nodes": len(graph.nodes),
         "edges": len(graph.edges),
         "embedding": profile.model_dump(),

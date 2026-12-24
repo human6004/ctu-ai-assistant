@@ -1,6 +1,3 @@
-ALTER TABLE app.build_jobs DROP CONSTRAINT IF EXISTS build_jobs_state_check;
-ALTER TABLE app.build_jobs ADD CONSTRAINT build_jobs_state_check
-    CHECK (state IN ('Draft','Validated','Planned','Writing','Readback','Failed'));
 GRANT SELECT (target,report) ON app.build_jobs TO ctu_builder;
 ALTER TABLE app.build_jobs
     ADD COLUMN IF NOT EXISTS staging jsonb,

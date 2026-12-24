@@ -7,7 +7,7 @@ import { StateView } from "../app/StateView";
 import { auditDetail, searchAudit, type AuditEvent, type AuditSearch } from "../transport/audit";
 
 const actions = {
-  create_build: "Tạo tác vụ Builder",
+  create_build: "Tạo tác vụ Builder", approve_release: "Xác nhận nội dung Graph Release",
   login: "Đăng nhập", change_password: "Đổi mật khẩu", update_preferences: "Cập nhật hồ sơ",
   search_users: "Tìm tài khoản", get_user: "Xem tài khoản", create_user: "Cấp tài khoản",
   update_user: "Sửa tài khoản", change_role: "Đổi vai trò", lock_user: "Khóa tài khoản",
@@ -15,7 +15,7 @@ const actions = {
 } satisfies Record<NonNullable<AuditEvent["action"]>, string>;
 
 const targets: Record<string, string> = {
-  account: "Tài khoản", configuration: "Cấu hình hệ thống", build_job: "Tác vụ Builder",
+  account: "Tài khoản", configuration: "Cấu hình hệ thống", build_job: "Tác vụ Builder", release: "Graph Release",
 };
 
 const timeZone = "Asia/Ho_Chi_Minh";

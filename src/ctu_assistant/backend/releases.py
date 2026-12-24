@@ -1,4 +1,4 @@
-"""Web requests for Builder intake. Only pre-registered snapshots are eligible."""
+"""Builder jobs and content approval. The API never reads staging directly."""
 
 from uuid import UUID
 
@@ -13,7 +13,7 @@ from .identity import DB, Bearer, Pool, UserProfile
 from .limits import check_ip
 
 JOBS = "/releases/jobs"
-router = APIRouter(prefix=JOBS, dependencies=[Depends(check_ip)])
+router = APIRouter(dependencies=[Depends(check_ip)])
 
 
 class BuildRequest(BaseModel):
@@ -28,7 +28,7 @@ def officer(db: DB, request: Request, credentials: Bearer) -> UserProfile:
     return user
 
 
-@router.post("", status_code=202, operation_id="createBuild")
+@router.post(JOBS, status_code=202, operation_id="createBuild")
 def create_build(request: Request, credentials: Bearer, body: BuildRequest) -> registry.BuildJob:
     pool: Pool = request.app.state.pool
     request.state.target = body.snapshot_id
@@ -47,7 +47,7 @@ def create_build(request: Request, credentials: Bearer, body: BuildRequest) -> r
         return job
 
 
-@router.get("/{job_id}", operation_id="getBuild")
+@router.get(JOBS + "/{job_id}", operation_id="getBuild")
 def get_build(request: Request, credentials: Bearer, job_id: UUID) -> registry.BuildJob:
     pool: Pool = request.app.state.pool
     with pool.connection() as db:
@@ -56,4 +56,24 @@ def get_build(request: Request, credentials: Bearer, job_id: UUID) -> registry.B
         identity.guard_write(db, actor.id, actor.login_session_id)
         if not job:
             raise HTTPException(404, "Không tìm thấy tác vụ.")
+        return job
+
+
+@router.post("/releases/{release_id}/approve", operation_id="approveRelease")
+def approve_release(request: Request, credentials: Bearer, release_id: UUID) -> registry.BuildJob:
+    pool: Pool = request.app.state.pool
+    request.state.target = release_id
+    with pool.connection() as db:
+        actor = officer(db, request, credentials)
+        job = registry.approve(db, release_id, actor.id)
+        if not job:
+            if not db.execute(
+                "SELECT 1 FROM app.build_jobs WHERE release_id=%s", (release_id,)
+            ).fetchone():
+                raise HTTPException(404, "Không tìm thấy Graph Release.")
+            raise HTTPException(409, "Chỉ xác nhận được bản Verified còn trên staging.")
+        audit.record(
+            db, request.state.request_id, actor.id, "approve_release", "success", target=release_id
+        )
+        identity.guard_write(db, actor.id, actor.login_session_id)
         return job

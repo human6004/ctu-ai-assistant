@@ -1,17 +1,20 @@
 import json
 from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from hashlib import sha256
 from pathlib import Path
 from secrets import token_urlsafe
 from threading import Event
+from time import sleep
 from typing import Any
-from uuid import UUID
+from uuid import UUID, uuid4
 
 import psycopg
 import pytest
 from fakes.embedding import Embeddings
-from fixtures.builder import prepare, record, worker_dsn
+from fastapi.testclient import TestClient
+from fixtures.builder import login, prepare, record, worker_dsn
 from fixtures.intake import decode
 from neo4j import Driver
 from psycopg.rows import dict_row
@@ -23,12 +26,18 @@ from ctu_assistant.builder import writer
 from ctu_assistant.builder.plan import BuildError, GraphPlan
 
 
-@pytest.fixture(scope="module")
-def graph() -> Iterator[Driver]:
+@contextmanager
+def staging_database() -> Iterator[Driver]:
     container = Neo4jContainer("neo4j:5.26-community", password="ctu" + token_urlsafe(24))
     container.with_env("NEO4J_server_memory_heap_max__size", "512m")
     container.with_env("NEO4J_server_memory_pagecache_size", "128m")
     with container, container.get_driver() as driver:
+        yield driver
+
+
+@pytest.fixture(scope="module")
+def graph() -> Iterator[Driver]:
+    with staging_database() as driver:
         yield driver
 
 
@@ -834,7 +843,7 @@ def test_rel_forms(owner: str, graph: Driver, tmp_path: Path) -> None:
     assert graph.execute_query("MATCH ()-[r:REQUIRES_FORM]->() RETURN count(r)").records[0][0] == 1
 
 
-def test_rel_questions(owner: str, graph: Driver, tmp_path: Path) -> None:
+def question_documents(tmp_path: Path) -> list[dict[str, Any]]:
     local = organization_data(tmp_path)
     proc = procedure_data(tmp_path)
     general = document(tmp_path, 3, "Quy định chung toàn trường.")
@@ -860,7 +869,13 @@ def test_rel_questions(owner: str, graph: Driver, tmp_path: Path) -> None:
         )
     ]
     local["relations"] = [relation("Căn cứ", target="D2")]
-    report = stage_relations(owner, graph, tmp_path, local, proc, general, edit, transition)
+    return [local, proc, general, edit, transition]
+
+
+def test_rel_questions(owner: str, graph: Driver, tmp_path: Path) -> None:
+    docs = question_documents(tmp_path)
+    local = docs[0]
+    report = stage_relations(owner, graph, tmp_path, *docs)
     assert set(report["questions"]) == {
         "version",
         "effects",
@@ -1009,3 +1024,341 @@ def test_rel_dates(owner: str, graph: Driver, tmp_path: Path) -> None:
         result = registry.get_job(db, job)
         assert result and result.state == "Failed" and result.report
         assert [(e.field, e.code) for e in result.report.errors] == [("relations", "invalid")]
+
+
+def readback(owner: str, graph: Driver, root: Path, *docs: dict[str, Any]) -> UUID:
+    job = submit(owner, root, list(docs))
+    with psycopg.connect(owner) as db:
+        db.execute("UPDATE app.build_settings SET active_release=NULL, active_target=NULL")
+    assert worker.stage(worker_dsn(owner), root, decode, job, {"neo4j-green": graph}, Embeddings())
+    assert result(owner, job)["state"] == "Readback"
+    return job
+
+
+def test_verify_first_release(owner: str, graph: Driver, tmp_path: Path) -> None:
+    job = readback(owner, graph, tmp_path, document(tmp_path, 1, "Nộp hồ sơ và the."))
+    assert worker.verify_release(worker_dsn(owner), tmp_path, decode, job, {"neo4j-green": graph})
+    row = result(owner, job)
+    assert row["state"] == "Verified", row["report"]
+    info = row["staging"]
+    assert info["diff"]["base_release_id"] is None
+    assert len(info["diff"]["new_documents"]) == len(info["diff"]["new_versions"]) == 1
+    assert info["diff"]["new_effects"] == info["diff"]["lost_relationships"] == []
+    assert info["verification"]["nodes"] == info["nodes"] == 6
+    assert info["verification"]["edges"] == info["edges"] == 9
+    org = graph.execute_query("MATCH (o:Organization) RETURN o.id").records[0][0]
+    assert info["organizations"] == [{"org_id": org, "name": "Đơn vị thử"}]
+    for phrase, hits in [("hồ", 1), ("ho", 0), ('"hồ sơ"', 1), ("và", 1), ("the", 1)]:
+        assert (
+            graph.execute_query(
+                "CALL db.index.fulltext.queryNodes('unit_text', $term) YIELD node RETURN count(node)",
+                term=phrase,
+            ).records[0][0]
+            == hits
+        ), phrase
+    assert not worker.verify_release(
+        worker_dsn(owner), tmp_path, decode, job, {"neo4j-green": graph}
+    )
+
+
+@pytest.mark.parametrize(
+    ("tamper", "error"),
+    [
+        ("MATCH (v:LegalUnitVersion)-[r:SOURCED_FROM]->() DELETE r", "missing_source"),
+        ("MATCH (v:LegalUnitVersion) SET v.text='Khác nguồn'", "node_mismatch"),
+        ("MATCH ()-[r:HAS_UNIT]->() SET r.snapshot_hash='wrong'", "edge_mismatch"),
+        ("MATCH (v:LegalUnitVersion) SET v.embedding=[0.1,0.2,0.3]", "invalid_vector"),
+        ("MATCH (v:LegalUnitVersion) REMOVE v.effective_to", "overlapping_versions"),
+        ("CREATE (:Extra)", "count_mismatch"),
+        ("MATCH (s:SourceFile) SET s.id=[s.id]", "verification_failed"),
+    ],
+)
+def test_verify_corruption(
+    owner: str, graph: Driver, tmp_path: Path, tamper: str, error: str
+) -> None:
+    original = document(tmp_path, 1, "Nộp hồ sơ và the.")
+    edit = document(tmp_path, 2, "Nộp sau 10 ngày.")
+    edit["effective_from"] = "2026-02-01"
+    edit["units"][0]["amends"] = {"document": "D1", "unit": "a", "verified": True}
+    job = readback(owner, graph, tmp_path, original, edit)
+    graph.execute_query(tamper)
+    assert worker.verify_release(worker_dsn(owner), tmp_path, decode, job, {"neo4j-green": graph})
+    row = result(owner, job)
+    assert row["state"] == "Failed", row["state"]
+    if error in ("missing_source", "node_mismatch"):
+        assert row["staging"]["verification"]["questions"]["version"]["status"] == "failed"
+    assert error in {item["code"] for item in row["report"]["errors"]}, row["report"]
+
+
+@pytest.mark.parametrize(
+    ("statements", "error"),
+    [
+        (["DROP INDEX unit_text"], "index_not_online"),
+        (
+            [
+                "DROP INDEX unit_text",
+                """CREATE FULLTEXT INDEX unit_text FOR (n:LegalUnitVersion) ON EACH [n.text]
+                   OPTIONS {indexConfig: {`fulltext.analyzer`: 'english'}}""",
+            ],
+            "wrong_analyzer",
+        ),
+        (
+            ["DROP CONSTRAINT entity_id", "CREATE INDEX entity_id FOR (n:Entity) ON (n.id)"],
+            "index_mismatch",
+        ),
+    ],
+)
+def test_verify_indexes(
+    owner: str, graph: Driver, tmp_path: Path, statements: list[str], error: str
+) -> None:
+    job = readback(owner, graph, tmp_path, document(tmp_path, 1, "Hồ sơ và the."))
+    for statement in statements:
+        graph.execute_query(statement)
+    graph.execute_query("CALL db.awaitIndexes(30)")
+    assert worker.verify_release(worker_dsn(owner), tmp_path, decode, job, {"neo4j-green": graph})
+    row = result(owner, job)
+    if error == "index_mismatch":
+        # The writer recreates the constraint, not a plain index with its name.
+        graph.execute_query("DROP INDEX entity_id")
+    assert row["state"] == "Failed"
+    assert row["report"]["errors"][0]["code"] == error
+
+
+@pytest.mark.parametrize("complete", [False, True])
+def test_verify_questions(owner: str, graph: Driver, tmp_path: Path, complete: bool) -> None:
+    docs = question_documents(tmp_path) if complete else [document(tmp_path, 1, "Bản gốc.")]
+    job = readback(owner, graph, tmp_path, *docs)
+    assert worker.verify_release(worker_dsn(owner), tmp_path, decode, job, {"neo4j-green": graph})
+    row = result(owner, job)
+    assert row["state"] == "Verified", row["report"]
+    checks = row["staging"]["verification"]["questions"]
+    assert set(checks) == {
+        "version",
+        "effects",
+        "bases",
+        "application",
+        "responsibility",
+        "comparison",
+        "transition",
+        "functions",
+    }
+    assert checks["version"]["status"] == "passed"
+    for name, check in checks.items():
+        if complete or name == "version":
+            assert check["status"] == "passed" and check["fragment"] and check["as_of"], name
+        else:
+            assert check == {"status": "unchecked", "reason": "missing_data"}, name
+    if not complete:
+        assert checks["version"]["creator"] == "TEST/1"
+
+
+def test_verify_diff(owner: str, graph: Driver, tmp_path: Path) -> None:
+    first = document(tmp_path, 1, "Nộp sau 5 ngày.")
+    second = document(tmp_path, 2, "Căn cứ thử.")
+    first["relations"] = [relation("Dẫn chiếu", target="D2")]
+    job = readback(owner, graph, tmp_path, first, second)
+    dsn = worker_dsn(owner)
+    assert worker.verify_release(dsn, tmp_path, decode, job, {"neo4j-green": graph})
+    old = result(owner, job)
+    assert old["state"] == "Verified"
+    lost = graph.execute_query("MATCH ()-[r:CITES]->() RETURN r.id").records[0][0]
+    del first["relations"]
+    amendment = document(tmp_path, 3, "Nộp sau 9 ngày.")
+    amendment["effective_from"] = "2026-04-01"
+    amendment["units"][0]["amends"] = {"document": "D1", "unit": "a", "verified": True}
+    digest = put(tmp_path, json.dumps({"version": "v1", "records": [first, second, amendment]}))
+    with staging_database() as blue:
+        database = blue.execute_query("CALL db.info() YIELD id RETURN id").records[0][0]
+        with psycopg.connect(owner, row_factory=dict_row) as db:
+            db.execute(
+                "INSERT INTO app.graph_targets(target,database_id) VALUES ('neo4j-blue',%s) ON CONFLICT(target) DO UPDATE SET database_id=EXCLUDED.database_id",
+                (database,),
+            )
+            db.execute(
+                "UPDATE app.build_settings SET active_target='neo4j-green',active_release=%s",
+                (old["release_id"],),
+            )
+            snapshot = uuid4()
+            db.execute("INSERT INTO app.data_snapshots VALUES (%s,%s)", (snapshot, digest))
+            new = registry.enqueue(db, snapshot)
+            assert new
+        targets = {"neo4j-blue": blue}
+        assert worker.run_once(dsn, tmp_path, decode)
+        assert worker.stage(dsn, tmp_path, decode, new.job_id, targets, Embeddings())
+        assert worker.verify_release(dsn, tmp_path, decode, new.job_id, targets)
+        current = result(owner, new.job_id)
+        assert current["state"] == "Verified", current["report"]
+        added = blue.execute_query("""
+            MATCH (d:LegalDocument)-[:CAUSES]->(e)-[:PRODUCES]->(v)
+            RETURN d.id,e.id,v.id
+        """).records[0]
+        assert current["staging"]["diff"] == {
+            "base_release_id": str(old["release_id"]),
+            "new_documents": [added[0]],
+            "new_effects": [added[1]],
+            "new_versions": [added[2]],
+            "lost_relationships": [lost],
+        }
+        assert result(owner, job) == old
+        assert graph.execute_query("MATCH ()-[r:CITES]->() RETURN r.id").records[0][0] == lost
+        with psycopg.connect(owner) as conn:
+            assert conn.execute("SELECT active_release FROM app.build_settings").fetchone() == (
+                old["release_id"],
+            )
+
+
+@pytest.mark.parametrize("role", ["ADMIN", "LEGAL_OFFICER"])
+def test_release_approval(
+    owner: str, graph: Driver, tmp_path: Path, web: TestClient, role: str
+) -> None:
+    job = readback(owner, graph, tmp_path, document(tmp_path, 1, "Văn bản thử."))
+    actor = login(web, role)
+    path = f"releases/jobs/{job}"
+    release = web.get(path).json()["staging"]["release_id"]
+    approval = f"releases/{release}/approve"
+    assert web.post(approval).status_code == 409
+    assert worker.verify_release(worker_dsn(owner), tmp_path, decode, job, {"neo4j-green": graph})
+    verified = web.get(path).json()
+    assert verified["state"] == "Verified"
+    assert verified["staging"]["verification"]["questions"]["version"]["status"] == "passed"
+    assert verified["staging"]["diff"]["base_release_id"] is None
+    response = web.post(approval)
+    assert response.status_code == 200, response.text
+    approved = web.get(path).json()
+    assert approved == response.json() and approved["state"] == "Approved"
+    assert approved["staging"]["approved_by"] == actor and approved["staging"]["approved_at"]
+    assert approved["staging"] == {
+        **verified["staging"],
+        "approved_by": actor,
+        "approved_at": approved["staging"]["approved_at"],
+    }
+    assert web.post(approval).status_code == 409
+    login(web, "USER")
+    assert web.get(path).status_code == 403
+    denied = web.post(approval)
+    assert denied.status_code == 403
+    login(web)
+    for attempt, status in [(response, "success"), (denied, "failure")]:
+        event = web.get("admin/audit/" + attempt.headers["x-request-id"]).json()
+        assert event["action"] == "approve_release" and event["target"] == release
+        assert event["result"] == status and event["occurred_at"]
+        if status == "success":
+            assert event["actor"] == actor
+    assert web.get(path).json() == approved
+
+
+def test_verify_descriptor_must_match_job(owner: str, graph: Driver, tmp_path: Path) -> None:
+    job = readback(owner, graph, tmp_path, document(tmp_path, 1, "Mẫu đối chiếu."))
+    with psycopg.connect(owner) as db:
+        db.execute(
+            """UPDATE app.build_jobs SET staging=staging || '{"plan_hash":"wrong"}'
+                   WHERE job_id=%s""",
+            (job,),
+        )
+    assert worker.verify_release(worker_dsn(owner), tmp_path, decode, job, {"neo4j-green": graph})
+    row = result(owner, job)
+    assert row["state"] == "Failed" and row["report"]["errors"][0]["code"] == "plan_changed"
+
+
+def test_approval_is_atomic(owner: str, graph: Driver, tmp_path: Path, web: TestClient) -> None:
+    job = readback(owner, graph, tmp_path, document(tmp_path, 1, "Hồ sơ."))
+    dsn = worker_dsn(owner)
+    assert worker.verify_release(dsn, tmp_path, decode, job, {"neo4j-green": graph})
+    login(web, "USER")
+    path = f"releases/jobs/{job}"
+    release = result(owner, job)["release_id"]
+    approval = f"releases/{release}/approve"
+    assert web.post(approval).status_code == 403
+    actor = login(web)
+    assert web.post(f"releases/{uuid4()}/approve").status_code == 404
+    before = web.get(path).json()
+    assert before["state"] == "Verified"
+    with psycopg.connect(dsn, autocommit=True) as builder:
+        for sql, params in [
+            ("UPDATE app.build_jobs SET state='Approved' WHERE job_id=%s", (job,)),
+            ("UPDATE app.build_jobs SET staging=NULL WHERE job_id=%s", (job,)),
+            ("SELECT app.approve_release(%s,%s)", (release, actor)),
+        ]:
+            with pytest.raises(psycopg.errors.InsufficientPrivilege):
+                builder.execute(sql, params)
+    with psycopg.connect(owner, autocommit=True) as db:
+        db.execute("""ALTER TABLE app.audit_log ADD CONSTRAINT reject_approval
+                       CHECK (action!='approve_release' OR result!='success') NOT VALID""")
+        try:
+            failed = web.post(approval)
+            assert failed.status_code == 500
+            assert web.get(path).json() == before
+            assert (
+                web.get("admin/audit/" + failed.headers["x-request-id"]).json()["result"]
+                == "failure"
+            )
+        finally:
+            db.execute("ALTER TABLE app.audit_log DROP CONSTRAINT reject_approval")
+    with ThreadPoolExecutor(2) as pool:
+        responses = list(pool.map(web.post, [approval, approval]))
+    assert sorted(r.status_code for r in responses) == [200, 409]
+    assert web.get(path).json() == next(r.json() for r in responses if r.status_code == 200)
+
+
+def test_approval_waits_for_target_reassignment(
+    owner: str, graph: Driver, tmp_path: Path, web: TestClient
+) -> None:
+    job = readback(owner, graph, tmp_path, document(tmp_path, 1, "Hồ sơ."))
+    assert worker.verify_release(worker_dsn(owner), tmp_path, decode, job, {"neo4j-green": graph})
+    login(web, "LEGAL_OFFICER")
+    approval = f"releases/{result(owner, job)['release_id']}/approve"
+    # A new build reassigns the target in a transaction that has not committed yet.
+    with psycopg.connect(owner) as build, ThreadPoolExecutor(1) as pool:
+        build.execute("UPDATE app.graph_targets SET job_id=NULL WHERE job_id=%s", (job,))
+        pending = pool.submit(web.post, approval)
+        with psycopg.connect(owner, autocommit=True) as probe:
+            for _ in range(100):
+                if (
+                    pending.done()
+                    or probe.execute("SELECT 1 FROM pg_locks WHERE NOT granted").fetchone()
+                ):
+                    break
+                sleep(0.1)
+        build.commit()
+        assert pending.result().status_code == 409
+    assert result(owner, job)["state"] == "Verified"
+
+
+def test_verify_missing_baseline_preserves_active(
+    owner: str, graph: Driver, tmp_path: Path, web: TestClient
+) -> None:
+    job = submit(owner, tmp_path, [document(tmp_path, 1, "Chưa có manifest mốc.")])
+    old = result(owner, job)
+    with psycopg.connect(owner) as db:
+        active = db.execute(
+            "SELECT active_target,active_release FROM app.build_settings"
+        ).fetchone()
+    assert active and active[0] == "neo4j-blue"
+    targets = {"neo4j-green": graph}
+    dsn = worker_dsn(owner)
+    assert worker.stage(dsn, tmp_path, decode, job, targets, Embeddings())
+    assert worker.verify_release(dsn, tmp_path, decode, job, targets)
+    login(web, "LEGAL_OFFICER")
+    failed = web.get(f"releases/jobs/{job}").json()
+    assert (
+        failed["state"] == "Failed" and failed["report"]["errors"][0]["code"] == "missing_baseline"
+    )
+    assert web.post(f"releases/{old['release_id']}/approve").status_code == 409
+    with psycopg.connect(owner) as db:
+        assert (
+            db.execute("SELECT active_target,active_release FROM app.build_settings").fetchone()
+            == active
+        )
+
+
+def test_verify_basis_requires_correct_validity(owner: str, graph: Driver, tmp_path: Path) -> None:
+    doc = document(tmp_path, 1, "Căn cứ thử.")
+    doc["relations"] = [relation("Căn cứ", target="D2")]
+    job = readback(owner, graph, tmp_path, doc, document(tmp_path, 2, "Văn bản gốc."))
+    graph.execute_query(
+        "MATCH (b:LegalDocument {number:'TEST/2'}) SET b.effective_from='2027-01-01'"
+    )
+    assert worker.verify_release(worker_dsn(owner), tmp_path, decode, job, {"neo4j-green": graph})
+    row = result(owner, job)
+    assert row["state"] == "Failed"
+    assert row["staging"]["verification"]["questions"]["bases"]["status"] == "failed"

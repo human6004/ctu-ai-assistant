@@ -1,3 +1,3 @@
-from fixtures.builder import owner
+from fixtures.builder import owner, web
 
-__all__ = ["owner"]
+__all__ = ["owner", "web"]
