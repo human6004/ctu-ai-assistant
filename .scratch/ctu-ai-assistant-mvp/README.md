@@ -6,8 +6,8 @@
 
 | Trạng thái tại lần đồng bộ | Số lượng | Phạm vi |
 |---|---:|---|
-| done | 13 | 01, 02, [04](issues/04-noi-lai-va-huy.md#comments), [05](issues/05-ci-luot-hoi.md#comments), [06](issues/06-kiem-tra-snapshot-thu.md#comments), [29](issues/29-cap-va-quan-ly-tai-khoan.md#comments), [30](issues/30-hoi-dap-tren-apk.md#comments), [38](issues/38-tra-cuu-audit.md#comments) và phạm vi UI của 51–55. |
-| ready-for-agent | 36 | 03–50 trừ 04, 05, 06, 29, 30, 38 và sáu ticket thiếu đầu vào. Kiểm điều kiện theo DAG. |
+| done | 15 | 01, 02, [04](issues/04-noi-lai-va-huy.md#comments), [05](issues/05-ci-luot-hoi.md#comments), [06](issues/06-kiem-tra-snapshot-thu.md#comments), [07](issues/07-dung-dieu-khoan-tren-staging.md#comments), [15](issues/15-quyet-dinh-khi-thieu-can-cu.md#comments), [29](issues/29-cap-va-quan-ly-tai-khoan.md#comments), [30](issues/30-hoi-dap-tren-apk.md#comments), [38](issues/38-tra-cuu-audit.md#comments) và phạm vi UI của 51–55. |
+| ready-for-agent | 34 | 03–50 trừ 04, 05, 06, 07, 15, 29, 30, 38 và sáu ticket thiếu đầu vào. Kiểm điều kiện theo DAG. |
 | needs-info | 6 | 12, 13, 14, 40, 41, 50 còn chờ đầu vào thật. |
 | needs-triage, ready-for-human, wontfix, in-progress | 0 | Không có ticket ở bốn trạng thái này. |
 
