@@ -1,10 +1,18 @@
-"""Read back sourced and derived relations separately. No release approval."""
+"""Compare staging with the pinned GraphPlan and the active release manifest."""
+
+import json
+from collections import defaultdict
+from datetime import date, timedelta
+from pathlib import Path
+from typing import Any
 
 from neo4j import Driver, RoutingControl
 
+from ctu_assistant import files
 from ctu_assistant.graph.queries import QUERIES, read
 
-from .plan import GraphPlan
+from . import writer
+from .plan import BuildError, GraphPlan, digest
 
 
 def relations(driver: Driver, plan: GraphPlan) -> dict[str, object]:
@@ -24,4 +32,360 @@ def relations(driver: Driver, plan: GraphPlan) -> dict[str, object]:
         "sourced": [r["relation"] for r in rows if not r["relation"].get("derived")],
         "derived": [r["relation"] for r in rows if r["relation"].get("derived")],
         "pending": plan.pending,
+    }
+
+
+def check(driver: Driver, plan: GraphPlan, info: dict[str, Any]) -> None:
+    def rows(query: str) -> list[dict[str, Any]]:
+        return [
+            r.data()
+            for r in driver.execute_query(
+                query, database_="neo4j", routing_=RoutingControl.READ
+            ).records
+        ]
+
+    checks = questions(driver, plan)
+    info["verification"] = {"questions": checks}
+    indexes = {
+        r["name"]: r
+        for r in rows(
+            "SHOW INDEXES YIELD name, state, type, entityType, labelsOrTypes, properties, options,"
+            " owningConstraint"
+        )
+    }
+    info["indexes"] = {k: r["state"] for k, r in indexes.items()}
+    for name, kind, label, field, constraint in (
+        ("entity_id", "RANGE", "Entity", "id", "entity_id"),
+        ("unit_vector", "VECTOR", "LegalUnitVersion", "embedding", None),
+        ("unit_text", "FULLTEXT", "LegalUnitVersion", "text", None),
+    ):
+        index = indexes.get(name)
+        if not index or index["state"] != "ONLINE":
+            raise BuildError("index_not_online", field=name)
+        if (
+            index["type"],
+            index["entityType"],
+            index["labelsOrTypes"],
+            index["properties"],
+            index["owningConstraint"],
+        ) != (kind, "NODE", [label], [field], constraint):
+            raise BuildError("index_mismatch", field=name)
+    config = indexes["unit_text"]["options"]["indexConfig"]
+    if config.get("fulltext.analyzer") != writer.SCHEMA["analyzer"]:
+        raise BuildError("wrong_analyzer", field="unit_text")
+    config = indexes["unit_vector"]["options"]["indexConfig"]
+    if (
+        config.get("vector.dimensions") != info["embedding"]["dimension"]
+        or config.get("vector.similarity_function") != "COSINE"
+    ):
+        raise BuildError("index_mismatch", field="unit_vector")
+
+    nodes = rows("MATCH (n) RETURN labels(n) AS labels, properties(n) AS props")
+    edges = rows("""
+        MATCH (a)-[r]->(b)
+        RETURN a.id AS start, b.id AS end, type(r) AS kind, properties(r) AS props
+    """)
+    info["verification"].update(nodes=len(nodes), edges=len(edges))
+    if rows("""
+        MATCH (n:Entity) WHERE NOT (n:SourceFile OR n:SourceFragment OR n:Topic)
+        AND NOT EXISTS { MATCH (n)-[:SOURCED_FROM]->(:SourceFragment)-[:IN_FILE]->(:SourceFile) }
+        RETURN n.id LIMIT 1
+    """):
+        raise BuildError("missing_source", field="staging")
+    if rows("""
+        MATCH (a:LegalUnitVersion)<-[:HAS_VERSION]-(:LegalUnit)-[:HAS_VERSION]->(b:LegalUnitVersion)
+        WHERE a.effective_from < b.effective_from AND
+              (a.effective_to IS NULL OR b.effective_from < a.effective_to)
+        RETURN a.id LIMIT 1
+    """):
+        raise BuildError("overlapping_versions", field="staging")
+    if len(nodes) != len(plan.nodes) or len(edges) != len(plan.edges):
+        raise BuildError("count_mismatch", field="staging")
+
+    def properties(item: dict[str, Any]) -> dict[str, Any]:
+        # Neo4j omits null properties.
+        return {
+            **{k: v for k, v in item["props"].items() if v is not None},
+            "id": item["id"],
+            "release_id": info["release_id"],
+            "snapshot_hash": info["snapshot_hash"],
+        }
+
+    vectors = {}
+    for row in nodes:
+        props = row["props"]
+        node = plan.nodes.get(props.get("id"))
+        if not node or set(row["labels"]) != {"Entity", node["label"]}:
+            raise BuildError("node_mismatch", field="staging")
+        if node["label"] == "LegalUnitVersion":
+            vector = props.pop("embedding", None)
+            key = digest([digest(node["props"]["text"]), info["embedding"]])
+            if props.pop("vector_key", None) != key or not writer.valid(
+                vector, info["embedding"]["dimension"]
+            ):
+                raise BuildError("invalid_vector", field="embedding")
+            vectors[node["id"]] = vector
+        if props != properties(node):
+            raise BuildError("node_mismatch", field="staging")
+    if digest(vectors) != info.get("vectors_hash"):
+        raise BuildError("invalid_vector", field="embedding")
+    remaining = plan.edges.copy()
+    for row in edges:
+        edge = remaining.pop(row["props"].get("id"), None)
+        if (
+            not edge
+            or any(row[k] != edge[k] for k in ("start", "end", "kind"))
+            or row["props"] != properties(edge)
+        ):
+            raise BuildError("edge_mismatch", field="staging")
+    if any(c["status"] == "failed" for c in checks.values()):
+        raise BuildError("question_failed", field="questions")
+    info["organizations"] = [
+        {"org_id": n["props"].get("key", n["id"]), "name": n["props"]["name"]}
+        for n in plan.nodes.values()
+        if n["label"] == "Organization"
+    ]
+
+
+QUESTIONS = (
+    "version",
+    "effects",
+    "bases",
+    "application",
+    "responsibility",
+    "comparison",
+    "transition",
+    "functions",
+)
+
+
+def questions(driver: Driver, plan: GraphPlan) -> dict[str, dict[str, Any]]:
+    """Choose a dated example from the plan, independently of the stored graph."""
+    props = {key: n["props"] for key, n in plan.nodes.items()}
+    links: dict[str, dict[str, list[str]]] = defaultdict(lambda: defaultdict(list))
+    for edge in plan.edges.values():
+        a, b, kind = edge["start"], edge["end"], edge["kind"]
+        links[a][kind].append(b)
+        links[b]["<" + kind].append(a)
+
+    def day(*ids: str) -> str | None:
+        starts = [props[i].get("effective_from") for i in ids]
+        if not all(starts):
+            return None
+        start = max(str(s) for s in starts)
+        return (
+            start
+            if all(not (end := props[i].get("effective_to")) or start < end for i in ids)
+            else None
+        )
+
+    cases: dict[str, tuple[dict[str, Any], list[dict[str, Any]]]] = {}
+
+    def sample(name: str, when: str | None, *expected: dict[str, Any], **params: Any) -> None:
+        if when and name not in cases:
+            cases[name] = ({"as_of": when, **params}, list(expected))
+
+    rules: list[tuple[str, str, str]] = []
+    for key, node in plan.nodes.items():
+        label, p, paths = node["label"], props[key], links[key]
+        if label == "LegalUnitVersion":
+            uid = paths["<HAS_VERSION"][0]
+            doc = links[uid]["<HAS_UNIT"][0]
+            origin = paths["<PRODUCES"][0]
+            creator = (links[origin]["<CAUSES"] or [origin])[0]
+            version = {"version": key, "text": p["text"], "fragment": paths["SOURCED_FROM"][0]}
+            sample(
+                "version",
+                day(key),
+                dict(
+                    **version,
+                    creator_id=creator,
+                    creator=props[creator]["number"],
+                    location=p["label"],
+                ),
+                document=doc,
+                unit=props[uid]["key"],
+            )
+            for rule in paths["<CONTINUES"]:
+                before = props[rule]["before"]
+                if before > "0001-01-01":
+                    fragment = links[rule]["SOURCED_FROM"][0]
+                    sample(
+                        "transition",
+                        day(rule),
+                        {
+                            "version": key,
+                            "text": p["text"],
+                            "fragment": fragment,
+                            "before": before,
+                            "condition": props[fragment]["text"],
+                        },
+                        document=doc,
+                        unit=props[uid]["key"],
+                        event_date=(date.fromisoformat(before) - timedelta(days=1)).isoformat(),
+                    )
+            for topic in paths["HAS_TOPIC"]:
+                for org in paths["APPLIES_TO"]:
+                    if plan.nodes[org]["label"] != "Organization":
+                        continue
+                    rules.append((key, org, topic))
+                    for subject in paths["APPLIES_TO"]:
+                        if plan.nodes[subject]["label"] == "Subject":
+                            scope = {
+                                "organization": props[org]["key"],
+                                "subject": props[subject]["name"],
+                                "dimension": props[subject]["dimension"],
+                            }
+                            condition = paths["HAS_CONDITION"]
+                            sample(
+                                "application",
+                                day(key, org),
+                                dict(
+                                    **version,
+                                    **scope,
+                                    condition=props[condition[0]]["text"] if condition else None,
+                                ),
+                                topic=props[topic]["name"],
+                                **scope,
+                            )
+        elif label == "LegalEffect":
+            target = paths["TARGETS"][0]
+            doc = (links[target]["<HAS_UNIT"] or [target])[0]
+            cause = paths["<CAUSES"]
+            sample(
+                "effects",
+                day(key),
+                {
+                    "effect": key,
+                    "type": p["type"],
+                    "scope": p["scope"],
+                    "day": p["effective_from"],
+                    "fragment": paths["SOURCED_FROM"][0],
+                    "cause": props[cause[0]]["number"] if cause else None,
+                },
+                document=doc,
+            )
+        elif label == "ProcedureStep":
+            proc = paths["<HAS_STEP"][0]
+            for org in paths["<RESPONSIBLE_FOR"]:
+                sample(
+                    "responsibility",
+                    day(proc, org),
+                    {
+                        "procedure": props[proc]["key"],
+                        "version": props[proc]["version"],
+                        "step": p["order"],
+                        "text": p["text"],
+                        "organization": props[org]["key"],
+                        "fragment": paths["SOURCED_FROM"][0],
+                    },
+                    procedure=props[proc]["key"],
+                    step=p["order"],
+                )
+        elif label == "Function":
+            org = paths["<HAS_FUNCTION"][0]
+            topic = paths["HAS_TOPIC"][0]
+            sample(
+                "functions",
+                day(key, org),
+                {
+                    "organization": props[org]["key"],
+                    "text": p["text"],
+                    "fragment": paths["SOURCED_FROM"][0],
+                },
+                topic=props[topic]["name"],
+            )
+
+    def basis_active(basis: str, when: str) -> bool:
+        # The sample lies in the declared period. Check document-wide interruptions.
+        effects = [props[e] for e in links[basis]["<TARGETS"] if props[e]["effective_from"] <= when]
+        for effect in effects:
+            if effect.get("effective_to") and effect["effective_to"] <= when:
+                continue
+            if effect["type"] in ("EXPIRE", "REPEAL", "REPLACE"):
+                return False
+            if effect["type"] == "SUSPEND" and not any(
+                e["type"] == "RESUME" and e["effective_from"] > effect["effective_from"]
+                for e in effects
+            ):
+                return False
+        return True
+
+    for edge in plan.edges.values():
+        if edge["kind"] == "BASED_ON":
+            basis = edge["end"]
+            when = day(basis)
+            if not when:
+                continue
+            sample(
+                "bases",
+                when,
+                {
+                    "active": basis_active(basis, when),
+                    "id": basis,
+                    "number": props[basis]["number"],
+                    "fragment": edge["props"]["fragment"],
+                },
+                document=edge["start"],
+            )
+    for v, org, topic in rules:
+        if props[org]["key"] == "CTU" or "comparison" in cases:
+            continue
+        for other, ctu, t in rules:
+            if topic == t and props[ctu]["key"] == "CTU":
+                sample(
+                    "comparison",
+                    day(v, org, other, ctu),
+                    *[
+                        {
+                            "version": x,
+                            "text": props[x]["text"],
+                            "fragment": links[x]["SOURCED_FROM"][0],
+                            "organization": props[o]["key"],
+                        }
+                        for x, o in ((v, org), (other, ctu))
+                    ],
+                    organization=props[org]["key"],
+                    topic=props[topic]["name"],
+                )
+
+    results: dict[str, dict[str, Any]] = {}
+    for name in QUESTIONS:
+        if name not in QUERIES:
+            results[name] = {"status": "unchecked", "reason": "missing_query"}
+            continue
+        params, expected = cases.get(name, ({"as_of": None}, []))
+        rows = read(driver, name, **params)
+        if not expected:
+            results[name] = {"status": "unchecked", "reason": "missing_data"}
+            continue
+        passed = all(any(want.items() <= row.items() for row in rows) for want in expected)
+        results[name] = dict(
+            status="passed" if passed else "failed", **params, fragment=expected[0]["fragment"]
+        )
+        if name == "version":
+            results[name]["creator"] = expected[0]["creator"]
+    return results
+
+
+def diff(root: Path, plan: GraphPlan, baseline: dict[str, Any]) -> dict[str, object]:
+    active = baseline["active_release"]
+    previous: dict[str, Any] = {"nodes": {}, "edges": {}}
+    if active:
+        try:
+            previous = json.loads(files.read(root, baseline["manifest_hash"] or ""))
+        except (OSError, ValueError) as exc:
+            raise BuildError("missing_baseline", field="diff") from exc
+
+    def added(label: str) -> list[str]:
+        return [
+            k for k, n in plan.nodes.items() if n["label"] == label and k not in previous["nodes"]
+        ]
+
+    return {
+        "base_release_id": str(active) if active else None,
+        "new_documents": added("LegalDocument"),
+        "new_versions": added("LegalUnitVersion"),
+        "new_effects": added("LegalEffect"),
+        "lost_relationships": sorted(previous["edges"].keys() - plan.edges.keys()),
     }

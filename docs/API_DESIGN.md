@@ -87,7 +87,7 @@ Cả hai tuyến dưới `/api/v1` chỉ đọc nhật ký. Backend kiểm hạn
 | POST /admin/audit/search | Body JSON, tối thiểu `{}`. Dùng POST như tìm tài khoản để giữ bộ lọc ngoài URL. Trả `items` và `next_cursor` hoặc null khi hết trang. Không tạo sự kiện mới khi tra cứu. |
 | GET /admin/audit/{request_id} | Trả một sự kiện theo khóa UUID. Trả 404 nếu không có. |
 
-- Các bộ lọc tùy chọn kết hợp bằng AND. So khớp chính xác `actor` (UUID hoặc `anonymous`), `target` (UUID, `account`, `configuration`, `build_job`), `action` (danh mục OpenAPI), `result` (`success`, `failure`) và `request_id` (UUID). `since` tính cả mốc đầu, `until` loại mốc cuối. Dùng ISO 8601 có T và múi giờ. Ví dụ ngày 01/12/2026 tại Việt Nam dùng `2026-12-01T00:00:00+07:00` đến `2026-12-02T00:00:00+07:00`.
+- Các bộ lọc tùy chọn kết hợp bằng AND. So khớp chính xác `actor` (UUID hoặc `anonymous`), `target` (UUID, `account`, `configuration`, `build_job`, `release`), `action` (danh mục OpenAPI), `result` (`success`, `failure`) và `request_id` (UUID). `since` tính cả mốc đầu, `until` loại mốc cuối. Dùng ISO 8601 có T và múi giờ. Ví dụ ngày 01/12/2026 tại Việt Nam dùng `2026-12-01T00:00:00+07:00` đến `2026-12-02T00:00:00+07:00`.
 - Cursor (PROPOSED) dùng UUID của dòng cuối đã trả. Giữ nguyên bộ lọc khi đi tiếp, bỏ cursor khi đổi bộ lọc. Sắp giảm theo `(occurred_at, request_id)`. `limit` là số nguyên từ 1 đến 100, mặc định 20. Trường thừa, khoảng rỗng hoặc đảo, mã sai định dạng và mốc không còn tồn tại trả 422. Hạn mức trả 429 kèm Retry-After.
 - Chỉ trả `request_id`, `occurred_at`, `actor`, `action`, `target`, `result`. Trường text cũ ngoài danh mục được trả dưới dạng null. Không trả tên, email, nội dung lỗi gốc hay dữ liệu riêng. Khi đăng nhập sai, người thực hiện là `anonymous`. Mã tài khoản khớp, nếu có, chỉ nằm ở `target`.
 - Ghi thành công cùng giao dịch, ghi thất bại trong giao dịch riêng theo cơ chế 01 và 29 (PROPOSED). Nếu không ghi được lỗi DB, API báo lỗi thay vì xác nhận thành công. Không có API sửa hoặc xóa audit. Quyền LEGAL_OFFICER xem audit văn bản vẫn PROPOSED và chưa cấp.
@@ -102,6 +102,15 @@ Hai tuyến của Backend dưới `/api/v1` dùng phiên Web đã đồng ý đi
 **Ghi thử ở Ticket 07.** Cùng job có thêm trường `staging`, ban đầu là null. Server chụp cấu hình embedding khi tạo job. Worker nhận job đã kiểm, đọc lại snapshot và trả tiến độ qua registry. `Planned` đi với `embedding`, `Writing` đi với `writing`. Sau khi ghi, `Readback` hoặc `Failed` đi với `finished`. Lỗi dựng bổ sung vào `report.errors`, giữ kết quả tiếp nhận trong `accepted`. Báo cáo `staging` có thể mới chứa kế hoạch nếu lỗi giữa chừng. Nó ghi ID release, hash snapshot, manifest, plan và schema, cấu hình embedding, lượng nhúng mới và tái dùng, số node và quan hệ dự kiến, trạng thái index sau ghi. Xem [phạm vi và bằng chứng](../.scratch/ctu-ai-assistant-mvp/evidence/07/README.md). `Readback` chưa xác nhận đủ điều kiện phát hành.
 
 Số thứ tự bản ghi và tham chiếu bắt đầu từ 1 trong nguồn bất biến. `accepted` chỉ gồm vị trí được phép tiếp nhận và rỗng khi có lỗi tiếp nhận. `excluded` cho biết vị trí và lý do loại theo quyền, chỉ kèm số hiệu và trích yếu khi được công bố. `omitted_references` chỉ vị trí tham chiếu phải bỏ vì đích bị loại, không trả mã đích. `errors` định vị theo bản ghi, trường và mã lỗi. Lỗi toàn manifest có `record=null`. Không trả nguyên văn hay đường dẫn.
+
+### Xác minh và duyệt nội dung ở Ticket 09
+
+Hai vai trò LEGAL_OFFICER và ADMIN dùng phiên Web đã đồng ý điều khoản. Backend đọc registry PostgreSQL. Chỉ Builder có kết nối tới staging.
+
+- `GET /api/v1/releases/jobs/{job_id}` trả kết quả theo job. `staging.release_id` là UUID dùng khi duyệt. Sau `Readback`, bước xác minh đưa job tới `Verified` hoặc `Failed`. Xem lỗi ở `report.errors`, chỉ mục thực tế ở `staging.indexes`, số node và cạnh đọc lại ở `staging.verification`. Lỗi sớm có thể xảy ra trước khi có đủ kết quả.
+- `staging.relations.questions` giữ số dòng của Ticket 08. `staging.verification.questions` ghi kết quả từng câu theo KNOWLEDGE_GRAPH §9. `passed` khi khớp mẫu, `failed` khi sai, `unchecked` khi thiếu dữ liệu (`missing_data`) hoặc mẫu truy vấn (`missing_query`). Không cộng ca chưa kiểm vào số đạt.
+- `staging.diff.base_release_id` là mốc active lúc so sánh, null ở lần dựng đầu. `new_documents`, `new_versions`, `new_effects` và `lost_relationships` là các danh sách ID. Thiếu manifest của mốc đã chọn làm bước xác minh thất bại. `staging.organizations` chứa `org_id` và `name` cho bản chiếu thử.
+- `POST /api/v1/releases/{release_id}/approve` không cần body. Trả 200 cùng job `Approved`, bổ sung `staging.approved_by` và `staging.approved_at`. Trả 403 cho USER, 404 nếu không tìm thấy release, 409 nếu sai trạng thái, đã duyệt hoặc đích đã được cấp cho job khác. Audit `approve_release` dùng UUID release khi vào hàm duyệt, dùng nhãn `release` khi yêu cầu bị từ chối trước đó. Duyệt và ghi audit thành công trong cùng giao dịch. Kích hoạt thuộc Ticket 10.
 
 ## 4. Hợp đồng streaming
 

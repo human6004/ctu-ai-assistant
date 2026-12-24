@@ -2,11 +2,10 @@ import json
 import os
 import subprocess
 import sys
-from collections.abc import Iterator, Sequence
+from collections.abc import Sequence
 from concurrent.futures import ThreadPoolExecutor
 from hashlib import sha256
 from pathlib import Path
-from secrets import token_bytes
 from tempfile import TemporaryDirectory
 from threading import Barrier
 from typing import Any
@@ -15,34 +14,11 @@ from uuid import uuid4
 import psycopg
 import pytest
 from fastapi.testclient import TestClient
-from fixtures.builder import API_PASSWORD, PASSWORD, SOURCE, prepare, record, worker_dsn
-from psycopg.conninfo import make_conninfo
+from fixtures.builder import SOURCE, login, prepare, record, worker_dsn
 
-from ctu_assistant.api import create_app
 from ctu_assistant.worker import run_once
 
-ORIGIN = "https://localhost:8443"
 JOBS = "releases/jobs"
-
-
-@pytest.fixture
-def web(owner: str) -> Iterator[TestClient]:
-    app = create_app(
-        make_conninfo(owner, user="ctu_api", password=API_PASSWORD),
-        message_key=token_bytes(32),
-        session_key=token_bytes(32),
-    )
-    with TestClient(
-        app, base_url=ORIGIN + "/api/v1/", headers={"Origin": ORIGIN, "X-CTU-Client": "web"}
-    ) as client:
-        yield client
-
-
-def login(web: TestClient, role: str = "ADMIN") -> str:
-    body = {"email": role.lower() + "@example.org", "password": PASSWORD}
-    token = web.post("auth/login", json=body).json()["access_token"]
-    web.headers["Authorization"] = "Bearer " + token
-    return str(web.post("me/terms", json={"accepted": True}).json()["id"])
 
 
 def test_job_access_and_rejected_requests_are_audited(web: TestClient) -> None:

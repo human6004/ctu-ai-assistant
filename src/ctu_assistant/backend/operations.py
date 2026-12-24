@@ -27,7 +27,7 @@ router = APIRouter(prefix="/admin/audit", dependencies=[Depends(check_ip)])
 SELECT = "SELECT request_id, occurred_at, actor, action, target, result FROM app.audit_log"
 
 
-TargetLabel = Literal["account", "configuration", "build_job"]
+TargetLabel = Literal["account", "configuration", "build_job", "release"]
 
 
 class AuditSearch(BaseModel):
