@@ -5,16 +5,16 @@ from collections import Counter
 from collections.abc import Callable, Sequence
 from datetime import date
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, Literal
 
 from pydantic import (
     BaseModel,
+    BeforeValidator,
     ConfigDict,
     Field,
     StrictBool,
     StringConstraints,
     ValidationError,
-    field_validator,
 )
 
 from ctu_assistant import files
@@ -24,15 +24,98 @@ type Decoder = Callable[[bytes, str], Sequence[object]]
 type Text = Annotated[str, StringConstraints(pattern=r"\S")]
 
 
+def legal_date(value: object) -> object:
+    # Never infer a legal date from a Unix timestamp.
+    if isinstance(value, str) and re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", value):
+        return value
+    if isinstance(value, date):
+        return value
+    raise ValueError
+
+
+type LegalDate = Annotated[date, BeforeValidator(legal_date)]
+
+
 class Amendment(BaseModel):
     model_config = ConfigDict(extra="forbid")
+    effect: Literal["AMEND", "SUPPLEMENT", "CORRECT", "REPLACE"] = "AMEND"
     document: Text
     unit: Text
     verified: StrictBool
 
 
+class Application(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    verified: StrictBool = False
+    topic: Text
+    organization: Text | None = None
+    subjects: dict[Text, Text] = {}
+    condition: Text | None = None
+
+
+class Sourced(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    source: Text | None = None
+    verified: StrictBool = False
+    effective_from: LegalDate | None = None
+    effective_to: LegalDate | None = None
+
+
+class Organization(Sourced):
+    key: Text
+    name: Text
+    renamed_from: Text | None = None
+    split_from: Text | None = None
+    merged_from: list[Text] = []
+
+
+class Function(Sourced):
+    organization: Text
+    topic: Text
+    text: Text
+
+
+class Form(Sourced):
+    key: Text
+    version: Text
+    file_hash: str | None = Field(default=None, pattern="^[0-9a-f]{64}$")
+    attached: StrictBool = False
+    issued: StrictBool = False
+    appendix: Text | None = None
+    replaces: Text | None = None
+
+
+class FormUse(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    key: Text
+    version: Text
+    mandatory: Text | None = None
+
+
+class Step(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    source: Text | None = None
+    verified: StrictBool = False
+    order: int = Field(gt=0, strict=True)
+    text: Text
+    organization: Text | None = None
+    forms: list[FormUse] = []
+
+
+class Procedure(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    key: Text
+    version: Text
+    source: Text | None = None
+    verified: StrictBool = False
+    steps: list[Step] = []
+    forms: list[FormUse] = []
+
+
 class Unit(BaseModel):
     model_config = ConfigDict(extra="forbid")
+    kind: Text | None = None
+    application: Application | None = None
     text: Text
     page: int = Field(gt=0, strict=True)
     location: Text
@@ -40,6 +123,16 @@ class Unit(BaseModel):
     number: Text | None = None
     offset: int | None = Field(default=None, ge=0, strict=True)
     amends: Amendment | None = None
+
+
+class Relation(Sourced):
+    source_label: Text
+    target: Text
+    unit: Text | None = None
+    location: Text | None = None
+    content_verified: StrictBool = False
+    effect: Text | None = None
+    before: LegalDate | None = None
 
 
 class Document(BaseModel):
@@ -52,25 +145,21 @@ class Document(BaseModel):
     effective_clause: Text | None = None
     inherit_clause: Text | None = None
     issuer: Text
-    issued: date
-    effective_from: date | None
-    effective_to: date | None = None
+    issued: LegalDate
+    effective_from: LegalDate | None
+    effective_to: LegalDate | None = None
     units: list[Unit] = Field(min_length=1)
     method: Text
     source_hash: str = Field(pattern="^[0-9a-f]{64}$")
+    audience: list[Text] = []
+    forms: list[Form] = []
+    procedures: list[Procedure] = []
+    organizations: list[Organization] = []
+    functions: list[Function] = []
+    relations: list[Relation] = []
     references: list[Text] = []
     distribution: str
     publish_metadata: StrictBool
-
-    @field_validator("issued", "effective_from", "effective_to", mode="before")
-    @classmethod
-    def legal_date(cls, value: object) -> object:
-        # Never infer a legal date from a Unix timestamp.
-        if isinstance(value, str) and re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", value):
-            return value
-        if value is None or isinstance(value, date):
-            return value
-        raise ValueError
 
 
 def exclusion(index: int, record: dict[str, object]) -> Exclusion:

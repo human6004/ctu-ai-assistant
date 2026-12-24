@@ -494,3 +494,518 @@ def test_identical_document_under_two_keys_resolves_once(
     worker.stage(worker_dsn(owner), tmp_path, decode, job, {"neo4j-green": graph}, Embeddings())
     assert result(owner, job)["state"] == "Readback"
     assert graph.execute_query("MATCH (d:LegalDocument) RETURN count(d)").records[0][0] == 1
+
+
+def stage_relations(owner: str, graph: Driver, root: Path, *docs: dict[str, Any]) -> dict[str, Any]:
+    job = submit(owner, root, list(docs))
+    with psycopg.connect(owner, row_factory=dict_row) as db:
+        validated = registry.get_job(db, job)
+        assert validated and validated.state == "Validated", validated
+        assert worker.stage(
+            worker_dsn(owner), root, decode, job, {"neo4j-green": graph}, Embeddings()
+        )
+        result = registry.get_job(db, job)
+        assert result and result.state == "Readback" and result.staging, result
+        report = result.staging["relations"]
+        assert isinstance(report, dict)
+        return report
+
+
+def relation(label: str, **props: object) -> dict[str, object]:
+    return {"source_label": label, "source": "a", "target": "D1", "verified": True} | props
+
+
+def test_rel_catalog(owner: str, graph: Driver, tmp_path: Path) -> None:
+    old = document(tmp_path, 1, "Quy định cũ.")
+    new = document(tmp_path, 2, "Căn cứ, dẫn chiếu, hướng dẫn và hợp nhất. Hồ sơ cũ theo Điều 1.")
+    new["relations"] = [
+        relation("Căn cứ"),
+        relation("Dẫn chiếu"),
+        relation("Dẫn chiếu điều khoản", location="Điều 1"),
+        relation("Hướng dẫn thi hành"),
+        relation("Hợp nhất"),
+        relation("Chuyển tiếp", unit="a", before="2026-02-01"),
+        relation("Sửa đổi bổ sung"),
+        relation("Chưa rõ"),
+        relation("Thay thế một phần", location="Khoản 2 Điều 140"),
+        relation("Căn cứ", source="missing"),
+    ]
+    report = stage_relations(owner, graph, tmp_path, old, new)
+    assert sorted(r["kind"] for r in report["sourced"]) == [
+        "BASED_ON",
+        "CITES",
+        "CITES",
+        "CONSOLIDATES",
+        "GUIDES",
+        "HAS_TRANSITION",
+    ]
+    assert all(r["fragment"] for r in report["sourced"])
+    assert report["derived"] == []
+    assert [(r["source_label"], r["reason"]) for r in report["pending"]] == [
+        ("Sửa đổi bổ sung", "unclassified"),
+        ("Chưa rõ", "unclassified"),
+        ("Thay thế một phần", "unmatched_target"),
+        ("Căn cứ", "missing_source"),
+    ]
+    assert report["pending"][2]["scope"] == "UNDETERMINED"
+    assert graph.execute_query("MATCH (e:LegalEffect) RETURN count(e)").records[0][0] == 0
+    assert graph.execute_query("""
+        MATCH (:LegalUnitVersion)-[:CITES]->(:LegalUnit)-[:HAS_VERSION]->(v)
+              <-[:CONTINUES]-(r:TransitionRule)-[:SOURCED_FROM]->(:SourceFragment)
+        RETURN r.before, v.text""").records[0].values() == ["2026-02-01", "Quy định cũ."]
+
+
+def test_rel_effects(owner: str, graph: Driver, tmp_path: Path) -> None:
+    old = document(tmp_path, 1, "Hết hạn ngày 01/12.")
+    old["relations"] = [relation("Hết hiệu lực", effective_from="2026-12-01")]
+    new = document(
+        tmp_path, 2, "Sửa, bổ sung, thay thế, bãi bỏ. Tạm ngưng và tiếp tục. Đính chính lỗi in."
+    )
+    new["relations"] = [
+        relation("Sửa đổi bổ sung", effect="AMEND", unit="a", effective_from="2026-02-01"),
+        relation("Sửa đổi bổ sung", effect="SUPPLEMENT", unit="a", effective_from="2026-02-02"),
+        relation("Thay thế", effective_from="2026-11-01"),
+        relation("Thay thế một phần", unit="a", effective_from="2026-09-01"),
+        relation("Bãi bỏ", effective_from="2026-11-02"),
+        relation("Bãi bỏ một phần", unit="a", effective_from="2026-10-01"),
+        relation("Đính chính", unit="a", effective_from="2026-02-03"),
+        *[
+            relation(label, effective_from=day)
+            for label, day in [
+                ("Tạm ngưng", "2026-03-01"),
+                ("Tiếp tục", "2026-04-01"),
+                ("Tạm ngưng", "2026-05-01"),
+                ("Tiếp tục", "2026-06-01"),
+            ]
+        ],
+        relation("Bãi bỏ một phần", effective_from="2026-07-01"),
+        relation("Thay thế", verified=False, effective_from="2026-07-01"),
+    ]
+    report = stage_relations(owner, graph, tmp_path, old, new)
+    assert [(p["position"], p["reason"]) for p in report["pending"]] == [
+        (1, "unverified_content"),
+        (2, "unverified_content"),
+        (4, "unverified_content"),
+        (6, "unverified_content"),
+        (7, "unverified_content"),
+        (12, "unmatched_target"),
+        (13, "unverified"),
+    ]
+    rows = graph.execute_query("""
+        MATCH (e:LegalEffect)-[:TARGETS]->(t), (e)-[:SOURCED_FROM]->(:SourceFragment)
+        OPTIONAL MATCH (d:LegalDocument)-[:CAUSES]->(e)
+        RETURN e.type,e.scope,t:LegalUnit,d.number,e.effective_from
+        ORDER BY e.effective_from""").records
+    assert [r[0] for r in rows] == [
+        "AMEND",
+        "SUPPLEMENT",
+        "CORRECT",
+        "SUSPEND",
+        "RESUME",
+        "SUSPEND",
+        "RESUME",
+        "REPLACE",
+        "REPEAL",
+        "REPLACE",
+        "REPEAL",
+        "EXPIRE",
+    ]
+    assert [r[4] for r in rows if r[0] == "SUSPEND"] == ["2026-03-01", "2026-05-01"]
+    assert rows[-1][3] is None and all(r[3] == "TEST/2" for r in rows[:-1])
+    assert all(
+        (r[1], r[2]) == ("UNIT", True) for r in rows if r[0] in ("AMEND", "SUPPLEMENT", "CORRECT")
+    )
+    assert [r[1] for r in rows[-5:]] == ["UNIT", "UNIT", "DOCUMENT", "DOCUMENT", "DOCUMENT"]
+    assert not graph.execute_query(
+        "MATCH (:LegalEffect)-[:PRODUCES|TERMINATES]->(v) RETURN v"
+    ).records
+
+
+def test_rel_versions(owner: str, graph: Driver, tmp_path: Path) -> None:
+    old = document(tmp_path, 1, "Hạn 5 ngày.")
+    edit = document(tmp_path, 2, "Hạn 7 ngày.")
+    edit["effective_from"] = "2026-02-01"
+    edit["units"][0]["amends"] = {"document": "D1", "unit": "a", "verified": True}
+    partial = document(tmp_path, 3, "Thêm cụm từ ngày làm việc.")
+    partial["relations"] = [
+        relation("Sửa đổi", unit="a", effective_from="2026-03-01"),
+        relation("Bãi bỏ một phần", unit="a", effective_from="2026-04-01", content_verified=True),
+    ]
+    report = stage_relations(owner, graph, tmp_path, partial, edit, old)
+    assert sorted(r["kind"] for r in report["derived"]) == ["AMENDS", "AMENDS", "REPEALS"]
+    assert all(
+        r["derived"] and r["rule"] and r["effect_id"] and not r["direct_basis"]
+        for r in report["derived"]
+    )
+    assert [p["reason"] for p in report["pending"]] == ["unverified_content"]
+    rows = graph.execute_query("""
+        MATCH (e:LegalEffect)-[:TARGETS]->(u:LegalUnit)
+        MATCH (e)-[:SOURCED_FROM]->(s:SourceFragment)
+        OPTIONAL MATCH (e)-[:TERMINATES]->(v)
+        OPTIONAL MATCH (e)-[:PRODUCES]->(w)
+        RETURN s.text,v.text,v.effective_to,w.text ORDER BY e.effective_from""").records
+    assert [r.values() for r in rows] == [
+        ["Hạn 7 ngày.", "Hạn 5 ngày.", "2026-02-01", "Hạn 7 ngày."],
+        ["Thêm cụm từ ngày làm việc.", None, None, None],
+        ["Thêm cụm từ ngày làm việc.", "Hạn 7 ngày.", "2026-04-01", None],
+    ]
+
+
+def organization_data(root: Path) -> dict[str, Any]:
+    doc = document(
+        root, 1, "Giảng viên là viên chức tại Khoa A được nộp hồ sơ. Khoa A tiếp nhận hồ sơ."
+    )
+    doc["audience"] = ["Sinh viên"]
+    doc["units"][0]["application"] = {
+        "verified": True,
+        "topic": "Hồ sơ",
+        "organization": "A",
+        "subjects": {"occupation": "Giảng viên", "employment": "Viên chức"},
+        "condition": "Giảng viên là viên chức tại Khoa A được nộp hồ sơ.",
+    }
+    history: list[tuple[str, str, dict[str, Any]]] = [
+        ("X", "Khoa cũ", {"effective_to": "2026-02-01"}),
+        ("A", "Khoa A", {"renamed_from": "X", "effective_to": "2026-09-01"}),
+        ("B", "Khoa B", {"split_from": "A"}),
+        ("C", "Khoa C", {"merged_from": ["A", "B"]}),
+    ]
+    doc["organizations"] = [
+        dict(key=k, name=name, source="a", verified=True, effective_from="2026-01-02", **props)
+        for k, name, props in history
+    ]
+    doc["organizations"][1]["effective_from"] = "2026-02-01"
+    doc["organizations"][2]["effective_from"] = "2026-05-01"
+    doc["organizations"][3]["effective_from"] = "2026-09-01"
+    doc["functions"] = [
+        {
+            "organization": "A",
+            "topic": "Hồ sơ",
+            "text": "Khoa A tiếp nhận hồ sơ.",
+            "source": "a",
+            "verified": True,
+            "effective_from": "2026-02-01",
+            "effective_to": "2026-08-01",
+        }
+    ]
+    return doc
+
+
+def test_rel_application(owner: str, graph: Driver, tmp_path: Path) -> None:
+    doc = organization_data(tmp_path)
+    suggestion = document(tmp_path, 2, "Đề xuất chưa duyệt.")
+    suggestion["units"][0]["application"] = {
+        "verified": False,
+        "subjects": {"occupation": "Đề xuất"},
+        "topic": "Hồ sơ",
+    }
+    report = stage_relations(owner, graph, tmp_path, doc, suggestion)
+    assert [r["reason"] for r in report["pending"]] == ["unverified_application"]
+    rows = graph.execute_query("""
+        MATCH (v:LegalUnitVersion)-[:APPLIES_TO]->(s:Subject),
+            (v)-[:HAS_CONDITION]->(c)-[:SOURCED_FROM]->(f:SourceFragment),
+            (v)-[:APPLIES_TO]->(o:Organization)-[:HAS_FUNCTION]->(fn)-[:SOURCED_FROM]->(f)
+        RETURN s.dimension,s.name,c.text,o.key,fn.effective_to ORDER BY s.dimension""").records
+    assert [r.values() for r in rows] == [
+        [dim, name, "Giảng viên là viên chức tại Khoa A được nộp hồ sơ.", "A", "2026-08-01"]
+        for dim, name in [("employment", "Viên chức"), ("occupation", "Giảng viên")]
+    ]
+    assert sorted(
+        r["kind"]
+        for r in report["sourced"]
+        if r["kind"] in {"RENAMED_TO", "SPLIT_FROM", "MERGED_INTO"}
+    ) == ["MERGED_INTO", "MERGED_INTO", "RENAMED_TO", "SPLIT_FROM"]
+    history = graph.execute_query("""
+        MATCH (a:Organization)-[r:RENAMED_TO|SPLIT_FROM|MERGED_INTO]->(b:Organization),
+              (f:SourceFragment {id: r.fragment})
+        RETURN a.key,type(r),b.key,r.effective_from ORDER BY a.key,b.key""").records
+    assert [r.values() for r in history] == [
+        ["A", "MERGED_INTO", "C", "2026-09-01"],
+        ["B", "SPLIT_FROM", "A", "2026-05-01"],
+        ["B", "MERGED_INTO", "C", "2026-09-01"],
+        ["X", "RENAMED_TO", "A", "2026-02-01"],
+    ]
+    assert graph.execute_query("MATCH (s:Subject) RETURN count(s)").records[0][0] == 2
+
+
+def procedure_data(root: Path) -> dict[str, Any]:
+    doc = document(root, 2, "Bước 1. Khoa A nhận hồ sơ. Bắt buộc dùng M2. Phụ lục định mức.")
+    doc["units"][0]["kind"] = "APPENDIX"
+    doc["effective_to"] = "2026-10-01"
+    doc["forms"] = [
+        {
+            "key": "M",
+            "version": "1",
+            "source": "a",
+            "verified": True,
+            "file_hash": put(root, "Mẫu 1"),
+            "effective_from": "2026-01-02",
+            "effective_to": "2026-03-01",
+            "attached": True,
+        },
+        {
+            "key": "M",
+            "version": "2",
+            "source": "a",
+            "verified": True,
+            "file_hash": put(root, "Mẫu 2"),
+            "effective_from": "2026-03-01",
+            "replaces": "1",
+            "issued": True,
+            "appendix": "a",
+        },
+        {"key": "Z", "version": "1", "file_hash": put(root, "Chưa xác minh")},
+    ]
+    doc["procedures"] = [
+        {
+            "key": "P",
+            "version": "1",
+            "source": "a",
+            "verified": True,
+            "forms": [{"key": "M", "version": "1"}],
+            "steps": [
+                {
+                    "order": 1,
+                    "source": "a",
+                    "verified": True,
+                    "text": "Bước 1. Khoa A nhận hồ sơ.",
+                    "organization": "A",
+                    "forms": [{"key": "M", "version": "2", "mandatory": "Bắt buộc dùng M2."}],
+                }
+            ],
+        },
+        {
+            "key": "Q",
+            "version": "1",
+            "source": "a",
+            "verified": True,
+            "steps": [
+                {
+                    "order": 1,
+                    "source": "a",
+                    "verified": True,
+                    "text": "Tự suy diễn",
+                    "organization": "A",
+                }
+            ],
+            "forms": [{"key": "M", "version": "2", "mandatory": "Phải dùng mẫu này."}],
+        },
+    ]
+    return doc
+
+
+def test_rel_forms(owner: str, graph: Driver, tmp_path: Path) -> None:
+    report = stage_relations(
+        owner, graph, tmp_path, procedure_data(tmp_path), organization_data(tmp_path)
+    )
+    assert sorted(p["reason"] for p in report["pending"]) == [
+        "unclear_form",
+        "unsupported_requirement",
+        "unsupported_step",
+    ]
+    assert {
+        "ATTACHED_TO",
+        "APPEARS_IN",
+        "ISSUES_FORM",
+        "USES_FORM",
+        "REQUIRES_FORM",
+        "REPLACES",
+    } <= {r["kind"] for r in report["sourced"]}
+    rows = graph.execute_query("""
+        MATCH (p:Procedure)-[:HAS_STEP]->(s:ProcedureStep)-[:REQUIRES_FORM]->(m:Form),
+        (p)-[:SOURCED_FROM]->(:LegalDocument)-[:ISSUES_FORM]->(m)-[:APPEARS_IN]->(u:LegalUnit),
+        (m)-[:REPLACES]->(old:Form)<-[:USES_FORM]-(p),
+        (m)-[:SOURCED_FROM]->(f:SourceFile)
+        RETURN p.key,p.version,p.effective_to,m.effective_to,old.version,m.version,u.kind,
+               f.sha256,m.text""").records
+    assert [r.values() for r in rows] == [
+        [
+            "P",
+            "1",
+            "2026-10-01",
+            None,
+            "1",
+            "2",
+            "APPENDIX",
+            sha256("Mẫu 2".encode()).hexdigest(),
+            None,
+        ]
+    ]
+    assert graph.execute_query("MATCH (s:ProcedureStep) RETURN count(s)").records[0][0] == 1
+    assert graph.execute_query("MATCH ()-[r:REQUIRES_FORM]->() RETURN count(r)").records[0][0] == 1
+
+
+def test_rel_questions(owner: str, graph: Driver, tmp_path: Path) -> None:
+    local = organization_data(tmp_path)
+    proc = procedure_data(tmp_path)
+    general = document(tmp_path, 3, "Quy định chung toàn trường.")
+    general["organizations"] = [
+        {
+            "key": "CTU",
+            "name": "Trường",
+            "verified": True,
+            "source": "a",
+            "effective_from": "2026-01-02",
+        }
+    ]
+    general["units"][0]["application"] = {"verified": True, "topic": "Hồ sơ", "organization": "CTU"}
+    edit = document(tmp_path, 4, "Quy định chung mới.")
+    edit["effective_from"] = "2026-04-01"
+    edit["units"][0]["amends"] = {"document": "D3", "unit": "a", "verified": True}
+    edit["units"][0]["application"] = {"verified": True, "topic": "Hồ sơ", "organization": "CTU"}
+    transition = document(tmp_path, 5, "Đã nộp trước 01/04 thì dùng quy định cũ đến hết tháng 6.")
+    transition["effective_from"] = "2026-04-01"
+    transition["relations"] = [
+        relation(
+            "Chuyển tiếp", target="D3", unit="a", before="2026-04-01", effective_to="2026-07-01"
+        )
+    ]
+    local["relations"] = [relation("Căn cứ", target="D2")]
+    report = stage_relations(owner, graph, tmp_path, local, proc, general, edit, transition)
+    assert set(report["questions"]) == {
+        "version",
+        "effects",
+        "bases",
+        "application",
+        "responsibility",
+        "comparison",
+        "transition",
+        "functions",
+    }
+    assert all(n > 0 for n in report["questions"].values())
+    from ctu_assistant.graph.queries import read
+
+    def ask(name: str, day: str = "2026-05-01", **params: Any) -> list[dict[str, Any]]:
+        return read(graph, name, as_of=day, **params)
+
+    version = ask("version", document="TEST/3", unit="a")[0]
+    assert (version["creator"], version["text"]) == ("TEST/4", "Quy định chung mới.")
+    assert ask("version", "2026-03-31", document="TEST/3", unit="a")[0]["creator"] == "TEST/3"
+    change = ask("effects", document="TEST/3")[0]
+    assert (change["cause"], change["type"], change["location"], change["day"]) == (
+        "TEST/4",
+        "AMEND",
+        "Điều 1",
+        "2026-04-01",
+    )
+    assert ask("effects", "2026-03-31", document="TEST/3") == []
+    basis = ask("bases", document="TEST/1")[0]
+    assert (basis["number"], basis["active"]) == ("TEST/2", True)
+    assert ask("bases", "2026-10-01", document="TEST/1")[0]["active"] is False
+    scope = {"organization": "A", "topic": "Hồ sơ"}
+    applicable = ask("application", subject="Giảng viên", **scope)
+    assert (
+        len(applicable) == 1
+        and applicable[0]["condition"] == "Giảng viên là viên chức tại Khoa A được nộp hồ sơ."
+    )
+    assert ask("application", subject="Sinh viên", **scope) == []
+    step = ask("responsibility", procedure="P", step=1)[0]
+    assert step["organization"] == "A" and step["fragment"]
+    assert {r["organization"]: r["text"] for r in ask("comparison", **scope)} == {
+        "CTU": "Quy định chung mới.",
+        "A": local["units"][0]["text"],
+    }
+    assert (
+        ask("transition", document="TEST/3", event_date="2026-03-31")[0]["text"]
+        == "Quy định chung toàn trường."
+    )
+    assert ask("transition", document="TEST/3", event_date="2026-04-01") == []
+    assert ask("transition", "2026-07-01", document="TEST/3", event_date="2026-03-31") == []
+    fn = ask("functions", topic="Hồ sơ")[0]
+    assert fn["organization"] == "A" and fn["fragment"]
+    assert ask("functions", "2026-08-01", topic="Hồ sơ") == []
+    assert ask("functions", "2026-01-30", topic="Hồ sơ") == []
+
+
+def test_rel_unresolved(owner: str, graph: Driver, tmp_path: Path) -> None:
+    old = document(tmp_path, 1, "Mục A. Mục B.")
+    old["units"] = [
+        {"key": key, "text": text, "location": "Mục", "page": 1}
+        for key, text in [("a", "Mục A."), ("b", "Mục B.")]
+    ]
+    other = document(tmp_path, 2, "Không có vị trí duy nhất.")
+    other["relations"] = [
+        relation("Sửa đổi bổ sung", unit="a"),
+        relation("Bãi bỏ một phần", location="Mục", effective_from="2026-05-01"),
+        relation("Dẫn chiếu điều khoản"),
+        relation("Thay thế", effective_from="2026-05-01", effect="REPEAL"),
+    ]
+    report = stage_relations(owner, graph, tmp_path, other, old)
+    assert [(r["reason"], r["scope"]) for r in report["pending"]] == [
+        ("unclassified", "UNIT"),
+        ("unmatched_target", "UNDETERMINED"),
+        ("unmatched_target", "UNDETERMINED"),
+        ("conflicting_effect", "DOCUMENT"),
+    ]
+    assert not report["derived"] and not report["sourced"]
+    assert graph.execute_query("""
+        MATCH (:LegalDocument)-[r:UNCLASSIFIED]->(:LegalUnit)
+        RETURN r.source_label,r.verification_status,r.direct_basis
+    """).records[0].values() == ["Sửa đổi bổ sung", "PENDING", False]
+
+
+def test_rel_verified_changes(owner: str, graph: Driver, tmp_path: Path) -> None:
+    docs = [document(tmp_path, 1, "Nội dung ban đầu.")]
+    for i, (effect, text) in enumerate(
+        [
+            ("SUPPLEMENT", "Bổ sung nội dung."),
+            ("CORRECT", "Đã đính chính."),
+            ("REPLACE", "Thay toàn bộ điều."),
+        ],
+        2,
+    ):
+        edit = document(tmp_path, i, text)
+        edit["units"][0]["amends"] = {
+            "document": "D1",
+            "unit": "a",
+            "verified": True,
+            "effect": effect,
+        }
+        edit["effective_from"] = f"2026-0{i}-01"
+        docs.append(edit)
+    report = stage_relations(owner, graph, tmp_path, *reversed(docs))
+    assert sorted(r["kind"] for r in report["derived"]) == ["REPLACES", "SUPPLEMENTS"]
+    rows = graph.execute_query("""
+        MATCH (old)<-[:TERMINATES]-(e:LegalEffect)-[:PRODUCES]->(new)
+        RETURN old.text,e.type,new.text ORDER BY e.effective_from""").records
+    assert [r.values() for r in rows] == [
+        ["Nội dung ban đầu.", "SUPPLEMENT", "Bổ sung nội dung."],
+        ["Bổ sung nội dung.", "CORRECT", "Đã đính chính."],
+        ["Đã đính chính.", "REPLACE", "Thay toàn bộ điều."],
+    ]
+
+
+def test_rel_basis_history(owner: str, graph: Driver, tmp_path: Path) -> None:
+    from ctu_assistant.graph.queries import read
+
+    old = document(tmp_path, 1, "Có thời hạn đến 01/12.")
+    old["relations"] = [relation("Hết hiệu lực", effective_from="2026-12-01")]
+    other = document(tmp_path, 2, "Căn cứ và tạm ngưng, tiếp tục.")
+    other["relations"] = [
+        relation("Căn cứ"),
+        relation("Tạm ngưng", effective_from="2026-03-01"),
+        relation("Tiếp tục", effective_from="2026-04-01"),
+        relation("Tạm ngưng", effective_from="2026-05-01", effective_to="2026-06-01"),
+        relation("Bãi bỏ", effective_from="2026-07-01", verified=False),
+    ]
+    stage_relations(owner, graph, tmp_path, old, other)
+    assert [
+        read(graph, "bases", as_of=day, document="TEST/2")[0]["active"]
+        for day in [
+            "2026-02-28",
+            "2026-03-01",
+            "2026-04-01",
+            "2026-05-01",
+            "2026-07-01",
+            "2026-12-01",
+        ]
+    ] == [True, False, True, False, True, False]
+
+
+def test_rel_dates(owner: str, graph: Driver, tmp_path: Path) -> None:
+    doc = document(tmp_path, 1, "Không tự đổi số thành ngày.")
+    doc["relations"] = [relation("Hết hiệu lực", effective_from=0)]
+    job = submit(owner, tmp_path, [doc])
+    with psycopg.connect(owner, row_factory=dict_row) as db:
+        result = registry.get_job(db, job)
+        assert result and result.state == "Failed" and result.report
+        assert [(e.field, e.code) for e in result.report.errors] == [("relations", "invalid")]
