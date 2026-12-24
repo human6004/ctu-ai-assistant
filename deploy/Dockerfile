@@ -1,4 +1,4 @@
-FROM python:3.12-slim AS api
+FROM python:3.15-slim AS api
 COPY --from=ghcr.io/astral-sh/uv:0.13.0 /uv /bin/uv
 WORKDIR /app
 COPY pyproject.toml uv.lock ./
