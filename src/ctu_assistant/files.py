@@ -3,6 +3,7 @@
 import re
 from hashlib import sha256
 from pathlib import Path
+from tempfile import NamedTemporaryFile
 
 
 def read(root: Path, digest: str) -> bytes:
@@ -15,3 +16,16 @@ def read(root: Path, digest: str) -> bytes:
     if sha256(data).hexdigest() != digest:
         raise ValueError
     return data
+
+
+def store(root: Path, data: bytes) -> str:
+    digest = sha256(data).hexdigest()
+    # Publish only complete blobs. Never replace an existing source, even during recovery.
+    with NamedTemporaryFile(dir=root, delete_on_close=False) as temp:
+        temp.write(data)
+        temp.close()
+        try:
+            (root / digest).hardlink_to(temp.name)
+        except FileExistsError:
+            read(root, digest)
+    return digest

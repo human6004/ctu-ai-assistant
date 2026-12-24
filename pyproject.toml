@@ -7,6 +7,7 @@ dependencies = [
     "cryptography>=46",
     "fastapi>=0.168",
     "langgraph>=1,<2",
+    "neo4j>=5.26,<7",
     "psycopg[binary,pool]>=3.2",
     "pydantic[email]>=2.11",
     "uvicorn>=0.35",
@@ -24,11 +25,11 @@ dev = [
 [tool.pytest.ini_options]
 # Fixture arguments, rewritten assertions and captured logs can contain credentials.
 addopts = "--tb=short --no-showlocals --show-capture=no --assert=plain"
-pythonpath = ["src"]
+pythonpath = ["src", "tests"]
 testpaths = ["tests"]
 
 [tool.mypy]
-mypy_path = "src"
+mypy_path = ["src", "tests"]
 explicit_package_bases = true
 strict = true
 

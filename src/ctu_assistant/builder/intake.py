@@ -24,22 +24,36 @@ type Decoder = Callable[[bytes, str], Sequence[object]]
 type Text = Annotated[str, StringConstraints(pattern=r"\S")]
 
 
+class Amendment(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    document: Text
+    unit: Text
+    verified: StrictBool
+
+
 class Unit(BaseModel):
     model_config = ConfigDict(extra="forbid")
     text: Text
     page: int = Field(gt=0, strict=True)
     location: Text
+    key: Text | None = None
+    number: Text | None = None
+    offset: int | None = Field(default=None, ge=0, strict=True)
+    amends: Amendment | None = None
 
 
 class Document(BaseModel):
     model_config = ConfigDict(extra="forbid")
     key: Text
     kind: Text
-    number: Text
+    number: Text | None
     title: Text
+    promulgated_by: Text | None = None
+    effective_clause: Text | None = None
+    inherit_clause: Text | None = None
     issuer: Text
     issued: date
-    effective_from: date
+    effective_from: date | None
     effective_to: date | None = None
     units: list[Unit] = Field(min_length=1)
     method: Text
@@ -77,7 +91,14 @@ def exclusion(index: int, record: dict[str, object]) -> Exclusion:
     )
 
 
-def validate(root: Path, digest: str, version: str, decode: Decoder) -> Report:
+def validate(
+    root: Path,
+    digest: str,
+    version: str,
+    decode: Decoder,
+    *,
+    documents: dict[int, Document] | None = None,
+) -> Report:
     report = Report()
     try:
         records = decode(files.read(root, digest), version)
@@ -111,7 +132,11 @@ def validate(root: Path, digest: str, version: str, decode: Decoder) -> Report:
             continue
         if keys[doc.key] > 1:
             report.errors.append(IntakeError(record=index, field="key", code="duplicate"))
-        if doc.effective_to and doc.effective_from > doc.effective_to:
+        if not doc.promulgated_by:
+            for required in ("number", "effective_from"):
+                if getattr(doc, required) is None:
+                    report.errors.append(IntakeError(record=index, field=required, code="missing"))
+        if doc.effective_to and doc.effective_from and doc.effective_from > doc.effective_to:
             report.errors.append(
                 IntakeError(record=index, field="effective_to", code="reversed_period")
             )
@@ -128,6 +153,10 @@ def validate(root: Path, digest: str, version: str, decode: Decoder) -> Report:
             code = "hash_mismatch" if isinstance(exc, ValueError) else "file_unavailable"
             report.errors.append(IntakeError(record=index, field="source_hash", code=code))
         report.accepted.append(index)
+        if documents is not None:
+            documents[index] = doc
     if report.errors:
         report.accepted.clear()
+        if documents is not None:
+            documents.clear()
     return report
