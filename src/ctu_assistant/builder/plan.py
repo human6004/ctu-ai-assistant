@@ -1,48 +1,15 @@
 """Logical staging plan for the synthetic, UTF-8 snapshot adapter."""
 
-import json
-from dataclasses import dataclass, field
-from hashlib import sha256
 from itertools import pairwise
 from pathlib import Path
-from typing import Any
 
 from ctu_assistant import files
 
+from .graph_plan import BuildError, GraphPlan, digest
 from .intake import Document, Unit
+from .relations import effect_links, map_relations
 
-
-def digest(value: object) -> str:
-    return sha256(json.dumps(value, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
-
-
-class BuildError(Exception):
-    def __init__(self, code: str, record: int | None = None, field: str = "units"):
-        self.code, self.record, self.field = code, record, field
-
-
-@dataclass
-class GraphPlan:
-    nodes: dict[str, dict[str, Any]] = field(default_factory=dict)
-    edges: dict[str, dict[str, str]] = field(default_factory=dict)
-
-    def manifest(self, root: Path) -> str:
-        hashes = {
-            "nodes": {key: digest(value) for key, value in self.nodes.items()},
-            "edges": {key: digest(edge) for key, edge in self.edges.items()},
-        }
-        return files.store(root, json.dumps(hashes, sort_keys=True).encode())
-
-    def node(self, node_type: str, key: object, record: int, **props: object) -> str:
-        identity = digest([node_type, key])
-        data = {"id": identity, "label": node_type, "props": props}
-        if self.nodes.setdefault(identity, data) != data:
-            raise BuildError("conflicting_identity", record)
-        return identity
-
-    def link(self, start: str, kind: str, end: str) -> None:
-        identity = digest([start, kind, end])
-        self.edges[identity] = {"id": identity, "start": start, "kind": kind, "end": end}
+__all__ = ["BuildError", "GraphPlan", "build", "digest"]
 
 
 def fragment(plan: GraphPlan, doc: Document, unit: Unit, data: bytes, record: int) -> str:
@@ -86,6 +53,7 @@ def build(root: Path, documents: dict[int, Document]) -> GraphPlan:
     by_key = {doc.key: doc for doc in documents.values()}
     history: dict[str, dict[str, str]] = {}
     originals: dict[str, str | None] = {}
+    producers: dict[tuple[str, str], str] = {}
     changes: dict[tuple[str, str], tuple[int, str]] = {}
     parts: dict[str, dict[str, str]] = {}
     for record, doc in documents.items():
@@ -102,6 +70,7 @@ def build(root: Path, documents: dict[int, Document]) -> GraphPlan:
             if parts[doc.key].setdefault(key, part) != part:
                 raise BuildError("conflicting_unit", record)
 
+    doc_ids: dict[str, str] = {}
     for record, doc in documents.items():
         parent = by_key.get(doc.promulgated_by or "")
         start_date, end_date = doc.effective_from, doc.effective_to
@@ -132,6 +101,7 @@ def build(root: Path, documents: dict[int, Document]) -> GraphPlan:
             record,
             kind=doc.kind,
             title=doc.title,
+            audience=doc.audience,
             number=doc.number,
             issued=doc.issued.isoformat(),
             issuer=doc.issuer,
@@ -140,6 +110,7 @@ def build(root: Path, documents: dict[int, Document]) -> GraphPlan:
             effective_from=start,
             effective_to=end_date.isoformat() if end_date else None,
         )
+        doc_ids[doc.key] = source_doc
         org = plan.node("Organization", doc.issuer, record, name=doc.issuer)
         plan.link(source_doc, "ISSUED_BY", org)
         if parent:
@@ -154,15 +125,26 @@ def build(root: Path, documents: dict[int, Document]) -> GraphPlan:
             plan.link(source_doc, "SOURCED_FROM", part)
             plan.link(org, "SOURCED_FROM", part)
             owner = doc
+            kind = unit.kind
             key = unit.key
             if change := unit.amends:
                 if not change.verified or change.document not in by_key:
                     raise BuildError("unverified_amendment", record)
                 owner = by_key[change.document]
                 key = change.unit
-                if not any(u.key == key and not u.amends for u in owner.units):
+                original_unit = next(
+                    (u for u in owner.units if u.key == key and not u.amends), None
+                )
+                if not original_unit:
                     raise BuildError("unknown_unit", record)
-            uid = plan.node("LegalUnit", [document_key(owner), key], record)
+                kind = original_unit.kind
+            uid = plan.node(
+                "LegalUnit",
+                [document_key(owner), key],
+                record,
+                key=key,
+                kind=kind,
+            )
             plan.link(uid, "SOURCED_FROM", part)
             origin = source_doc
             if unit.amends:
@@ -171,16 +153,34 @@ def build(root: Path, documents: dict[int, Document]) -> GraphPlan:
                     or changes.setdefault((uid, start), (record, source_doc))[1] != source_doc
                 ):
                     raise BuildError("ambiguous_amendment", record)
+                effect = unit.amends.effect
+                label = {
+                    "AMEND": "Sửa đổi",
+                    "SUPPLEMENT": "Bổ sung",
+                    "REPLACE": "Thay thế một phần",
+                    "CORRECT": "Đính chính",
+                }[effect]
                 origin = plan.node(
                     "LegalEffect",
                     [source_doc, uid, start],
                     record,
-                    type="AMEND",
+                    type=effect,
+                    scope="UNIT",
+                    verification_status="VERIFIED",
+                    source_label=label,
                     effective_from=start,
                 )
-                plan.link(source_doc, "CAUSES", origin)
-                plan.link(origin, "TARGETS", uid)
-                plan.link(origin, "SOURCED_FROM", part)
+                producers[uid, start] = origin
+                effect_links(
+                    plan,
+                    origin,
+                    source_doc,
+                    uid,
+                    digest(["LegalDocument", document_key(owner)]),
+                    part,
+                    label,
+                    effect,
+                )
             else:
                 originals[uid] = start
                 plan.link(source_doc, "HAS_UNIT", uid)
@@ -194,6 +194,7 @@ def build(root: Path, documents: dict[int, Document]) -> GraphPlan:
                 effective_from=start,
                 effective_to=end_date.isoformat() if end_date else None,
             )
+            plan.versions[doc.key, unit.key] = version
             plan.link(uid, "HAS_VERSION", version)
             plan.link(version, "SOURCED_FROM", part)
             plan.link(origin, "PRODUCES", version)
@@ -203,12 +204,14 @@ def build(root: Path, documents: dict[int, Document]) -> GraphPlan:
         original = originals[uid]
         if not original or when <= original:
             raise BuildError("invalid_amendment_date", record, "effective_from")
-    for versions in history.values():
+    for uid, versions in history.items():
         dates = sorted(versions)
         for prior, end in pairwise(dates):
             props = plan.nodes[versions[prior]]["props"]
             if not props["effective_to"] or props["effective_to"] > end:
                 props["effective_to"] = end
+                plan.link(producers[uid, end], "TERMINATES", versions[prior])
+    map_relations(root, plan, documents, parts, doc_ids)
     plan.nodes = dict(sorted(plan.nodes.items()))
     plan.edges = dict(sorted(plan.edges.items()))
     return plan

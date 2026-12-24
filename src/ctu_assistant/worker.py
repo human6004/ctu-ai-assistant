@@ -9,7 +9,7 @@ from neo4j.exceptions import DriverError, Neo4jError
 from psycopg.rows import dict_row
 
 from ctu_assistant import registry
-from ctu_assistant.builder import plan, writer
+from ctu_assistant.builder import plan, verify, writer
 from ctu_assistant.builder.intake import Decoder, Document, validate
 from ctu_assistant.models import EmbeddingPort
 
@@ -72,6 +72,8 @@ def stage(
             info["indexes"] = writer.write(
                 driver, graph, provenance, embeddings.profile.dimension, guard
             )
+            guard()
+            info["relations"] = verify.relations(driver, graph)
         except (Neo4jError, DriverError, OSError, ValueError):
             report.errors.append(
                 registry.IntakeError(record=None, field="staging", code="write_failed")
