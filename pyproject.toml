@@ -10,7 +10,7 @@ dependencies = [
     "neo4j>=5.26,<7",
     "psycopg[binary,pool]>=3.2",
     "pydantic[email]>=2.11",
-    "uvicorn>=0.35",
+    "uvicorn>=0.58.0",
 ]
 
 [dependency-groups]
