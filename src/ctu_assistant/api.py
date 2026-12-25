@@ -4,8 +4,8 @@ import logging
 import os
 import re
 from base64 import b64decode
-from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager
+from collections.abc import AsyncIterator, Mapping
+from contextlib import ExitStack, asynccontextmanager
 from http import HTTPStatus
 from pathlib import Path
 from typing import Any
@@ -16,6 +16,7 @@ from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from fastapi import FastAPI, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
+from neo4j import Driver, GraphDatabase
 from psycopg import Error
 from psycopg.conninfo import make_conninfo
 from psycopg.rows import dict_row
@@ -29,7 +30,7 @@ from ctu_assistant.ai.runtime import DEFAULT_MODEL_TIMEOUT, Runtime
 from ctu_assistant.backend import accounts, conversations, identity, operations, releases
 from ctu_assistant.backend.events import DEFAULT_HEARTBEAT_SECONDS, Problem
 from ctu_assistant.backend.limits import Limits
-from ctu_assistant.models import ChatModelPort
+from ctu_assistant.models import ChatModelPort, EmbeddingPort
 
 logger = logging.getLogger("ctu.requests")
 API_PREFIX = "/api/v1"
@@ -106,6 +107,8 @@ def create_app(
     session_key: bytes,
     origin: str = "https://localhost:8443",
     model: ChatModelPort | None = None,
+    embeddings: EmbeddingPort | None = None,
+    graphs: Mapping[str, Driver] | None = None,
     event_ttl: int = 30,
     concurrency: int = 1,
     queue_size: int = 4,
@@ -145,28 +148,49 @@ def create_app(
                                duration_ms=EXTRACT(EPOCH FROM clock_timestamp()-started_at)*1000
                                WHERE execution='running'""")
             app.state.pool = pool
-            async with asyncio.TaskGroup() as tasks:
-                app.state.runs = conversations.Runs(
-                    pool,
-                    app.state.cipher,
-                    Runtime(model, model_timeout=model_timeout),
-                    tasks,
-                    event_ttl,
-                    heartbeat_seconds,
-                    concurrency,
-                    queue_size,
-                    queue_timeout,
-                )
-                cleanup = (
-                    tasks.create_task(reconcile_graphs(pool))
-                    if os.getenv("CTU_GRAPH_CONTROL")
-                    else None
-                )
-                try:
-                    yield
-                finally:
-                    if cleanup:
-                        cleanup.cancel()
+            with ExitStack() as owned_graphs:
+                resolved_graphs: Mapping[str, Driver]
+                if graphs is not None:
+                    resolved_graphs = graphs
+                else:
+                    configured: dict[str, Driver] = {}
+                    for color in ("blue", "green"):
+                        uri = os.environ.get(f"CTU_{color.upper()}_URI")
+                        cred = os.environ.get(f"CTU_{color.upper()}_PASSWORD")
+                        if uri and cred:
+                            configured[f"neo4j-{color}"] = owned_graphs.enter_context(
+                                GraphDatabase.driver(
+                                    uri, auth=("neo4j", cred), max_transaction_retry_time=0
+                                )
+                            )
+                    resolved_graphs = configured
+                async with asyncio.TaskGroup() as tasks:
+                    app.state.runs = conversations.Runs(
+                        pool,
+                        app.state.cipher,
+                        Runtime(
+                            model,
+                            embeddings=embeddings,
+                            graphs=resolved_graphs,
+                            model_timeout=model_timeout,
+                        ),
+                        tasks,
+                        event_ttl,
+                        heartbeat_seconds,
+                        concurrency,
+                        queue_size,
+                        queue_timeout,
+                    )
+                    cleanup = (
+                        tasks.create_task(reconcile_graphs(pool))
+                        if os.getenv("CTU_GRAPH_CONTROL")
+                        else None
+                    )
+                    try:
+                        yield
+                    finally:
+                        if cleanup:
+                            cleanup.cancel()
 
     app = FastAPI(
         title="CTU AI Assistant",
@@ -249,13 +273,20 @@ def create_app(
     return app
 
 
-def from_env(*, model: ChatModelPort | None = None) -> FastAPI:
+def from_env(
+    *,
+    model: ChatModelPort | None = None,
+    embeddings: EmbeddingPort | None = None,
+    graphs: Mapping[str, Driver] | None = None,
+) -> FastAPI:
     logger.addHandler(logging.StreamHandler())
     logger.setLevel(logging.INFO)
     password = Path("/run/secrets/api_password").read_text().strip()
     return create_app(
         make_conninfo(host="postgres", dbname="ctu", user="ctu_api", password=password),
         model=model,
+        embeddings=embeddings,
+        graphs=graphs,
         origin=os.environ["WEB_ORIGIN"],
         concurrency=int(os.environ.get("RUN_CONCURRENCY", "1")),
         queue_size=int(os.environ.get("RUN_QUEUE_SIZE", "4")),

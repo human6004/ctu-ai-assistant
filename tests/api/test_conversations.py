@@ -540,6 +540,11 @@ def test_runtime_preserves_cancelled_error() -> None:
             await asyncio.sleep(60)
             return INTRO
 
+        async def structured(
+            self, task: str, messages: object, schema: dict[str, object], *, max_tokens: int
+        ) -> object:
+            raise NotImplementedError(task)
+
     async def exercise() -> None:
         runtime = Runtime(HangingModel())
         run = public.Run(
@@ -604,6 +609,16 @@ def test_mark_failed_crash_and_cancel_do_not_leak_timers_or_break_taskgroup() ->
                         if question == "Xin chào":
                             await gate.wait()
                         return INTRO
+
+                    async def structured(
+                        self,
+                        task: str,
+                        messages: object,
+                        schema: dict[str, object],
+                        *,
+                        max_tokens: int,
+                    ) -> object:
+                        raise NotImplementedError(task)
 
                 async with asyncio.TaskGroup() as tasks:
                     runs = conversations.Runs(pool, cipher, Runtime(SlowModel()), tasks, 30)
