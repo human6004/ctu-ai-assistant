@@ -2,6 +2,7 @@
 
 import asyncio
 from collections.abc import AsyncIterator
+from datetime import date
 from time import perf_counter
 from typing import Literal
 from uuid import UUID
@@ -9,7 +10,7 @@ from uuid import UUID
 from fastapi.sse import ServerSentEvent
 from pydantic import BaseModel
 
-from ctu_assistant.ai.public import Stage, Status
+from ctu_assistant.ai.public import Citation, Stage, Status
 
 
 class Problem(BaseModel):
@@ -38,6 +39,12 @@ class Delta(BaseModel):
     claim_ids: list[str]
 
 
+class Citations(BaseModel):
+    event: Literal["citations"] = "citations"
+    as_of: date
+    citations: list[Citation]
+
+
 class Completed(BaseModel):
     event: Literal["run.completed"] = "run.completed"
     status: Status
@@ -56,7 +63,9 @@ class Heartbeat(BaseModel):
     event: Literal["heartbeat"] = "heartbeat"
 
 
-type StreamEvent = Started | Progress | Delta | Completed | Cancelled | Failure | Heartbeat
+type StreamEvent = (
+    Started | Progress | Delta | Citations | Completed | Cancelled | Failure | Heartbeat
+)
 DEFAULT_HEARTBEAT_SECONDS = 5.0
 
 

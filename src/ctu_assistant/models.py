@@ -1,8 +1,15 @@
 """Model capabilities shared by the application and Builder."""
 
-from typing import Literal, Protocol
+from collections.abc import Sequence
+from typing import Any, Literal, Protocol
 
 from pydantic import BaseModel, ConfigDict, Field
+
+
+class ChatMessage(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+    role: Literal["system", "user", "assistant"]
+    content: str
 
 
 class ChatModelPort(Protocol):
@@ -10,6 +17,15 @@ class ChatModelPort(Protocol):
     def profile(self) -> str: ...
 
     async def generate(self, question: str, *, max_tokens: int) -> str: ...
+
+    async def structured(
+        self,
+        task: str,
+        messages: Sequence[ChatMessage],
+        schema: dict[str, Any],
+        *,
+        max_tokens: int,
+    ) -> object: ...
 
 
 class EmbeddingProfile(BaseModel):

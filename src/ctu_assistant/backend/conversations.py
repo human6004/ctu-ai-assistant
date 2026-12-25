@@ -26,6 +26,7 @@ from . import identity
 from .events import (
     DEFAULT_HEARTBEAT_SECONDS,
     Cancelled,
+    Citations,
     Completed,
     Delta,
     Failure,
@@ -67,6 +68,8 @@ class Accepted(BaseModel):
 class Content(BaseModel):
     text: str
     question_standalone: str | None = None
+    claims: list[public.Claim] = Field(default_factory=list)
+    citations: list[public.Citation] = Field(default_factory=list)
 
 
 class Outcome(BaseModel):
@@ -473,7 +476,12 @@ class Runs:
     ) -> None:
         user_id = run.user_context.user_id
         context = message_context(user_id, run.conversation_id, run.run_id, "assistant")
-        content = Content(text=answer.text, question_standalone=answer.question_standalone)
+        content = Content(
+            text=answer.text,
+            question_standalone=answer.question_standalone,
+            claims=list(answer.claims),
+            citations=list(answer.citations),
+        )
         with self.pool.connection() as db:
             inserted = db.execute(
                 """INSERT INTO app.messages (run_id, role, content)
@@ -564,7 +572,15 @@ class Runs:
             if answer is None or (not busy and stream.first_progress is None):
                 raise ValueError("Thiếu kết quả.")
             await run_in_threadpool(self.save, run, answer, stream.first_progress, start)
-            stream.emit(Delta(text=answer.text, segment_id="s1", claim_ids=[]))
+            stream.emit(
+                Delta(
+                    text=answer.text,
+                    segment_id="s1",
+                    claim_ids=[c.claim_id for c in answer.claims],
+                )
+            )
+            if answer.citations:
+                stream.emit(Citations(as_of=run.as_of, citations=list(answer.citations)))
             stream.emit(Completed(status=answer.status, abstain_reason=answer.reason))
         except asyncio.CancelledError:
             if stream.closed:
@@ -629,7 +645,7 @@ async def send(
             form_of_address=user.form_of_address,
         ),
         body.question,
-        datetime.now(timezone).date(),
+        runs.ai.explicit_as_of(body.question) or datetime.now(timezone).date(),
     )
     return Accepted(
         run_id=await runs.submit(run, identity.digest(idempotency_key), user.login_session_id)

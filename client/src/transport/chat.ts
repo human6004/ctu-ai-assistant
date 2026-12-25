@@ -3,7 +3,7 @@ import * as api from "./generated";
 import { QuestionSchema } from "./generated/schemas.gen";
 import { authorizedChat as authorized, requestError } from "./session";
 
-export type { Conversation, Message, Stage, StreamEvent } from "./generated";
+export type { Citation, Claim, Conversation, Message, Stage, StreamEvent } from "./generated";
 export const maxQuestion = QuestionSchema.properties.question.maxLength;
 
 // Keep the verified retry inside the session lock, but bound the wait for other tabs.

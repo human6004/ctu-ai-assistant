@@ -181,15 +181,15 @@ Run tiếp tục ở phía server khi client mất kết nối. Lưu sự kiện
 
 ### 4.3. Các loại sự kiện
 
-Bảng mô tả cả luồng đích. Ticket 04 triển khai các sự kiện của 02, thêm giai đoạn chờ và sự kiện hủy. Chưa có nguồn trích dẫn thật hoặc bước hỏi làm rõ. Xem schema `StreamEvent` trong OpenAPI do API sinh.
+Bảng mô tả cả luồng đích. Ticket 11 bổ sung hai giai đoạn `retrieving` và `checking_validity`, sự kiện `citations` sau `answer.delta` đã kiểm chứng, cùng `claims` và `citations` mã hóa trong `Message` của `GET /conversations/{id}/messages`. Chưa có bước hỏi làm rõ hoặc mở chi tiết tệp nguồn (Ticket 19, 32). Xem schema `StreamEvent` trong OpenAPI do API sinh.
 
 | Sự kiện | Khi nào | Dữ liệu chính |
 |---|---|---|
 | `run.started` | Bắt đầu | `run_id`, `release_id` |
-| `progress` | Chuyển giai đoạn | `stage` gồm queued, understanding, generating, verifying. Các bước retrieving và checking_validity thuộc luồng truy xuất sau này. Không chứa nội dung pháp lý |
+| `progress` | Chuyển giai đoạn | `stage` gồm `queued`, `understanding`, `retrieving`, `checking_validity`, `generating`, `verifying`. Không chứa nội dung pháp lý |
 | `clarify` | Cần dữ kiện | Câu hỏi, các lựa chọn gợi ý nếu có, dữ kiện còn thiếu |
 | `answer.delta` | Có nội dung **đã đạt kiểm chứng** | Đoạn văn bản, `segment_id`, `claim_ids` liên quan |
-| `citations` | Gắn trích dẫn cho đoạn đã kiểm chứng | Danh sách trích dẫn (xem §5) |
+| `citations` | Gắn trích dẫn cho đoạn đã kiểm chứng | `as_of` của lượt và danh sách `citations` (xem §5). Web dùng ngày từ server khi hiển thị trực tiếp và khi đọc lại |
 | `run.completed` | Kết thúc | `status`: ANSWERED, PARTIAL, CLARIFY, ABSTAINED, UNAVAILABLE; `abstain_reason`; hướng dẫn liên hệ nếu có |
 | `run.cancelled` | Đã ghi nhận hủy | Không có quyết định pháp lý |
 | `error` | Lỗi không phục hồi | Problem Details |
@@ -233,7 +233,7 @@ Ràng buộc (CONFIRMED): server không gửi nội dung pháp lý chưa đạt 
 }
 ```
 
-Định danh và cấu trúc `unit_path` phụ thuộc dataset (TBD). Trích dẫn do hệ thống tạo từ evidence đã kiểm, không lấy từ văn bản LLM sinh.
+Định danh và cấu trúc `unit_path` phụ thuộc dataset (TBD). Trích dẫn do hệ thống tạo từ evidence đã kiểm, không lấy từ văn bản LLM sinh. Ở Ticket 11, `Message` lưu thêm `claims` (`claim_id`, `kind` là `quote` hoặc `summary`, `text`, `evidence_refs`) và `citations` (bổ sung `unit_id`, `version.version_id` và `source.{fragment_id, page, offset, length, sha256}` cạnh `document`, `unit_path`, `quote`, `source_ref`); `blocks` và `assumptions` chờ các ticket P3.
 
 ## 6. Giao tiếp nội bộ
 
@@ -241,6 +241,7 @@ Ràng buộc (CONFIRMED): server không gửi nội dung pháp lý chưa đạt 
 
 | Thao tác | Mô tả |
 |---|---|
+| `explicit_as_of` | AI đọc mốc ngày rõ trong câu hỏi trước khi Backend ghi lượt. Dùng ngày hỏi theo múi giờ hệ thống khi thiếu mốc. Mốc sau “tại ngày” được ưu tiên. Không suy luận chuyển tiếp ở Ticket 11. |
 | `start_run` | Xử lý lượt Backend đã ghi nhận, nhận câu hỏi, `conversation_id`/`thread_id`, `user_context`, `as_of` và trả tiến trình cùng kết quả đã kiểm để Backend lưu và phát SSE |
 | `resume_run` | Tiếp tục sau `clarify` |
 | `cancel_run` | `cancel_run(run_id)` chuyển tín hiệu hủy đến tác vụ AI cùng tiến trình. Backend đã kiểm chủ và ghi nhận hủy có điều kiện. Nếu lượt còn chờ, bỏ khỏi hàng đợi mà không gọi model. |

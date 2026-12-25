@@ -189,8 +189,103 @@
   height: 26px;
 }
 .assistant p,
-.assistant small {
+.assistant small,
+.citations-block {
   margin-left: 31px;
+}
+.citations-block {
+  margin-top: var(--space-3);
+  border: 1px solid var(--divider);
+  border-radius: var(--radius-md);
+  background: var(--canvas);
+  padding: var(--space-3);
+}
+.citations-heading {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  font-size: var(--text-small);
+  font-weight: var(--semibold);
+  color: var(--heading);
+  margin-bottom: var(--space-2);
+}
+.citations-heading svg {
+  width: 16px;
+  height: 16px;
+  color: var(--ctu-blue);
+  flex: none;
+}
+.citations-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+.citation-card {
+  background: var(--surface);
+  border: 1px solid var(--divider);
+  border-radius: var(--radius-sm);
+  padding: var(--space-3);
+  overflow-wrap: anywhere;
+}
+.citation-card-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--space-2);
+  font-size: var(--text-small);
+  color: var(--heading);
+}
+.citation-period {
+  font-size: var(--text-xs);
+  color: var(--secondary);
+}
+.citation-doc-title {
+  font-size: var(--text-small);
+  font-weight: var(--semibold);
+  color: var(--ink);
+  margin-top: var(--space-1);
+}
+.citation-issuer {
+  font-size: var(--text-xs);
+  color: var(--secondary);
+}
+.citation-quote {
+  margin: var(--space-2) 0;
+  padding: var(--space-2) var(--space-3);
+  border-left: 3px solid var(--ctu-blue);
+  background: var(--blue-soft);
+  border-radius: 0 var(--radius-sm) var(--radius-sm) 0;
+  font-size: var(--text-small);
+  color: var(--ink);
+  white-space: pre-wrap;
+}
+.citation-details {
+  font-size: var(--text-xs);
+  color: var(--secondary);
+}
+.citation-details summary {
+  cursor: pointer;
+  color: var(--ctu-blue);
+  font-weight: var(--semibold);
+  padding: var(--space-1) 0;
+}
+.citation-details dl {
+  margin: var(--space-2) 0 0;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--space-1);
+}
+.citation-details dt {
+  font-weight: var(--semibold);
+  color: var(--heading);
+}
+.citation-details dd {
+  margin: 0;
+  overflow-wrap: anywhere;
 }
 .chat-body .pending {
   color: var(--ctu-blue);
@@ -382,7 +477,8 @@
   }
   .assistant p,
   .answer-actions,
-  .assistant small {
+  .assistant small,
+  .citations-block {
     margin-left: 0;
   }
   .user p {
@@ -451,7 +547,8 @@
   flex: none;
 }
 .shell-mobile .answer-actions button,
-.shell-mobile .answer-actions summary {
+.shell-mobile .answer-actions summary,
+.shell-mobile .citation-details summary {
   min-height: 44px;
   min-width: 44px;
   padding: var(--space-2) var(--space-3);

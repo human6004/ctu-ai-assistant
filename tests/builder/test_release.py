@@ -190,6 +190,11 @@ class SlowChat:
         assert await asyncio.to_thread(self.resume.wait, 25)
         return INTRO
 
+    async def structured(
+        self, task: str, messages: object, schema: dict[str, object], *, max_tokens: int
+    ) -> object:
+        raise NotImplementedError(task)
+
 
 class ObservedRuntime(Runtime):
     def __init__(self, model: SlowChat):

@@ -10,7 +10,7 @@ import { StateView } from "../app/StateView";
 import { uiPreview } from "../app/preview";
 import { formatDate } from "../app/date";
 import { conversationHint, matchConversation, normalizeHashPath, rememberConversation } from "../app/navigation";
-import { AssistantAuthor, SampleCitationLink } from "./AnswerParts";
+import { AssistantAuthor, CitationCards, SampleCitationLink } from "./AnswerParts";
 import { FeedbackDialog } from "./FeedbackDialog";
 import * as chat from "../transport/chat";
 import { fingerprint } from "../transport/sessionVault";
@@ -20,6 +20,8 @@ import "./chat.css";
 const stages: Record<chat.Stage, string> = {
   queued: "Chờ đến lượt",
   understanding: "Tìm hiểu câu hỏi",
+  retrieving: "Tìm căn cứ",
+  checking_validity: "Kiểm tra hiệu lực",
   generating: "Soạn câu trả lời",
   verifying: "Kiểm tra câu trả lời",
 };
@@ -29,7 +31,7 @@ const questionTitle = (question: string) => [...normalizeTitle(question)].slice(
 export const titleOf = (item: chat.Conversation) => item.title || "Hội thoại trống";
 
 type Line = Pick<chat.Message, "role" | "text" | "status" | "execution" | "run_id">
-  & Partial<Pick<chat.Message, "question_standalone" | "release_id" | "as_of">>
+  & Partial<Pick<chat.Message, "question_standalone" | "release_id" | "as_of" | "abstain_reason" | "claims" | "citations">>
   & { id: string; steps?: chat.Stage[] };
 type Issue = { text: string; reload: boolean; blocking?: boolean };
 type FeedbackSelection = { conversationId: string; question: Line; answer: Line };
@@ -803,10 +805,14 @@ export function useChat(
       ]);
       if (target.current === destination) setProgress("Đã gửi câu hỏi. Đang chờ Trợ lý…");
       const steps: chat.Stage[] = [];
+      let liveReleaseId: string | null | undefined;
       const next = await chat.follow(user.login_session_id, run_id, signal, item => {
         if (operation.current !== op || op.runId !== run_id || signal.aborted) return;
         op.phase = item.event === "run.completed" ? "completed" : "running";
         if (!visible()) return;
+        if (item.event === "run.started") {
+          liveReleaseId = item.release_id ?? null;
+        }
         if (item.event === "run.cancelled") {
           setLines(previous => previous.map(line => line.run_id === run_id
             ? {...line, execution:"cancelled"} : line));
@@ -825,14 +831,34 @@ export function useChat(
             }
             return [
               ...previous,
-              { id: assistantId, run_id, role: "assistant", text: item.text, status: null, execution: "running" },
+              {
+                id: assistantId,
+                run_id,
+                role: "assistant",
+                text: item.text,
+                status: null,
+                execution: "running",
+                release_id: liveReleaseId,
+              },
             ];
           });
+        }
+        if (item.event === "citations") {
+          const assistantId = `${run_id}:assistant`;
+          setLines(previous => previous.map(line => line.id === assistantId
+            ? { ...line, as_of: item.as_of, citations: [...(line.citations ?? []), ...item.citations] } : line));
         }
         if (item.event === "run.completed") {
           const assistantId = `${run_id}:assistant`;
           setLines(previous => previous.map(line => line.id === assistantId
-            ? { ...line, status: item.status, execution: "completed", steps } : line));
+            ? {
+                ...line,
+                status: item.status,
+                abstain_reason: item.abstain_reason,
+                execution: "completed",
+                steps,
+                release_id: line.release_id ?? liveReleaseId,
+              } : line));
         }
       });
       if (next === "history" && visible()) await readResult(destination, run_id, signal, visible);
@@ -1058,9 +1084,20 @@ export function ChatMain({ controller }: { controller: ChatController }) {
                 <article className={line.role} key={line.id}>
                   {line.role === "assistant" && <AssistantAuthor />}
                   <p>{line.text}</p>
+                  {line.role === "assistant" && !!line.citations?.length && (
+                    <CitationCards citations={line.citations} asOf={line.as_of} releaseId={line.release_id} />
+                  )}
                   {controller.observedId === line.run_id && line.execution === "running" &&
                     <small>Đang theo dõi lượt này.</small>}
-                  {line.status === "ABSTAINED" && line.role === "assistant" && <small>Ngoài phạm vi hỗ trợ</small>}
+                  {line.status === "ABSTAINED" && line.role === "assistant" && (
+                    <small>
+                      {line.abstain_reason === "out_of_scope"
+                        ? "Ngoài phạm vi hỗ trợ"
+                        : line.abstain_reason === "needs_planner"
+                          ? "Câu hỏi nhiều ý định, cần tách riêng"
+                          : "Chưa đủ căn cứ để kết luận"}
+                    </small>
+                  )}
                   {line.status === "UNAVAILABLE" && line.role === "assistant" && <small>Nguồn hoặc mô hình chưa sẵn sàng</small>}
                   {line.execution === "cancelled" && <small>Đã dừng lượt hỏi.</small>}
                   {line.execution === "interrupted" && <small>Lượt hỏi bị gián đoạn khi hệ thống khởi động lại.</small>}

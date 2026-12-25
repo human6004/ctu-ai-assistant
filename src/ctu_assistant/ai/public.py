@@ -6,10 +6,60 @@ from datetime import date
 from typing import Literal, Protocol
 from uuid import UUID
 
+from pydantic import BaseModel, ConfigDict
+
 from ctu_assistant.models import EmbeddingProfile
 
 type Status = Literal["ANSWERED", "ABSTAINED", "UNAVAILABLE"]
-type Stage = Literal["queued", "understanding", "generating", "verifying"]
+type Stage = Literal[
+    "queued", "understanding", "retrieving", "checking_validity", "generating", "verifying"
+]
+
+
+class Claim(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+    claim_id: str
+    kind: Literal["quote", "summary"]
+    text: str
+    evidence_refs: list[str]
+
+
+class CitationDocument(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+    doc_id: str
+    number: str | None = None
+    title: str
+    issuer: str
+
+
+class CitationVersion(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+    version_id: str
+    valid_from: str
+    valid_to: str | None = None
+
+
+class CitationSource(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+    fragment_id: str
+    page: int
+    offset: int
+    length: int
+    sha256: str
+
+
+class Citation(BaseModel):
+    """System-assembled citation from read-back evidence. Real unit_path structure stays TBD."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+    claim_id: str
+    document: CitationDocument
+    unit_id: str
+    unit_path: str
+    version: CitationVersion
+    quote: str
+    source_ref: str
+    source: CitationSource
 
 
 @dataclass(frozen=True)
@@ -51,9 +101,13 @@ class Answer:
     model_profile: str
     reason: str | None = None
     question_standalone: str | None = None
+    claims: tuple[Claim, ...] = ()
+    citations: tuple[Citation, ...] = ()
 
 
 class Assistant(Protocol):
+    def explicit_as_of(self, text: str) -> date | None: ...
+
     def start_run(self, run: Run) -> AsyncIterator[Stage | Answer]: ...
 
     def cancel_run(self, run_id: UUID) -> None: ...
