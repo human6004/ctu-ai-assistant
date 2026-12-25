@@ -43,7 +43,16 @@ class Report(BaseModel):
 class BuildJob(BaseModel):
     job_id: UUID
     state: Literal[
-        "Draft", "Validated", "Planned", "Writing", "Readback", "Verified", "Approved", "Failed"
+        "Draft",
+        "Validated",
+        "Planned",
+        "Writing",
+        "Readback",
+        "Verified",
+        "Approved",
+        "Active",
+        "Retired",
+        "Failed",
     ]
     progress: Literal["queued", "checking", "finished", "embedding", "writing"]
     report: Report | None
@@ -51,6 +60,7 @@ class BuildJob(BaseModel):
 
 
 def enqueue(db: DB, snapshot_id: UUID) -> BuildJob | None:
+    db.execute("SELECT app.hold_pointer()")
     row = db.execute(
         """INSERT INTO app.build_jobs (snapshot_id, snapshot_hash, target, version, embedding)
            SELECT s.snapshot_id, s.snapshot_hash,
@@ -143,3 +153,79 @@ def approve(db: DB, release_id: UUID, actor: UUID) -> BuildJob | None:
     if row and row["job_id"]:
         return get_job(db, row["job_id"])
     return None
+
+
+def switch(db: DB, release_id: UUID, actor: UUID, rollback: bool) -> BuildJob | None:
+    row = db.execute(
+        "SELECT app.switch_release(%s,%s,%s) AS job_id", (release_id, actor, rollback)
+    ).fetchone()
+    return get_job(db, row["job_id"]) if row and row["job_id"] else None
+
+
+def candidate(db: DB, release_id: UUID, rollback: bool) -> DictRow | None:
+    row = db.execute(
+        """SELECT CASE WHEN j.state=%s AND t.job_id IS NOT NULL
+                   THEN pg_try_advisory_xact_lock(707,hashtext(j.target)) ELSE false END AS locked
+           FROM app.build_jobs j LEFT JOIN app.graph_targets t USING (job_id,target)
+           WHERE j.release_id=%s""",
+        ("Retired" if rollback else "Approved", release_id),
+    ).fetchone()
+    if not row:
+        raise LookupError
+    if not row["locked"]:
+        return None
+    # Fresh snapshot after GraphLock: a later build can replace even an Approved job.
+    return db.execute(
+        """SELECT j.target,t.database_id,j.staging->>'graph_hash' AS graph_hash
+           FROM app.build_jobs j JOIN app.graph_targets t USING (target,job_id)
+           WHERE j.release_id=%s AND j.state=%s AND j.staging->>'release_id'=j.release_id::text
+           AND j.staging->>'snapshot_hash'=j.snapshot_hash AND j.staging->'embedding'=j.embedding
+           AND j.staging->>'graph_hash' IS NOT NULL""",
+        (release_id, "Retired" if rollback else "Approved"),
+    ).fetchone()
+
+
+def pin(db: DB) -> DictRow | None:
+    pointer = db.execute("SELECT app.hold_pointer() AS release_id").fetchone()
+    if not pointer or not pointer["release_id"]:
+        return None
+    row = db.execute(
+        """SELECT j.release_id,j.target,j.embedding FROM app.build_jobs j
+           JOIN app.graph_targets t USING (target,job_id)
+           JOIN app.build_settings s ON s.active_target=j.target
+           WHERE j.release_id=%s AND j.state='Active'""",
+        (pointer["release_id"],),
+    ).fetchone()
+    if not row:
+        raise ValueError("Active release unavailable")
+    db.execute("SELECT pg_advisory_xact_lock_shared(707,hashtext(%s))", (row["target"],))
+    return row
+
+
+def release_run(db: DB, run_id: UUID) -> None:
+    # A cancelled run holds its target until the producer has unwound.
+    db.execute("UPDATE app.runs SET draining=false WHERE run_id=%s AND draining", (run_id,))
+    db.commit()
+
+
+def idle_target(db: DB, release_id: UUID | None) -> DictRow | None:
+    # A new job might have been assigned since the previous transaction committed.
+    row = db.execute(
+        """SELECT t.target FROM app.writable_graphs t
+                       JOIN app.build_jobs j USING (job_id,target) WHERE j.state IN ('Retired','Failed')
+                       AND (%s::uuid IS NULL OR j.release_id=%s)""",
+        (release_id, release_id),
+    ).fetchone()
+    if not row:
+        return None
+    target = row["target"]
+    locked = db.execute(
+        "SELECT pg_try_advisory_xact_lock(707,hashtext(%s)) AS ok", (target,)
+    ).fetchone()
+    if not locked or not locked["ok"]:
+        return None
+    return db.execute(
+        """SELECT target,database_id FROM app.writable_graphs JOIN app.build_jobs USING (job_id,target)
+           WHERE target=%s AND state IN ('Retired','Failed')""",
+        (target,),
+    ).fetchone()

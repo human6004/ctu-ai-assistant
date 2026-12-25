@@ -96,7 +96,7 @@ Cả hai tuyến dưới `/api/v1` chỉ đọc nhật ký. Backend kiểm hạn
 
 Hai tuyến của Backend dưới `/api/v1` dùng phiên Web đã đồng ý điều khoản và quyền LEGAL_OFFICER hoặc ADMIN. Builder không mở HTTP. Cách đọc tệp thử chỉ nằm trong [adapter kiểm thử](../tests/fixtures/intake.py). B-01 vẫn TBD.
 
-- `POST /releases/jobs` chỉ nhận `{"snapshot_id":"<UUID>"}` đã đăng ký trong registry. Hệ thống chụp SHA-256 của manifest, phiên bản kiểm tra và đích staging. Đích đầu tiên là `neo4j-blue` khi chưa có active. Trả 202 kèm job, 404 nếu không có snapshot sẵn sàng hoặc 409 nếu staging đang bận. Audit `create_build` ghi ID job khi thành công. Nếu tạo job thất bại, audit ghi ID snapshot khi yêu cầu đã vào hàm tạo job. Yêu cầu bị từ chối trước đó, kể cả body sai schema (422), ghi `build_job`.
+- `POST /releases/jobs` chỉ nhận `{"snapshot_id":"<UUID>"}` đã đăng ký trong registry. Hệ thống chụp SHA-256 của manifest, phiên bản kiểm tra và đích staging. Đích đầu tiên là `neo4j-blue` khi chưa có active. Trả 202 kèm job, 404 nếu không có snapshot sẵn sàng hoặc 409 nếu staging đang bận. Khi bật điều khiển đích ở Ticket 10, trả thêm 409 nếu định danh database của đích khác registry và 503 nếu script không bật được đích. Audit `create_build` ghi ID job khi thành công. Nếu tạo job thất bại, audit ghi ID snapshot khi yêu cầu đã vào hàm tạo job. Yêu cầu bị từ chối trước đó, kể cả body sai schema (422), ghi `build_job`.
 - `GET /releases/jobs/{job_id}` trả cùng cấu trúc, 404 khi không tìm thấy. Cả hai tuyến trả `job_id`, `state`, `progress` và `report`. Trong `Draft`, tiến độ đi từ `queued` sang `checking`, báo cáo còn null. Kết thúc tiếp nhận, `progress=finished` và trạng thái là `Validated` hoặc `Failed`.
 
 **Ghi thử ở Ticket 07.** Cùng job có thêm trường `staging`, ban đầu là null. Server chụp cấu hình embedding khi tạo job. Worker nhận job đã kiểm, đọc lại snapshot và trả tiến độ qua registry. `Planned` đi với `embedding`, `Writing` đi với `writing`. Sau khi ghi, `Readback` hoặc `Failed` đi với `finished`. Lỗi dựng bổ sung vào `report.errors`, giữ kết quả tiếp nhận trong `accepted`. Báo cáo `staging` có thể mới chứa kế hoạch nếu lỗi giữa chừng. Nó ghi ID release, hash snapshot, manifest, plan và schema, cấu hình embedding, lượng nhúng mới và tái dùng, số node và quan hệ dự kiến, trạng thái index sau ghi. Xem [phạm vi và bằng chứng](../.scratch/ctu-ai-assistant-mvp/evidence/07/README.md). `Readback` chưa xác nhận đủ điều kiện phát hành.
@@ -105,12 +105,23 @@ Số thứ tự bản ghi và tham chiếu bắt đầu từ 1 trong nguồn b�
 
 ### Xác minh và duyệt nội dung ở Ticket 09
 
-Hai vai trò LEGAL_OFFICER và ADMIN dùng phiên Web đã đồng ý điều khoản. Backend đọc registry PostgreSQL. Chỉ Builder có kết nối tới staging.
+Hai vai trò LEGAL_OFFICER và ADMIN dùng phiên Web đã đồng ý điều khoản. Backend đọc registry PostgreSQL. Chỉ Builder ghi staging. Backend không kết nối Neo4j. Ở Ticket 10, script vận hành chạy cạnh Backend để bật, tắt đích đã đăng ký và đọc lại hash trước khi chuyển. Cách bật tắt vẫn PROPOSED.
 
 - `GET /api/v1/releases/jobs/{job_id}` trả kết quả theo job. `staging.release_id` là UUID dùng khi duyệt. Sau `Readback`, bước xác minh đưa job tới `Verified` hoặc `Failed`. Xem lỗi ở `report.errors`, chỉ mục thực tế ở `staging.indexes`, số node và cạnh đọc lại ở `staging.verification`. Lỗi sớm có thể xảy ra trước khi có đủ kết quả.
 - `staging.relations.questions` giữ số dòng của Ticket 08. `staging.verification.questions` ghi kết quả từng câu theo KNOWLEDGE_GRAPH §9. `passed` khi khớp mẫu, `failed` khi sai, `unchecked` khi thiếu dữ liệu (`missing_data`) hoặc mẫu truy vấn (`missing_query`). Không cộng ca chưa kiểm vào số đạt.
 - `staging.diff.base_release_id` là mốc active lúc so sánh, null ở lần dựng đầu. `new_documents`, `new_versions`, `new_effects` và `lost_relationships` là các danh sách ID. Thiếu manifest của mốc đã chọn làm bước xác minh thất bại. `staging.organizations` chứa `org_id` và `name` cho bản chiếu thử.
 - `POST /api/v1/releases/{release_id}/approve` không cần body. Trả 200 cùng job `Approved`, bổ sung `staging.approved_by` và `staging.approved_at`. Trả 403 cho USER, 404 nếu không tìm thấy release, 409 nếu sai trạng thái, đã duyệt hoặc đích đã được cấp cho job khác. Audit `approve_release` dùng UUID release khi vào hàm duyệt, dùng nhãn `release` khi yêu cầu bị từ chối trước đó. Duyệt và ghi audit thành công trong cùng giao dịch. Kích hoạt thuộc Ticket 10.
+
+### Chuyển Graph Release ở Ticket 10
+
+Dùng phiên Web ADMIN đã đồng ý điều khoản. Các lệnh không cần body. Đích và cấu hình do registry chọn. Client chỉ gửi UUID release.
+
+- `POST /api/v1/releases/{release_id}/activate` chuyển `Approved → Active`. Có thể cùng người duyệt. Audit dùng `activate_release`.
+- `POST /api/v1/releases/{release_id}/rollback` chuyển `Retired → Active` nếu đích cũ vẫn thuộc job đó và khớp descriptor. Audit dùng `rollback_release`.
+- Trả 200 với job hiện hành. Giữ `approved_by`, `approved_at` và thêm từng sự kiện vào `staging.history` với `action` (`activate`, `retire`, `rollback`), `actor` và `at`. Bản vừa thay chuyển sang `Retired`. Xem lại qua GET job. Các dấu và bản chiếu tổ chức theo cùng giao dịch với con trỏ và audit thành công.
+- Trả 403 khi thiếu quyền, 404 nếu không thấy release, 409 khi đích bận, sai trạng thái, khác descriptor hoặc đã cấp lại, 503 khi không kiểm được đích. Release thử của Ticket 09 chưa có `staging.graph_hash` nhận 409, cần dựng và xác minh lại. Khi mất bản cũ, tạo job mới từ snapshot còn lưu, dựng, xác minh, duyệt rồi kích hoạt bằng ID mới.
+- `run.started.release_id`, GET run và tin nhắn dùng ID chụp tại thời điểm nhận câu hỏi, kể cả khi xếp hàng. Chưa có active thì trường này là null. Cấu hình kết nối và tên đích không đi qua SSE.
+- Sau rollback, GET tin nhắn trả `needs_review=true` cho câu trả lời thuộc release bị rút. Cờ tính theo `release_id` khi đọc, không sửa nội dung mã hóa hay kết quả đã gửi. Tin nhắn người dùng vẫn trả false.
 
 ## 4. Hợp đồng streaming
 
@@ -129,7 +140,7 @@ Hai vai trò LEGAL_OFFICER và ADMIN dùng phiên Web đã đồng ý điều kh
 **Đối soát hai giao dịch (CONFIRMED, Ticket 04).** Client tạo khóa riêng trước mỗi POST. Dùng header `Idempotency-Key` cho cả POST và GET đối soát. Thiếu khóa trả 422. Không đưa khóa vào URL, log hay `history.state`. Server xác thực và kiểm chủ từ phiên.
 
 - `POST /conversations` với `{}` trả 201 và hội thoại. Hội thoại có thể chưa có câu hỏi.
-- `POST /conversations/{conversation_id}/messages` với `{"question":"…"}` trả 202 và `{"run_id":"…"}`.
+- `POST /conversations/{conversation_id}/messages` với `{"question":"…"}` trả 202 và `{"run_id":"…"}`. Trả 503 khi con trỏ có active nhưng không còn đích hợp lệ cho release đó (Ticket 10).
 - Trong cùng tài khoản, thao tác và đích (hội thoại khi gửi), cùng khóa và payload trả lại kết quả đã ghi. Khác payload hợp lệ hoặc dùng khóa tạo để gửi trả 409. Ghi nhận khóa và dữ liệu trong cùng giao dịch.
 - `GET /api/v1/requests/reconcile` chỉ đọc, không có body. Ngoài khóa, gửi header `X-Operation: create_conversation` hoặc `X-Operation: send_message`. Chỉ thao tác gửi yêu cầu thêm `X-Conversation-ID` là UUID của hội thoại đã biết. Tổ hợp header sai trả 422.
 - HTTP 200 với `{"status":"recorded","conversation_id":"…"}` khi đã tạo, thêm `"run_id":"…"` khi đã nhận câu hỏi. Kết quả này xác nhận giao dịch, không khẳng định run đã hoàn thành.
@@ -240,7 +251,7 @@ Ràng buộc (CONFIRMED): server không gửi nội dung pháp lý chưa đạt 
 
 ### 6.2. Module backend ↔ Builder worker
 
-Builder không có HTTP API. Module backend ghi job vào bảng job PostgreSQL; Builder lấy job (`SELECT … FOR UPDATE SKIP LOCKED`), cập nhật trạng thái, báo cáo kiểm tra và diff vào registry. Kích hoạt và rollback release là thao tác của module backend trên registry (chỉ ADMIN, release phải ở `Approved`), không cần Builder. Chi tiết vòng đời ở [KG_BUILDER.md](KG_BUILDER.md).
+Builder không có HTTP API. Module backend ghi job vào bảng job PostgreSQL; Builder lấy job (`SELECT … FOR UPDATE SKIP LOCKED`), cập nhật trạng thái, báo cáo kiểm tra và diff vào registry. Kích hoạt và rollback release là thao tác của module backend trên registry (chỉ ADMIN, kích hoạt từ `Approved`, rollback từ `Retired`), không cần Builder. Chi tiết vòng đời ở [KG_BUILDER.md](KG_BUILDER.md).
 
 ## 7. TBD
 

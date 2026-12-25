@@ -15,6 +15,8 @@ if (process.env.VITE_UI_PREVIEW === "0") {
   for (const [ticket, path, action, target, summary] of [
     ["06", "jobs", "create_build", "build_job", "Tạo tác vụ Builder · Tác vụ Builder"],
     ["09", "invalid/approve", "approve_release", "release", "Xác nhận nội dung Graph Release · Graph Release"],
+    ["10", "invalid/activate", "activate_release", "release", "Kích hoạt Graph Release · Graph Release"],
+    ["10", "invalid/rollback", "rollback_release", "release", "Rollback Graph Release · Graph Release"],
   ]) {
     test(`${ticket} · lọc ${action} bị từ chối theo request_id`, async ({ page, email, request, baseURL }) => {
       const denied = await request.post(`/api/v1/releases/${path}`, {

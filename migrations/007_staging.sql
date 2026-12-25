@@ -31,6 +31,10 @@ BEGIN
         RAISE unique_violation USING MESSAGE = 'staging busy';
     END IF;
     IF TG_TABLE_NAME = 'build_jobs' THEN
+        IF EXISTS (SELECT FROM app.graph_targets WHERE target=destination)
+           AND NOT EXISTS (SELECT FROM app.writable_graphs WHERE target=destination) THEN
+            RAISE unique_violation USING MESSAGE = 'graph still in use';
+        END IF;
         UPDATE app.graph_targets SET job_id=NEW.job_id WHERE target=destination;
     END IF;
     RETURN COALESCE(NEW,OLD);
@@ -46,6 +50,10 @@ CREATE OR REPLACE TRIGGER protect_reader BEFORE INSERT OR UPDATE OF release_id,e
     FOR EACH ROW WHEN (NEW.release_id IS NOT NULL AND NEW.execution='running')
     EXECUTE FUNCTION app.guard_graph_target();
 
+-- A cancelled producer can still be unwinding its last graph read.
+ALTER TABLE app.runs ADD COLUMN IF NOT EXISTS draining boolean NOT NULL DEFAULT false;
+GRANT UPDATE (draining) ON app.runs TO ctu_api;
+
 -- Only expose eligible targets. Builder cannot read runs or the active connection.
 CREATE OR REPLACE VIEW app.writable_graphs AS
 SELECT t.job_id,t.target,t.database_id
@@ -53,7 +61,7 @@ FROM app.graph_targets t CROSS JOIN app.build_settings s
 WHERE t.target IS DISTINCT FROM s.active_target
   AND NOT EXISTS (
     SELECT FROM app.runs r JOIN app.build_jobs j USING (release_id)
-    WHERE j.target=t.target AND r.execution='running'
+    WHERE j.target=t.target AND (r.execution='running' OR r.draining)
   );
 GRANT SELECT ON app.writable_graphs TO ctu_builder;
 

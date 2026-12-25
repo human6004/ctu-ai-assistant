@@ -21,6 +21,8 @@ Action = Literal[
     "change_config",
     "create_build",
     "approve_release",
+    "activate_release",
+    "rollback_release",
 ]
 Result = Literal["success", "failure"]
 
@@ -40,6 +42,8 @@ def record(
         "change_config": "configuration",
         "create_build": "build_job",
         "approve_release": "release",
+        "activate_release": "release",
+        "rollback_release": "release",
     }.get(action, "account")
     db.execute(
         """INSERT INTO app.audit_log (request_id, actor, action, target, result)

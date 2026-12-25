@@ -6,6 +6,8 @@ from datetime import date
 from typing import Literal, Protocol
 from uuid import UUID
 
+from ctu_assistant.models import EmbeddingProfile
+
 type Status = Literal["ANSWERED", "ABSTAINED", "UNAVAILABLE"]
 type Stage = Literal["queued", "understanding", "generating", "verifying"]
 
@@ -21,6 +23,13 @@ class UserContext:
 
 
 @dataclass(frozen=True)
+class GraphRelease:
+    release_id: UUID
+    target: str
+    embedding: EmbeddingProfile
+
+
+@dataclass(frozen=True)
 class Run:
     request_id: str
     run_id: UUID
@@ -28,6 +37,7 @@ class Run:
     user_context: UserContext
     question: str
     as_of: date
+    release: GraphRelease | None = None
 
     @property
     def thread_id(self) -> UUID:

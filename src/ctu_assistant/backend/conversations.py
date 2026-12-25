@@ -2,6 +2,7 @@ import asyncio
 import json
 import logging
 from collections.abc import AsyncIterator
+from dataclasses import replace
 from datetime import date, datetime
 from secrets import token_bytes
 from time import perf_counter
@@ -17,7 +18,9 @@ from psycopg import DatabaseError
 from pydantic import BaseModel, ConfigDict, Field
 from starlette.concurrency import run_in_threadpool
 
+from ctu_assistant import registry
 from ctu_assistant.ai import public
+from ctu_assistant.models import EmbeddingProfile
 
 from . import identity
 from .events import (
@@ -31,6 +34,7 @@ from .events import (
     StreamEvent,
 )
 from .limits import check_ip
+from .releases import stop_idle
 
 router = APIRouter(dependencies=[Depends(check_ip)])
 logger = logging.getLogger("ctu.requests")
@@ -75,6 +79,7 @@ class Outcome(BaseModel):
 
 
 class Message(Content, Outcome):
+    needs_review: bool = False
     message_id: UUID
     run_id: UUID
     role: Literal["user", "assistant"]
@@ -233,7 +238,11 @@ def history(request: Request, user: Owner, conversation_id: UUID) -> list[Messag
         check_owner(db, user.id, conversation_id)
         rows = db.execute(
             """SELECT message_id, run_id, role, content, created_at, execution, status,
-                      abstain_reason, model_profile, as_of, release_id
+                      abstain_reason, model_profile, as_of, release_id,
+                      role='assistant' AND EXISTS (
+                          SELECT 1 FROM app.build_jobs j WHERE j.release_id=latest.release_id
+                          AND j.staging @> '{"needs_review":true}'
+                      ) AS needs_review
                FROM (SELECT m.message_id, m.run_id, m.role, m.content, m.created_at,
                             r.execution, r.status, r.abstain_reason, r.model_profile, r.as_of,
                             r.release_id, r.started_at,
@@ -257,7 +266,7 @@ def history(request: Request, user: Owner, conversation_id: UUID) -> list[Messag
 
 def record_question(
     pool: identity.Pool, cipher: AESGCM, run: public.Run, key: bytes, login_session_id: UUID
-) -> UUID:
+) -> public.Run:
     user, conversation_id, run_id = run.user_context, run.conversation_id, run.run_id
     with pool.connection() as db:
         if not db.execute(
@@ -283,11 +292,31 @@ def record_question(
             if read(cipher, context, previous["content"]).text != run.question:
                 raise HTTPException(409, "Khóa gửi đã dùng cho câu hỏi khác.")
             identity.guard_write(db, user.user_id, login_session_id)
-            return UUID(str(previous["run_id"]))
+            return replace(run, run_id=previous["run_id"])
+        try:
+            graph = registry.pin(db)
+            if graph:
+                run = replace(
+                    run,
+                    release=public.GraphRelease(
+                        graph["release_id"],
+                        graph["target"],
+                        EmbeddingProfile.model_validate(graph["embedding"]),
+                    ),
+                )
+        except ValueError as exc:
+            raise HTTPException(503, "Graph Release đang phục vụ không khả dụng.") from exc
         db.execute(
-            """INSERT INTO app.runs (run_id, conversation_id, request_id, key_hash, as_of)
-               VALUES (%s, %s, %s, %s, %s)""",
-            (run_id, conversation_id, run.request_id, key, run.as_of),
+            """INSERT INTO app.runs (run_id, conversation_id, request_id, key_hash, as_of, release_id)
+               VALUES (%s, %s, %s, %s, %s, %s)""",
+            (
+                run_id,
+                conversation_id,
+                run.request_id,
+                key,
+                run.as_of,
+                run.release.release_id if run.release else None,
+            ),
         )
         context = message_context(user.user_id, conversation_id, run_id, "user")
         db.execute(
@@ -300,7 +329,7 @@ def record_question(
             (user.user_id, conversation_id),
         )
         identity.guard_write(db, user.user_id, login_session_id)
-    return run_id
+    return run
 
 
 class Runs:
@@ -339,18 +368,23 @@ class Runs:
         async with admission:
             # The receipt is visible to other requests as soon as PostgreSQL commits.
             stream = self.streams[run.run_id] = Stream(self.heartbeat_seconds)
-            stream.emit(Started(run_id=run.run_id))
             existing = None
             try:
                 existing = await run_in_threadpool(
                     record_question, self.pool, self.cipher, run, key, login_session_id
                 )
             finally:
-                if existing != run.run_id:
+                if existing is None or existing.run_id != run.run_id:
                     self.streams.pop(run.run_id, None)
-            if existing != run.run_id:
-                return existing
-            self.tasks.create_task(self.dispatch(run, stream, start))
+            if existing.run_id != run.run_id:
+                return existing.run_id
+            stream.emit(
+                Started(
+                    run_id=run.run_id,
+                    release_id=existing.release.release_id if existing.release else None,
+                )
+            )
+            self.tasks.create_task(self.dispatch(existing, stream, start))
         return run.run_id
 
     def available(self, thread: UUID) -> bool:
@@ -373,6 +407,15 @@ class Runs:
         self.ai.cancel_run(run_id)
 
     async def dispatch(self, run: public.Run, stream: Stream, start: float) -> None:
+        try:
+            await self.schedule(run, stream, start)
+        finally:
+            if run.release:
+                await run_in_threadpool(
+                    stop_idle, self.pool, run.request_id, run.release.release_id, run.run_id
+                )
+
+    async def schedule(self, run: public.Run, stream: Stream, start: float) -> None:
         if stream.closed:
             self.expire(run.run_id)
             return
@@ -411,17 +454,19 @@ class Runs:
 
     def record_cancel(
         self, run_id: UUID, owner: identity.UserProfile, progress: float | None
-    ) -> bool:
+    ) -> Started | None:
         with self.pool.connection() as db:
             result = db.execute(
                 """UPDATE app.runs r SET execution='cancelled', first_progress_ms=%s,
+                          draining=(r.release_id IS NOT NULL),
                           duration_ms=EXTRACT(EPOCH FROM clock_timestamp()-started_at)*1000
                    FROM app.conversations c WHERE r.conversation_id=c.conversation_id
-                   AND r.run_id=%s AND c.user_id=%s AND r.execution='running'""",
+                   AND r.run_id=%s AND c.user_id=%s AND r.execution='running'
+                   RETURNING r.run_id, r.release_id""",
                 (progress, run_id, owner.id),
-            )
+            ).fetchone()
             identity.guard_write(db, owner.id, owner.login_session_id)
-            return result.rowcount == 1
+            return Started(**result) if result else None
 
     def save(
         self, run: public.Run, answer: public.Answer, progress: float | None, start: float
@@ -616,10 +661,15 @@ async def cancel(request: Request, user: Owner, run_id: UUID) -> RunInfo:
     stream = runs.streams.get(run_id)
     if stream:
         async with stream.transition:
-            if not stream.closed and await run_in_threadpool(
-                runs.record_cancel, run_id, user, stream.first_progress
-            ):
-                runs.cancel(run_id)
+            if not stream.closed:
+                started = await run_in_threadpool(
+                    runs.record_cancel, run_id, user, stream.first_progress
+                )
+                if started:
+                    # Reconciliation may see the committed run before submit resumes.
+                    if not stream.items:
+                        stream.emit(started)
+                    runs.cancel(run_id)
     return await run_in_threadpool(get_run, request, user, run_id)
 
 
