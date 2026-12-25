@@ -1,6 +1,6 @@
 ALTER TABLE app.build_jobs DROP CONSTRAINT IF EXISTS build_jobs_state_check;
 ALTER TABLE app.build_jobs ADD CONSTRAINT build_jobs_state_check
-    CHECK (state IN ('Draft','Validated','Planned','Writing','Readback','Verified','Approved','Failed'));
+    CHECK (state IN ('Draft','Validated','Planned','Writing','Readback','Verified','Approved','Active','Retired','Failed'));
 
 -- The worker compares immutable manifests. No active credentials or graph access.
 CREATE OR REPLACE VIEW app.release_baseline AS
@@ -13,8 +13,8 @@ GRANT SELECT ON app.release_baseline TO ctu_builder;
 CREATE OR REPLACE FUNCTION app.guard_release() RETURNS trigger
 LANGUAGE plpgsql SET search_path = pg_catalog AS $$
 BEGIN
-    IF OLD.state IN ('Verified','Approved','Failed') OR NEW.state='Approved'
-       OR NEW.staging ?| ARRAY['approved_by','approved_at']
+    IF OLD.state IN ('Verified','Approved','Active','Retired','Failed') OR NEW.state IN ('Approved','Active','Retired')
+       OR NEW.staging ?| ARRAY['approved_by','approved_at','history','needs_review']
        OR (NEW.state='Verified' AND OLD.state<>'Readback') THEN
         RAISE insufficient_privilege USING MESSAGE='release is not writable';
     END IF;

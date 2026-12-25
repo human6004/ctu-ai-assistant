@@ -439,6 +439,8 @@ def test_upgrade_preserves_003_and_rolls_back_failed_ddl(empty_database: str) ->
                       SELECT run_id,'user','ciphertext' FROM app.runs""")
         tables = ["audit_log", "conversations", "runs", "messages"]
         snapshot = [db.execute(f"TABLE app.{t}").fetchall() for t in tables]
+        # Existing runs have no cancellation in flight when upgrading to graph releases.
+        snapshot[tables.index("runs")] = [(*row, False) for row in snapshot[tables.index("runs")]]
         sessions = db.execute("TABLE app.sessions ORDER BY access_hash").fetchall()
         db.execute("CREATE TABLE app.account_units (bad_column text)")
     with pytest.raises(psycopg.Error):

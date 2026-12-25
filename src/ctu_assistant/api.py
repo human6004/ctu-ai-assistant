@@ -127,6 +127,12 @@ def create_app(
         raise ValueError("Thời gian chờ mô hình phải lớn hơn 0.")
     tz = ZoneInfo(timezone)
 
+    async def reconcile_graphs(pool: identity.Pool) -> None:
+        # Covers worker failures and readers interrupted by an API restart.
+        while True:
+            await run_in_threadpool(releases.stop_idle, pool, str(uuid4()))
+            await asyncio.sleep(30)
+
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         with ConnectionPool[identity.DB](
@@ -134,6 +140,7 @@ def create_app(
         ) as pool:
             # One API worker owns all live tasks. Reconcile before accepting requests.
             with pool.connection() as db:
+                db.execute("UPDATE app.runs SET draining=false WHERE draining")
                 db.execute("""UPDATE app.runs SET execution='interrupted',
                                duration_ms=EXTRACT(EPOCH FROM clock_timestamp()-started_at)*1000
                                WHERE execution='running'""")
@@ -150,7 +157,16 @@ def create_app(
                     queue_size,
                     queue_timeout,
                 )
-                yield
+                cleanup = (
+                    tasks.create_task(reconcile_graphs(pool))
+                    if os.getenv("CTU_GRAPH_CONTROL")
+                    else None
+                )
+                try:
+                    yield
+                finally:
+                    if cleanup:
+                        cleanup.cancel()
 
     app = FastAPI(
         title="CTU AI Assistant",
@@ -192,10 +208,12 @@ def create_app(
             action = action or accounts.management_action(
                 request, request.url.path.removeprefix(API_PREFIX)
             )
-        if request.method == "POST" and re.fullmatch(
-            API_PREFIX + r"/releases/[^/]+/approve", request.url.path
+        if request.method == "POST" and (
+            match := re.fullmatch(
+                API_PREFIX + r"/releases/[^/]+/(approve|activate|rollback)", request.url.path
+            )
         ):
-            action = "approve_release"
+            action = match[1] + "_release"
         if action and response.status_code >= 400:
             try:
                 await run_in_threadpool(identity.audit_failure, request, action)

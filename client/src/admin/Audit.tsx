@@ -8,6 +8,7 @@ import { auditDetail, searchAudit, type AuditEvent, type AuditSearch } from "../
 
 const actions = {
   create_build: "Tạo tác vụ Builder", approve_release: "Xác nhận nội dung Graph Release",
+  activate_release: "Kích hoạt Graph Release", rollback_release: "Rollback Graph Release",
   login: "Đăng nhập", change_password: "Đổi mật khẩu", update_preferences: "Cập nhật hồ sơ",
   search_users: "Tìm tài khoản", get_user: "Xem tài khoản", create_user: "Cấp tài khoản",
   update_user: "Sửa tài khoản", change_role: "Đổi vai trò", lock_user: "Khóa tài khoản",

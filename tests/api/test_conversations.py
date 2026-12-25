@@ -762,7 +762,7 @@ def test_two_users_submit_concurrently_without_global_lock(monkeypatch: pytest.M
 
         def blocking_record(
             pool: identity.Pool, cipher: AESGCM, run: public.Run, key: bytes, login_session_id: UUID
-        ) -> UUID:
+        ) -> public.Run:
             result = real_record(pool, cipher, run, key, login_session_id)
             if run.conversation_id == cid1:
                 entered.set()
@@ -827,6 +827,11 @@ def test_two_users_submit_concurrently_without_global_lock(monkeypatch: pytest.M
                         assert receipt.run_id == r1.run_id
                         result = await conversations.cancel(request, owner, r1.run_id)
                         assert result.execution == "cancelled"
+                        stream = runs.streams[r1.run_id]
+                        assert [item.event async for item in stream.subscribe()] == [
+                            "run.started",
+                            "run.cancelled",
+                        ]
                     finally:
                         release.set()
                     assert await first == r1.run_id

@@ -9,6 +9,7 @@ from typing import Any
 from neo4j import Driver, RoutingControl
 
 from ctu_assistant import files
+from ctu_assistant.graph.control import inspect_graph
 from ctu_assistant.graph.queries import QUERIES, read
 
 from . import writer
@@ -46,13 +47,7 @@ def check(driver: Driver, plan: GraphPlan, info: dict[str, Any]) -> None:
 
     checks = questions(driver, plan)
     info["verification"] = {"questions": checks}
-    indexes = {
-        r["name"]: r
-        for r in rows(
-            "SHOW INDEXES YIELD name, state, type, entityType, labelsOrTypes, properties, options,"
-            " owningConstraint"
-        )
-    }
+    indexes, nodes, edges, info["graph_hash"] = inspect_graph(driver)
     info["indexes"] = {k: r["state"] for k, r in indexes.items()}
     for name, kind, label, field, constraint in (
         ("entity_id", "RANGE", "Entity", "id", "entity_id"),
@@ -80,11 +75,6 @@ def check(driver: Driver, plan: GraphPlan, info: dict[str, Any]) -> None:
     ):
         raise BuildError("index_mismatch", field="unit_vector")
 
-    nodes = rows("MATCH (n) RETURN labels(n) AS labels, properties(n) AS props")
-    edges = rows("""
-        MATCH (a)-[r]->(b)
-        RETURN a.id AS start, b.id AS end, type(r) AS kind, properties(r) AS props
-    """)
     info["verification"].update(nodes=len(nodes), edges=len(edges))
     if rows("""
         MATCH (n:Entity) WHERE NOT (n:SourceFile OR n:SourceFragment OR n:Topic)

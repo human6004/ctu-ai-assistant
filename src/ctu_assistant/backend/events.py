@@ -23,7 +23,7 @@ class Problem(BaseModel):
 class Started(BaseModel):
     event: Literal["run.started"] = "run.started"
     run_id: UUID
-    release_id: None = None
+    release_id: UUID | None = None
 
 
 class Progress(BaseModel):

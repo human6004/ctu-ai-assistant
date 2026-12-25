@@ -1,14 +1,21 @@
 """Builder jobs and content approval. The API never reads staging directly."""
 
+import json
+import logging
+import os
+import subprocess
+import sys
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request
+from psycopg import Error
 from psycopg.errors import UniqueViolation
 from pydantic import BaseModel, ConfigDict
 
 from ctu_assistant import audit, registry
 
 from . import identity
+from .accounts import admin_profile
 from .identity import DB, Bearer, Pool, UserProfile
 from .limits import check_ip
 
@@ -40,6 +47,15 @@ def create_build(request: Request, credentials: Bearer, body: BuildRequest) -> r
             raise HTTPException(409, "Đích staging đang bận.") from exc
         if not job:
             raise HTTPException(404, "Không tìm thấy snapshot sẵn sàng để dựng.")
+        target = db.execute(
+            "SELECT target,database_id FROM app.graph_targets WHERE job_id=%s", (job.job_id,)
+        ).fetchone()
+        if (
+            target
+            and "CTU_GRAPH_CONTROL" in os.environ
+            and control(target["target"], "start") != [target["database_id"]]
+        ):
+            raise HTTPException(409, "Sai đích staging.")
         audit.record(
             db, request.state.request_id, actor.id, "create_build", "success", target=job.job_id
         )
@@ -77,3 +93,90 @@ def approve_release(request: Request, credentials: Bearer, release_id: UUID) -> 
         )
         identity.guard_write(db, actor.id, actor.login_session_id)
         return job
+
+
+@router.post("/releases/{release_id}/activate", operation_id="activateRelease")
+def activate(
+    request: Request, credentials: Bearer, release_id: UUID, tasks: BackgroundTasks
+) -> registry.BuildJob:
+    tasks.add_task(stop_idle, request.app.state.pool, request.state.request_id)
+    return switch(request, credentials, release_id, rollback=False)
+
+
+@router.post("/releases/{release_id}/rollback", operation_id="rollbackRelease")
+def rollback(
+    request: Request, credentials: Bearer, release_id: UUID, tasks: BackgroundTasks
+) -> registry.BuildJob:
+    tasks.add_task(stop_idle, request.app.state.pool, request.state.request_id)
+    try:
+        return switch(request, credentials, release_id, rollback=True)
+    finally:
+        if getattr(request.state, "restart_pending", False):
+            stop_idle(request.app.state.pool, request.state.request_id, release_id)
+
+
+def switch(
+    request: Request, credentials: Bearer, release_id: UUID, *, rollback: bool
+) -> registry.BuildJob:
+    pool: Pool = request.app.state.pool
+    request.state.target = release_id
+    with pool.connection() as db:
+        actor = admin_profile(db, request, credentials, lock=False)
+        try:
+            row = registry.candidate(db, release_id, rollback)
+        except LookupError as exc:
+            raise HTTPException(404, "Không tìm thấy Graph Release.") from exc
+        if not row:
+            raise HTTPException(
+                409,
+                "Đích đang bận hoặc trạng thái không hợp lệ. Thử lại sau. "
+                "Nếu đích đã ghi đè hoặc release thiếu hash đồ thị, dựng và xác minh lại từ snapshot.",
+            )
+        request.state.restart_pending = rollback
+        if control(row["target"], "rollback" if rollback else "inspect") != [
+            row["database_id"],
+            row["graph_hash"],
+        ]:
+            raise HTTPException(409, "Đích không khớp descriptor đã xác minh.")
+        # Shared session locks are compatible with a question pinning the outgoing release.
+        role = identity.active_session_role(db, actor.id, actor.login_session_id, lock=True)
+        if role is None:
+            raise HTTPException(401, "Phiên đăng nhập đã thay đổi.")
+        if role != "ADMIN":
+            raise HTTPException(403, "Chỉ ADMIN được đổi Graph Release.")
+        job = registry.switch(db, release_id, actor.id, rollback)
+        if not job:
+            raise HTTPException(409, "Chưa thể đổi Graph Release.")
+        action = "rollback_release" if rollback else "activate_release"
+        audit.record(db, request.state.request_id, actor.id, action, "success", target=release_id)
+        identity.guard_write(db, actor.id, actor.login_session_id)
+    request.state.restart_pending = False
+    return job
+
+
+def control(target: str, command: str = "inspect", expected: str = "") -> list[str]:
+    try:
+        return subprocess.check_output(
+            [sys.executable, os.environ["CTU_GRAPH_CONTROL"], target, command, expected],
+            stderr=subprocess.DEVNULL,
+            text=True,
+            timeout=60,
+        ).split()
+    except (KeyError, OSError, subprocess.SubprocessError) as exc:
+        raise HTTPException(503, "Đích đồ thị chưa sẵn sàng.") from exc
+
+
+def stop_idle(
+    pool: Pool, request_id: str, release_id: UUID | None = None, run_id: UUID | None = None
+) -> None:
+    try:
+        with pool.connection() as db:
+            if run_id:
+                registry.release_run(db, run_id)
+            target = registry.idle_target(db, release_id)
+            if target:
+                control(target["target"], "stop", target["database_id"])
+    except (HTTPException, Error):
+        logging.getLogger("ctu.requests").error(
+            json.dumps({"request_id": request_id, "event": "graph_stop_failed"})
+        )
