@@ -71,6 +71,7 @@ def build(root: Path, documents: dict[int, Document]) -> GraphPlan:
                 raise BuildError("conflicting_unit", record)
 
     doc_ids: dict[str, str] = {}
+    doc_units: dict[tuple[str, str], str] = {}
     for record, doc in documents.items():
         parent = by_key.get(doc.promulgated_by or "")
         start_date, end_date = doc.effective_from, doc.effective_to
@@ -184,6 +185,7 @@ def build(root: Path, documents: dict[int, Document]) -> GraphPlan:
             else:
                 originals[uid] = start
                 plan.link(source_doc, "HAS_UNIT", uid)
+                doc_units[doc.key, key] = uid
             version = plan.node(
                 "LegalUnitVersion",
                 [uid, start],
@@ -200,6 +202,26 @@ def build(root: Path, documents: dict[int, Document]) -> GraphPlan:
             plan.link(origin, "PRODUCES", version)
             if start:
                 history.setdefault(uid, {})[start] = version
+        parents: dict[str, str] = {}
+        for unit in doc.units:
+            if not unit.parent:
+                continue
+            if unit.amends or not unit.key:
+                raise BuildError("invalid_parent", record)
+            parent_uid = doc_units.get((doc.key, unit.parent))
+            child_uid = doc_units.get((doc.key, unit.key))
+            if not parent_uid or not child_uid or parent_uid == child_uid:
+                raise BuildError("unknown_parent", record)
+            parents[child_uid] = parent_uid
+        for child_uid, parent_uid in parents.items():
+            cur: str | None = parent_uid
+            seen = {child_uid}
+            while cur is not None:
+                if cur in seen:
+                    raise BuildError("parent_cycle", record)
+                seen.add(cur)
+                cur = parents.get(cur)
+            plan.link(parent_uid, "HAS_CHILD", child_uid)
     for (uid, when), (record, _) in changes.items():
         original = originals[uid]
         if not original or when <= original:

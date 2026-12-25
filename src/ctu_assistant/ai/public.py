@@ -6,11 +6,14 @@ from datetime import date
 from typing import Literal, Protocol
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 
 from ctu_assistant.models import EmbeddingProfile
 
-type Status = Literal["ANSWERED", "ABSTAINED", "UNAVAILABLE"]
+type Status = Literal["ANSWERED", "PARTIAL", "ABSTAINED", "UNAVAILABLE"]
+type PolicyAction = Literal[
+    "UNAVAILABLE", "ABSTAIN", "CLARIFY", "RETRIEVE_MORE", "PARTIAL", "ANSWER"
+]
 type Stage = Literal[
     "queued", "understanding", "retrieving", "checking_validity", "generating", "verifying"
 ]
@@ -56,10 +59,33 @@ class Citation(BaseModel):
     document: CitationDocument
     unit_id: str
     unit_path: str
+    chapter: str | None = None
+    parent_article: str | None = None
     version: CitationVersion
     quote: str
     source_ref: str
     source: CitationSource
+
+
+class RunTrace(BaseModel):
+    """Technical telemetry only — never stores question, answer, quote text, or user PII."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+    route_path: str | None = None
+    channels_used: list[str] = Field(default_factory=list)
+    allowlist_version: str | None = None
+    fulltext_variant: str | None = None
+    reranker_enabled: bool = False
+    reranker_used: bool = False
+    reranker_fallback: bool = False
+    retrieval_iterations: int = 0
+    tool_calls: int = 0
+    model_calls: int = 0
+    regenerations: int = 0
+    candidates_by_channel: dict[str, int] = Field(default_factory=dict)
+    fused_unit_count: int = 0
+    evidence_count: int = 0
+    budget_exhausted: str | None = None
 
 
 @dataclass(frozen=True)
@@ -103,6 +129,9 @@ class Answer:
     question_standalone: str | None = None
     claims: tuple[Claim, ...] = ()
     citations: tuple[Citation, ...] = ()
+    policy_version: str | None = None
+    policy_action: PolicyAction | None = None
+    trace: RunTrace | None = None
 
 
 class Assistant(Protocol):

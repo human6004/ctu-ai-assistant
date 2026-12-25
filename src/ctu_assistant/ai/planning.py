@@ -14,7 +14,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_valida
 
 from ctu_assistant.models import ChatMessage, ChatModelPort
 
-from .retrieval import Budget
+from .retrieval import Budget, BudgetExceededError
 
 type TaskIntent = Literal[
     "meta",
@@ -39,6 +39,7 @@ type RoutePath = Literal[
     "direct_retrieval",
     "needs_planner",
     "model_unavailable",
+    "budget_exceeded",
 ]
 
 META = re.compile(
@@ -219,6 +220,18 @@ def build_unit_labels(
     return tuple(labels)
 
 
+def extract_exact_cues(text: str) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    """Extract document numbers and normalized unit labels for the Hybrid Exact channel."""
+    normalized = normalize_text(text)
+    docs = tuple(extract_document_numbers(normalized))
+    labels: list[str] = []
+    for point, clause, article, raw in _extract_unit_matches(normalized):
+        for label in build_unit_labels(article, clause, point, raw):
+            if label not in labels:
+                labels.append(label)
+    return docs, tuple(labels)
+
+
 def _extract_rule_slots(question: str) -> tuple[QuestionSlots, int, int]:
     docs = extract_document_numbers(question)
     units = _extract_unit_matches(question)
@@ -361,39 +374,49 @@ async def route_question(
         ),
     )
 
+    def _fallback(path: RoutePath) -> RouteDecision:
+        return RouteDecision(
+            path=path,
+            classification=RouteClassification(
+                intents=["lookup_content"],
+                complexity="simple",
+                out_of_scope=False,
+                slots=rule_slots,
+            ),
+            source="llm",
+        )
+
     classification: RouteClassification | None = None
     for attempt in range(2):
+        remaining = model_timeout
         try:
-            budget.consume_model(*(message.content for message in messages))
-            async with asyncio.timeout(min(model_timeout, budget.remaining_seconds())):
-                raw = await model.structured("router", messages, schema, max_tokens=256)
+            out_tokens = budget.consume_model(
+                *(message.content for message in messages),
+                max_output_tokens=min(256, budget.max_output_tokens),
+            )
+            remaining = budget.remaining_seconds()
+            async with asyncio.timeout(min(model_timeout, remaining)):
+                raw = await model.structured("router", messages, schema, max_tokens=out_tokens)
             classification = _validate_classification(raw)
             break
         except asyncio.CancelledError:
             raise
+        except BudgetExceededError:
+            return _fallback("budget_exceeded")
+        except TimeoutError:
+            if remaining <= model_timeout:
+                budget.mark_exhausted("deadline_ms")
+                return _fallback("budget_exceeded")
+            try:
+                budget.remaining_seconds()
+            except BudgetExceededError:
+                return _fallback("budget_exceeded")
+            return _fallback("model_unavailable")
         except ValidationError:
             if attempt == 1:
-                return RouteDecision(
-                    path="model_unavailable",
-                    classification=RouteClassification(
-                        intents=["lookup_content"],
-                        complexity="simple",
-                        out_of_scope=False,
-                        slots=rule_slots,
-                    ),
-                    source="llm",
-                )
+                return _fallback("model_unavailable")
         except Exception:  # noqa: BLE001
-            return RouteDecision(
-                path="model_unavailable",
-                classification=RouteClassification(
-                    intents=["lookup_content"],
-                    complexity="simple",
-                    out_of_scope=False,
-                    slots=rule_slots,
-                ),
-                source="llm",
-            )
+            return _fallback("model_unavailable")
 
     assert classification is not None
     merged_slots = _merge_slots(classification.slots, rule_slots)

@@ -57,6 +57,8 @@ export function CitationCards({
                 <dl>
                   <div><dt>Nhận định</dt><dd>{item.claim_id}</dd></div>
                   <div><dt>Mã văn bản</dt><dd>{item.document.doc_id}</dd></div>
+                  {item.chapter && <div><dt>Chương</dt><dd>{item.chapter}</dd></div>}
+                  {item.parent_article && <div><dt>Điều cha</dt><dd>{item.parent_article}</dd></div>}
                   <div><dt>Đơn vị pháp luật</dt><dd>{item.unit_id}</dd></div>
                   <div><dt>Phiên bản</dt><dd>{item.version.version_id}</dd></div>
                   {releaseId && <div><dt>Graph Release</dt><dd>{releaseId}</dd></div>}

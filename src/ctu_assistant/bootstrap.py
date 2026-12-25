@@ -25,6 +25,7 @@ def install(dsn: str, api_password: str, admin_email: str, admin_password: str) 
         db.execute(Path("migrations/007_staging.sql").read_text(encoding="utf-8"))
         db.execute(Path("migrations/008_verification.sql").read_text(encoding="utf-8"))
         db.execute(Path("migrations/009_release.sql").read_text(encoding="utf-8"))
+        db.execute(Path("migrations/010_hybrid_retrieval.sql").read_text(encoding="utf-8"))
         if not db.execute("SELECT 1 FROM app.users WHERE role = 'ADMIN'").fetchone():
             email = normalized_email(admin_email)
             if email is None:

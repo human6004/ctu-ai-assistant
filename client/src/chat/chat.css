@@ -166,6 +166,13 @@
   margin-top: var(--space-2);
   color: var(--secondary);
 }
+.transcript small.status-partial {
+  color: var(--warning-ink);
+  font-weight: var(--semibold);
+}
+.transcript small.status-unavailable {
+  color: var(--error);
+}
 .user {
   text-align: right;
 }

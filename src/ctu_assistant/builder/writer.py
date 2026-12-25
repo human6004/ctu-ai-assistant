@@ -31,6 +31,7 @@ SCHEMA = {
         "Procedure",
         "ProcedureStep",
         "Form",
+        "ExternalReference",
     ],
     "relationships": [
         "ISSUED_BY",
@@ -42,6 +43,7 @@ SCHEMA = {
         "SPLIT_FROM",
         "MERGED_INTO",
         "HAS_UNIT",
+        "HAS_CHILD",
         "HAS_VERSION",
         "PRODUCES",
         "TERMINATES",

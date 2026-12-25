@@ -15,6 +15,7 @@ from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from fastapi import APIRouter, Depends, Header, HTTPException, Request
 from fastapi.sse import EventSourceResponse, ServerSentEvent
 from psycopg import DatabaseError
+from psycopg.types.json import Jsonb
 from pydantic import BaseModel, ConfigDict, Field
 from starlette.concurrency import run_in_threadpool
 
@@ -79,6 +80,7 @@ class Outcome(BaseModel):
     model_profile: str | None
     as_of: date
     release_id: UUID | None
+    policy_version: str | None = None
 
 
 class Message(Content, Outcome):
@@ -93,6 +95,8 @@ class RunInfo(Outcome):
     queued: bool = False
     run_id: UUID
     request_id: UUID
+    policy_action: public.PolicyAction | None = None
+    trace: public.RunTrace | None = None
     first_progress_ms: float | None
     first_content_ms: float | None
     duration_ms: float | None
@@ -241,14 +245,14 @@ def history(request: Request, user: Owner, conversation_id: UUID) -> list[Messag
         check_owner(db, user.id, conversation_id)
         rows = db.execute(
             """SELECT message_id, run_id, role, content, created_at, execution, status,
-                      abstain_reason, model_profile, as_of, release_id,
+                      abstain_reason, model_profile, as_of, release_id, policy_version,
                       role='assistant' AND EXISTS (
                           SELECT 1 FROM app.build_jobs j WHERE j.release_id=latest.release_id
                           AND j.staging @> '{"needs_review":true}'
                       ) AS needs_review
                FROM (SELECT m.message_id, m.run_id, m.role, m.content, m.created_at,
                             r.execution, r.status, r.abstain_reason, r.model_profile, r.as_of,
-                            r.release_id, r.started_at,
+                            r.release_id, r.policy_version, r.started_at,
                             CASE m.role WHEN 'user' THEN 0 ELSE 1 END AS turn_order
                      FROM app.messages m JOIN app.runs r USING (run_id)
                      JOIN app.conversations c USING (conversation_id)
@@ -498,13 +502,17 @@ class Runs:
             first_content = (perf_counter() - start) * 1000
             finished = db.execute(
                 """UPDATE app.runs r SET execution='completed', status=%s, abstain_reason=%s,
-                          model_profile=%s, first_progress_ms=%s, first_content_ms=%s, duration_ms=%s
+                          model_profile=%s, policy_version=%s, policy_action=%s, trace=%s,
+                          first_progress_ms=%s, first_content_ms=%s, duration_ms=%s
                    FROM app.conversations c WHERE r.conversation_id=c.conversation_id
                    AND r.run_id=%s AND c.user_id=%s AND r.execution='running'""",
                 (
                     answer.status,
                     answer.reason,
                     answer.model_profile,
+                    answer.policy_version,
+                    answer.policy_action,
+                    Jsonb(answer.trace.model_dump()) if answer.trace is not None else None,
                     progress,
                     first_content,
                     (perf_counter() - start) * 1000,
@@ -660,7 +668,8 @@ def get_run(request: Request, user: Owner, run_id: UUID) -> RunInfo:
     with pool.connection() as db:
         row = db.execute(
             """SELECT r.run_id, r.request_id, r.execution, r.status, r.abstain_reason,
-                      r.model_profile, r.as_of, r.release_id, r.first_progress_ms,
+                      r.model_profile, r.as_of, r.release_id, r.policy_version,
+                      r.policy_action, r.trace, r.first_progress_ms,
                       r.first_content_ms, r.duration_ms
                FROM app.runs r JOIN app.conversations c USING (conversation_id)
                WHERE c.user_id=%s AND r.run_id=%s""",

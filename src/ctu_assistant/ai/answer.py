@@ -1,4 +1,4 @@
-"""Grounded answer generation, H1 mandatory verification, and system Citation assembly."""
+"""Grounded answer generation, H1 mandatory verification, missing-ref notes, and Citations."""
 
 from __future__ import annotations
 
@@ -10,7 +10,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import date
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
 from ctu_assistant.models import ChatMessage, ChatModelPort
 
@@ -23,8 +23,15 @@ from .public import (
     Claim,
     GraphRelease,
 )
-from .retrieval import Budget, EvidenceItem, Retriever, SourceUnavailableError
-from .rules import ClaimSignal, PolicySignals, SupportStatus, decide
+from .retrieval import (
+    Budget,
+    BudgetExceededError,
+    EvidenceItem,
+    ExternalRef,
+    Retriever,
+    SourceUnavailableError,
+)
+from .rules import ClaimSignal, Decision, PolicySignals, SourceGap, SupportStatus, decide
 
 EXACT_PROFILE = "ctu-exact-v1"
 
@@ -34,6 +41,8 @@ ANSWER_SYSTEM = (
     "Chỉ trả lời ngắn gọn dựa trên các căn cứ được cung cấp; không suy diễn thêm ngoài nguyên văn. "
     "Mỗi nhận định (claim) bắt buộc gắn đúng evidence_refs là version_id từ danh sách căn cứ. "
     "Giữ chính xác mọi số liệu, định mức, thời hạn và ngày tháng như trong nguyên văn. "
+    "Nếu phần nào của câu hỏi còn thiếu căn cứ hoặc cần lần theo dẫn chiếu, ghi vào danh sách gaps "
+    "kèm retrieval_target (nếu còn hướng tìm) thay vì suy diễn. "
     "Chỉ trả về JSON hợp lệ đúng schema."
 )
 
@@ -72,10 +81,25 @@ class DraftClaim(BaseModel):
     evidence_refs: list[str] = Field(min_length=1, max_length=8)
 
 
+class EvidenceGap(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+    gap_id: str = Field(min_length=1, max_length=32, pattern=r"^[A-Za-z0-9_-]+$")
+    description: str = Field(min_length=1, max_length=500, pattern=r"\S")
+    source_gap: SourceGap | None = None
+    retrieval_target: str | None = Field(default=None, max_length=256)
+
+
 class GeneratedDraft(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
-    claims: list[DraftClaim] = Field(min_length=1, max_length=8)
+    claims: list[DraftClaim] = Field(default_factory=list, max_length=8)
+    gaps: list[EvidenceGap] = Field(default_factory=list, max_length=8)
     answer_text: str | None = Field(default=None, max_length=3000)
+
+    @model_validator(mode="after")
+    def _require_claim_or_gap(self) -> GeneratedDraft:
+        if not self.claims and not self.gaps:
+            raise ValueError("GeneratedDraft requires at least one claim or one evidence gap.")
+        return self
 
 
 class ClaimVerdict(BaseModel):
@@ -96,6 +120,8 @@ class VerifiedResult:
     text: str
     claims: tuple[Claim, ...]
     citations: tuple[Citation, ...]
+    claim_signals: tuple[ClaimSignal, ...] = ()
+    policy_decision: Decision | None = None
     failure_reason: str | None = None
 
 
@@ -118,6 +144,40 @@ def build_exact_draft(evidence: EvidenceItem) -> GeneratedDraft:
 def render_exact_text(evidence: EvidenceItem) -> str:
     doc_label = evidence.doc_number or evidence.doc_title
     return f"Nguyên văn {evidence.unit_path} ({doc_label}):\n{evidence.quote}"
+
+
+def format_external_references(
+    refs: Sequence[ExternalRef],
+    *,
+    advice: str = "Anh/Chị vui lòng tra cứu bản chính thức.",
+) -> str:
+    """Render system-verified graph references only (AI_PIPELINE §6.6); never LLM-authored."""
+    lines: list[str] = []
+    for ref in refs:
+        src_doc = ref.source_doc_number or ref.source_doc_title
+        if ref.status == "MISSING_DOCUMENT":
+            target_parts = [
+                part
+                for part in (
+                    ref.target_unit_location,
+                    ref.target_doc_number,
+                    f"({ref.target_doc_title})" if ref.target_doc_title else None,
+                )
+                if part
+            ]
+            target_label = " ".join(target_parts) or "văn bản được dẫn chiếu"
+            lines.append(
+                f"{ref.source_unit_path} ({src_doc}) dẫn chiếu {target_label}, "
+                "nhưng văn bản được dẫn chiếu chưa có trong Graph Release hiện hành. "
+                f"Trợ lý không suy diễn nội dung đích; {advice}"
+            )
+        else:
+            ref_detail = f' ("{ref.reference_text}")' if ref.reference_text else ""
+            lines.append(
+                f"{ref.source_unit_path} ({src_doc}) có dẫn chiếu chưa xác định được văn bản hoặc "
+                f"điều khoản đích{ref_detail}. Trợ lý không suy diễn nội dung đích; {advice}"
+            )
+    return "\n".join(lines)
 
 
 def _extract_dates(text: str) -> tuple[set[str], str]:
@@ -217,15 +277,19 @@ async def generate_short_draft(
     budget: Budget,
     model_timeout: float,
     feedback: str | None = None,
+    external_refs: Sequence[ExternalRef] = (),
 ) -> GeneratedDraft:
     payload: dict[str, object] = {
         "question": question,
         "as_of": as_of.isoformat(),
         "evidence": [
             {
+                "unit_id": ev.unit_id,
                 "version_id": ev.version_id,
                 "document_number": ev.doc_number,
                 "document_title": ev.doc_title,
+                "chapter": ev.chapter,
+                "parent_article": ev.parent_article,
                 "unit_path": ev.unit_path,
                 "valid_from": ev.valid_from,
                 "valid_to": ev.valid_to,
@@ -234,6 +298,19 @@ async def generate_short_draft(
             for ev in evidences
         ],
     }
+    if external_refs:
+        payload["external_references"] = [
+            {
+                "source_unit_path": ref.source_unit_path,
+                "source_doc_number": ref.source_doc_number,
+                "status": ref.status,
+                "target_doc_number": ref.target_doc_number,
+                "target_doc_title": ref.target_doc_title,
+                "target_unit_location": ref.target_unit_location,
+                "reference_text": ref.reference_text,
+            }
+            for ref in external_refs
+        ]
     if feedback:
         payload["verification_feedback"] = feedback
 
@@ -243,17 +320,25 @@ async def generate_short_draft(
         ChatMessage(role="user", content=json.dumps(payload, ensure_ascii=False)),
     )
     for attempt in range(2):
+        remaining = model_timeout
         try:
-            budget.consume_model(*(message.content for message in messages))
-            async with asyncio.timeout(min(model_timeout, budget.remaining_seconds())):
-                raw = await model.structured(
-                    "answer", messages, schema, max_tokens=budget.max_output_tokens
-                )
+            out_tokens = budget.consume_model(
+                *(message.content for message in messages),
+                max_output_tokens=budget.max_output_tokens,
+            )
+            remaining = budget.remaining_seconds()
+            async with asyncio.timeout(min(model_timeout, remaining)):
+                raw = await model.structured("answer", messages, schema, max_tokens=out_tokens)
             if isinstance(raw, str):
                 return GeneratedDraft.model_validate_json(raw)
             return GeneratedDraft.model_validate(raw)
-        except asyncio.CancelledError:
+        except (asyncio.CancelledError, BudgetExceededError):
             raise
+        except TimeoutError as exc:
+            if remaining <= model_timeout:
+                raise budget.expire_deadline() from exc
+            budget.remaining_seconds()
+            raise GeneratorUnavailableError("generator_failed") from exc
         except ValidationError as exc:
             if attempt == 1:
                 raise GeneratorUnavailableError("invalid_draft_schema") from exc
@@ -296,10 +381,15 @@ async def _run_semantic_verifier(
         ChatMessage(role="user", content=json.dumps(payload, ensure_ascii=False)),
     )
     for attempt in range(2):
+        remaining = model_timeout
         try:
-            budget.consume_model(*(message.content for message in messages))
-            async with asyncio.timeout(min(model_timeout, budget.remaining_seconds())):
-                raw = await model.structured("verifier", messages, schema, max_tokens=256)
+            out_tokens = budget.consume_model(
+                *(message.content for message in messages),
+                max_output_tokens=min(256, budget.max_output_tokens),
+            )
+            remaining = budget.remaining_seconds()
+            async with asyncio.timeout(min(model_timeout, remaining)):
+                raw = await model.structured("verifier", messages, schema, max_tokens=out_tokens)
             report = (
                 VerificationReport.model_validate_json(raw)
                 if isinstance(raw, str)
@@ -310,6 +400,16 @@ async def _run_semantic_verifier(
                 raise ValidationError.from_exception_data("VerificationReport", [])
             return by_id
         except asyncio.CancelledError:
+            raise
+        except TimeoutError as exc:
+            if remaining <= model_timeout:
+                raise budget.expire_deadline() from exc
+            budget.remaining_seconds()
+            raise VerifierUnavailableError("verifier_failed") from exc
+        except BudgetExceededError as exc:
+            # Oversized generated claim failing mandatory verifier stays fail-closed UNAVAILABLE (Ticket 11).
+            if exc.reason == "max_context_tokens":
+                raise VerifierUnavailableError("verifier_context_exceeded") from exc
             raise
         except ValidationError as exc:
             if attempt == 1:
@@ -324,12 +424,12 @@ def _build_citations(
 ) -> tuple[Citation, ...]:
     citations: list[Citation] = []
     for claim in claims:
-        seen_refs: set[str] = set()
+        seen_units: set[str] = set()
         for ref in claim.evidence_refs:
-            if ref in seen_refs:
-                continue
-            seen_refs.add(ref)
             ev, _ = readback[ref]
+            if ev.unit_id in seen_units:
+                continue
+            seen_units.add(ev.unit_id)
             citations.append(
                 Citation(
                     claim_id=claim.claim_id,
@@ -341,6 +441,8 @@ def _build_citations(
                     ),
                     unit_id=ev.unit_id,
                     unit_path=ev.unit_path,
+                    chapter=ev.chapter,
+                    parent_article=ev.parent_article,
                     version=CitationVersion(
                         version_id=ev.version_id,
                         valid_from=ev.valid_from,
@@ -372,18 +474,19 @@ async def verify_draft(
     model_timeout: float,
     exact_verbatim: bool = False,
 ) -> VerifiedResult:
-    """Run H1 full verification: source read-back, validity at as_of, numbers/dates, semantic support."""
-    # 1. Structural checks: unique claim IDs and full answer coverage.
+    """Run H1 full verification on all asserted claims: read-back, validity, numbers/dates, semantic support."""
+    if not draft.claims:
+        return VerifiedResult(True, "", (), (), claim_signals=())
+
     claim_ids = [c.claim_id for c in draft.claims]
     if len(set(claim_ids)) != len(claim_ids) or not _check_answer_coverage(draft):
-        return VerifiedResult(False, "", (), (), "unmapped_content")
+        return VerifiedResult(False, "", (), (), failure_reason="unmapped_content")
 
     all_refs = tuple(dict.fromkeys(ref for c in draft.claims for ref in c.evidence_refs))
     candidates = {item.version_id: item for item in evidences}
     if set(all_refs) - candidates.keys():
-        return VerifiedResult(False, "", (), (), "unknown_evidence_ref")
+        return VerifiedResult(False, "", (), (), failure_reason="unknown_evidence_ref")
 
-    # 2. Read back every referenced version directly from the pinned Neo4j release.
     readback = await retriever.read_versions(
         release, version_ids=all_refs, as_of=as_of, budget=budget
     )
@@ -391,22 +494,20 @@ async def verify_draft(
     if any(ref not in readback or readback[ref][0] != candidates[ref] for ref in all_refs):
         raise SourceUnavailableError("inconsistent_readback")
 
-    # Stop the entire draft on the first deterministic failure. No partial output in P2.
     if any(not active for _, active in readback.values()):
-        return VerifiedResult(False, "", (), (), "wrong_version")
+        return VerifiedResult(False, "", (), (), failure_reason="wrong_version")
     for claim in draft.claims:
         sources = [readback[ref][0] for ref in claim.evidence_refs]
         if not check_numbers_and_dates(claim.text, sources):
-            return VerifiedResult(False, "", (), (), "number_or_date_mismatch")
+            return VerifiedResult(False, "", (), (), failure_reason="number_or_date_mismatch")
 
-    # A verbatim quote is entailed by identity. All generated claims need the semantic verifier.
     if exact_verbatim:
         if (
             len(draft.claims) != 1
             or len(all_refs) != 1
             or draft.claims[0].text != readback[all_refs[0]][0].quote
         ):
-            return VerifiedResult(False, "", (), (), "quote_mismatch")
+            return VerifiedResult(False, "", (), (), failure_reason="quote_mismatch")
         statuses: dict[str, SupportStatus] = {claim_ids[0]: "SUPPORTED"}
     else:
         verdicts = await _run_semantic_verifier(
@@ -418,10 +519,18 @@ async def verify_draft(
         ClaimSignal(key, statuses[key], rules_passed=True, citations_passed=True)
         for key in claim_ids
     )
-    if decide(PolicySignals(claims=signals)).action != "ANSWER":
-        return VerifiedResult(False, "", (), (), "semantic_unsupported")
+    decision = decide(PolicySignals(claims=signals))
+    if decision.action != "ANSWER":
+        return VerifiedResult(
+            False,
+            "",
+            (),
+            (),
+            claim_signals=signals,
+            policy_decision=decision,
+            failure_reason="semantic_unsupported",
+        )
 
-    # Assemble verified Claims and system-built Citations from read-back evidence.
     verified_claims = tuple(
         Claim(
             claim_id=c.claim_id,
@@ -436,4 +545,11 @@ async def verify_draft(
         final_text = render_exact_text(readback[draft.claims[0].evidence_refs[0]][0])
     else:
         final_text = "\n".join(c.text for c in verified_claims)
-    return VerifiedResult(True, final_text, verified_claims, citations)
+    return VerifiedResult(
+        True,
+        final_text,
+        verified_claims,
+        citations,
+        claim_signals=signals,
+        policy_decision=decision,
+    )
