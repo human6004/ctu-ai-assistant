@@ -59,3 +59,5 @@ Giữ cách bật tắt ở PROPOSED. Dùng dữ liệu tổng hợp, không dù
 ### Review độc lập trước merge
 
 Standards và Spec chạy song song, không có Blocking. Đã chuyển việc nhả `draining` vào registry, làm rõ 409 khi đích bận, bổ sung mã lỗi trong API_DESIGN, thêm kiểm thử release thiếu `graph_hash` và quyền Builder. Ghi K-21 về thời gian rollback, không đổi R1'. Chạy lại: pytest 281/281 trong 665 giây, Ticket 10 là 10/10, rollback 19,06 giây. Ruff, mypy strict, ESLint, OpenAPI, SDK, Vite và Node 21/21 qua. [Chi tiết](../evidence/10/README.md#review-độc-lập).
+
+Hậu kiểm sau squash merge #32: CI push trên master lỗi 5 ca cuối của `test_release.py` vì 429. Fixture `web` của Builder dùng hạn mức mặc định 120 yêu cầu mỗi IP mỗi phút, dùng chung cho cả module, nên runner CI nhanh hơn máy thử chạm hạn mức. Nâng hạn mức trong fixture như `tests/fakes/service.py`, hạn mức thật vẫn kiểm ở `tests/api/test_identity.py`. Builder 86/86 trên máy thử.
