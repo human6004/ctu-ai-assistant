@@ -95,6 +95,53 @@ def map_relations(
                 target = units[version] if version else None
             kind = LINKS.get(label)
             effect = EFFECTS.get(label)
+            if (
+                fragment
+                and kind == "CITES"
+                and rel.verified
+                and not target
+                and (rel.external_number or rel.external_title or rel.unresolved)
+            ):
+                if (
+                    rel.reference_text
+                    and rel.reference_text not in plan.nodes[fragment]["props"]["text"]
+                ):
+                    plan.pending.append(
+                        {
+                            "record": record,
+                            "position": pos,
+                            "source_label": label,
+                            "fragment": fragment,
+                            "scope": "UNDETERMINED",
+                            "reason": "unverified_reference",
+                            "target": None,
+                            "verification_status": "PENDING",
+                        }
+                    )
+                    continue
+                status = "UNRESOLVED" if rel.unresolved else "MISSING_DOCUMENT"
+                ref_node = plan.node(
+                    "ExternalReference",
+                    [
+                        ids[doc.key],
+                        source,
+                        status,
+                        rel.external_number,
+                        rel.external_title,
+                        rel.location,
+                        rel.reference_text,
+                    ],
+                    record,
+                    status=status,
+                    document_number=rel.external_number,
+                    document_title=rel.external_title,
+                    unit_location=rel.location,
+                    reference_text=rel.reference_text,
+                )
+                plan.link(ref_node, "SOURCED_FROM", fragment)
+                start_node = plan.versions.get((doc.key, source), ids[doc.key])
+                plan.link(start_node, "CITES", ref_node, source_label=label, fragment=fragment)
+                continue
             if label == "Sửa đổi bổ sung" and rel.effect in ("AMEND", "SUPPLEMENT"):
                 effect = rel.effect
             if (label.endswith(" một phần") and not version) or (

@@ -121,6 +121,7 @@ class Unit(BaseModel):
     location: Text
     key: Text | None = None
     number: Text | None = None
+    parent: Text | None = None
     offset: int | None = Field(default=None, ge=0, strict=True)
     amends: Amendment | None = None
 
@@ -133,6 +134,10 @@ class Relation(Sourced):
     content_verified: StrictBool = False
     effect: Text | None = None
     before: LegalDate | None = None
+    external_number: Text | None = None
+    external_title: Text | None = None
+    unresolved: StrictBool = False
+    reference_text: Text | None = None
 
 
 class Document(BaseModel):

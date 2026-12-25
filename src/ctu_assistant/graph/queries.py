@@ -1,8 +1,27 @@
 """Registered read-only competency and retrieval queries."""
 
+from collections.abc import Sequence
 from typing import Any
 
 from neo4j import READ_ACCESS, Driver, ManagedTransaction, RoutingControl, unit_of_work
+
+TRAVERSAL_ALLOWLIST_VERSION = "1"
+TRAVERSAL_ALLOWLIST: frozenset[str] = frozenset(
+    {
+        "CITES",
+        "BASED_ON",
+        "GUIDES",
+        "PROMULGATES",
+        "EFFECT_TARGET",
+    }
+)
+DEFAULT_TRAVERSAL_RELATIONS: tuple[str, ...] = (
+    "CITES",
+    "BASED_ON",
+    "GUIDES",
+    "PROMULGATES",
+    "EFFECT_TARGET",
+)
 
 
 def active(alias: str) -> str:
@@ -137,6 +156,24 @@ VERSION_ACTIVE = f"""
 EVIDENCE_RETURN = """
     OPTIONAL MATCH (v)-[:SOURCED_FROM]->(f:SourceFragment)-[:IN_FILE]->(sf:SourceFile)
     WHERE f.release_id = $release_id AND sf.release_id = $release_id
+    OPTIONAL MATCH (p1:LegalUnit)-[:HAS_CHILD]->(u)
+    WHERE p1.release_id = $release_id
+    OPTIONAL MATCH (p1)-[:HAS_VERSION]->(p1v:LegalUnitVersion)
+    WHERE p1v.release_id = $release_id
+      AND p1v.effective_from <= $as_of
+      AND (p1v.effective_to IS NULL OR $as_of < p1v.effective_to)
+    OPTIONAL MATCH (p2:LegalUnit)-[:HAS_CHILD]->(p1)
+    WHERE p2.release_id = $release_id
+    OPTIONAL MATCH (p2)-[:HAS_VERSION]->(p2v:LegalUnitVersion)
+    WHERE p2v.release_id = $release_id
+      AND p2v.effective_from <= $as_of
+      AND (p2v.effective_to IS NULL OR $as_of < p2v.effective_to)
+    OPTIONAL MATCH (p3:LegalUnit)-[:HAS_CHILD]->(p2)
+    WHERE p3.release_id = $release_id
+    OPTIONAL MATCH (p3)-[:HAS_VERSION]->(p3v:LegalUnitVersion)
+    WHERE p3v.release_id = $release_id
+      AND p3v.effective_from <= $as_of
+      AND (p3v.effective_to IS NULL OR $as_of < p3v.effective_to)
     RETURN d.id AS doc_id,
            d.number AS doc_number,
            d.title AS doc_title,
@@ -153,7 +190,16 @@ EVIDENCE_RETURN = """
            f.page AS page,
            f.offset AS offset,
            f.length AS length,
-           sf.sha256 AS source_sha256
+           sf.sha256 AS source_sha256,
+           p1.kind AS parent_kind,
+           p1v.label AS parent_label,
+           p1v.text AS parent_text,
+           p2.kind AS grandparent_kind,
+           p2v.label AS grandparent_label,
+           p2v.text AS grandparent_text,
+           p3.kind AS great_grandparent_kind,
+           p3v.label AS great_grandparent_label,
+           p3v.text AS great_grandparent_text
 """
 
 
@@ -192,6 +238,175 @@ RETRIEVAL_QUERIES = {
           AND matched.release_id = $release_id
         RETURN u.id AS unit_id, matched.id AS matched_version_id, score
         ORDER BY score DESC, u.id ASC
+    """,
+    "exact_candidates": """
+        MATCH (d:LegalDocument)-[:HAS_UNIT]->(u:LegalUnit)-[:HAS_VERSION]->(v:LegalUnitVersion)
+        WHERE d.release_id = $release_id
+          AND u.release_id = $release_id
+          AND v.release_id = $release_id
+        OPTIONAL MATCH (prom:LegalDocument)-[:PROMULGATES]->(d)
+        WHERE prom.release_id = $release_id
+        WITH d, u, v, prom,
+             (size($document_numbers) > 0 AND (
+                 toLower(coalesce(d.number, '')) IN $document_numbers
+                 OR (
+                     d.number IS NULL
+                     AND prom IS NOT NULL
+                     AND toLower(coalesce(prom.number, '')) IN $document_numbers
+                 )
+             )) AS doc_match,
+             (size($unit_labels) > 0
+              AND toLower(trim(coalesce(v.label, ''))) IN $unit_labels) AS label_match
+        WHERE (size($document_numbers) > 0 AND size($unit_labels) > 0 AND doc_match AND label_match)
+           OR (size($document_numbers) > 0 AND size($unit_labels) = 0 AND doc_match)
+           OR (size($document_numbers) = 0 AND size($unit_labels) > 0 AND label_match)
+        RETURN u.id AS unit_id,
+               v.id AS matched_version_id,
+               (CASE WHEN doc_match AND label_match THEN 2.0 ELSE 1.0 END) AS score
+        ORDER BY score DESC, v.effective_from DESC, u.id ASC
+        LIMIT $top_k
+    """,
+    "fulltext_search": """
+        CALL db.index.fulltext.queryNodes('unit_text', $query)
+        YIELD node AS matched, score
+        MATCH (d:LegalDocument)-[:HAS_UNIT]->(u:LegalUnit)-[:HAS_VERSION]->(matched)
+        WHERE d.release_id = $release_id
+          AND u.release_id = $release_id
+          AND matched.release_id = $release_id
+        RETURN u.id AS unit_id, matched.id AS matched_version_id, score
+        ORDER BY score DESC, u.id ASC
+        LIMIT $top_k
+    """,
+    "traverse_one_hop": """
+        MATCH (seed_d:LegalDocument)-[:HAS_UNIT]->(seed_u:LegalUnit)
+        WHERE seed_u.id IN $seed_unit_ids
+          AND seed_d.release_id = $release_id
+          AND seed_u.release_id = $release_id
+        CALL (seed_d, seed_u) {
+            MATCH (seed_u)-[:HAS_VERSION]->(sv:LegalUnitVersion)-[r:CITES]->(tu:LegalUnit)
+            WHERE 'CITES' IN $relations
+              AND sv.release_id = $release_id
+              AND r.release_id = $release_id
+              AND tu.release_id = $release_id
+            RETURN tu AS target_u, 'CITES' AS rel_type, 3.0 AS priority
+            UNION
+            MATCH (seed_d)-[r:CITES]->(td:LegalDocument)-[:HAS_UNIT]->(tu:LegalUnit)
+            WHERE 'CITES' IN $relations
+              AND r.release_id = $release_id
+              AND td.release_id = $release_id
+              AND tu.release_id = $release_id
+            RETURN tu AS target_u, 'CITES' AS rel_type, 2.0 AS priority
+            UNION
+            MATCH (seed_d)-[r:BASED_ON]->(td:LegalDocument)-[:HAS_UNIT]->(tu:LegalUnit)
+            WHERE 'BASED_ON' IN $relations
+              AND r.release_id = $release_id
+              AND td.release_id = $release_id
+              AND tu.release_id = $release_id
+            RETURN tu AS target_u, 'BASED_ON' AS rel_type, 1.5 AS priority
+            UNION
+            MATCH (seed_d)-[r:GUIDES]-(td:LegalDocument)-[:HAS_UNIT]->(tu:LegalUnit)
+            WHERE 'GUIDES' IN $relations
+              AND r.release_id = $release_id
+              AND td.release_id = $release_id
+              AND tu.release_id = $release_id
+            RETURN tu AS target_u, 'GUIDES' AS rel_type, 1.5 AS priority
+            UNION
+            MATCH (seed_d)-[r:GUIDES]->(tu:LegalUnit)
+            WHERE 'GUIDES' IN $relations
+              AND r.release_id = $release_id
+              AND tu.release_id = $release_id
+            RETURN tu AS target_u, 'GUIDES' AS rel_type, 2.0 AS priority
+            UNION
+            MATCH (td:LegalDocument)-[r:GUIDES]->(seed_u)
+            WHERE 'GUIDES' IN $relations
+              AND r.release_id = $release_id
+              AND td.release_id = $release_id
+            MATCH (td)-[:HAS_UNIT]->(tu:LegalUnit)
+            WHERE tu.release_id = $release_id
+            RETURN tu AS target_u, 'GUIDES' AS rel_type, 1.5 AS priority
+            UNION
+            MATCH (seed_d)-[r:PROMULGATES]-(td:LegalDocument)-[:HAS_UNIT]->(tu:LegalUnit)
+            WHERE 'PROMULGATES' IN $relations
+              AND r.release_id = $release_id
+              AND td.release_id = $release_id
+              AND tu.release_id = $release_id
+            RETURN tu AS target_u, 'PROMULGATES' AS rel_type, 1.5 AS priority
+            UNION
+            MATCH (e:LegalEffect {verification_status: 'VERIFIED'})-[:TARGETS]->(seed_u)
+            WHERE 'EFFECT_TARGET' IN $relations
+              AND e.release_id = $release_id
+            MATCH (cd:LegalDocument)-[:CAUSES]->(e)
+            WHERE cd.release_id = $release_id
+            MATCH (cd)-[:HAS_UNIT]->(tu:LegalUnit)
+            WHERE tu.release_id = $release_id
+            RETURN tu AS target_u, 'EFFECT_TARGET' AS rel_type, 2.0 AS priority
+            UNION
+            MATCH (seed_d)-[:CAUSES]->(e:LegalEffect {verification_status: 'VERIFIED'})
+                  -[:TARGETS]->(tu:LegalUnit)
+            WHERE 'EFFECT_TARGET' IN $relations
+              AND e.release_id = $release_id
+              AND tu.release_id = $release_id
+            RETURN tu AS target_u, 'EFFECT_TARGET' AS rel_type, 2.0 AS priority
+            UNION
+            MATCH (e:LegalEffect {verification_status: 'VERIFIED'})-[:TARGETS]->(seed_d)
+            WHERE 'EFFECT_TARGET' IN $relations
+              AND e.release_id = $release_id
+            MATCH (cd:LegalDocument)-[:CAUSES]->(e)
+            WHERE cd.release_id = $release_id
+            MATCH (cd)-[:HAS_UNIT]->(tu:LegalUnit)
+            WHERE tu.release_id = $release_id
+            RETURN tu AS target_u, 'EFFECT_TARGET' AS rel_type, 1.5 AS priority
+            UNION
+            MATCH (seed_d)-[:CAUSES]->(e:LegalEffect {verification_status: 'VERIFIED'})
+                  -[:TARGETS]->(td:LegalDocument)-[:HAS_UNIT]->(tu:LegalUnit)
+            WHERE 'EFFECT_TARGET' IN $relations
+              AND e.release_id = $release_id
+              AND td.release_id = $release_id
+              AND tu.release_id = $release_id
+            RETURN tu AS target_u, 'EFFECT_TARGET' AS rel_type, 1.5 AS priority
+        }
+        WITH seed_u, target_u, rel_type, max(priority) AS score
+        WHERE target_u.id <> seed_u.id
+        WITH target_u, rel_type, score
+        ORDER BY score DESC, rel_type ASC
+        WITH target_u, collect(rel_type)[0] AS rel_type, max(score) AS score
+        MATCH (target_u)-[:HAS_VERSION]->(tv:LegalUnitVersion)
+        WHERE tv.release_id = $release_id
+        WITH target_u, rel_type, score, tv
+        ORDER BY score DESC, tv.effective_from DESC, target_u.id ASC
+        WITH target_u, rel_type, score, collect(tv.id)[0] AS matched_version_id
+        RETURN target_u.id AS unit_id,
+               matched_version_id,
+               rel_type,
+               score
+        ORDER BY score DESC, unit_id ASC
+        LIMIT $limit
+    """,
+    "read_external_references": f"""
+        MATCH (d:LegalDocument)-[:HAS_UNIT]->(u:LegalUnit)-[:HAS_VERSION]->(v:LegalUnitVersion)
+              -[r:CITES]->(ref:ExternalReference)
+        WHERE u.id IN $unit_ids
+          AND d.release_id = $release_id
+          AND u.release_id = $release_id
+          AND v.release_id = $release_id
+          AND r.release_id = $release_id
+          AND ref.release_id = $release_id
+          AND {VERSION_ACTIVE}
+        OPTIONAL MATCH (prom:LegalDocument)-[:PROMULGATES]->(d)
+        WHERE prom.release_id = $release_id
+        RETURN d.id AS source_doc_id,
+               coalesce(d.number, prom.number) AS source_doc_number,
+               d.title AS source_doc_title,
+               u.id AS source_unit_id,
+               v.label AS source_unit_path,
+               v.id AS source_version_id,
+               ref.id AS ref_id,
+               ref.status AS ref_status,
+               ref.document_number AS target_doc_number,
+               ref.document_title AS target_doc_title,
+               ref.unit_location AS target_unit_location,
+               ref.reference_text AS reference_text
+        ORDER BY v.id ASC, ref.id ASC
     """,
     "read_unit_evidence": f"""
         MATCH (d:LegalDocument)-[:HAS_UNIT]->(u:LegalUnit)-[:HAS_VERSION]->(v:LegalUnitVersion)
@@ -271,6 +486,102 @@ def vector_search(
         driver,
         "vector_search",
         {"release_id": release_id, "vector": vector, "top_k": top_k},
+        timeout=timeout,
+    )
+
+
+def exact_candidates(
+    driver: Driver,
+    *,
+    release_id: str,
+    document_numbers: Sequence[str],
+    unit_labels: Sequence[str],
+    top_k: int = 5,
+    timeout: float = 10.0,
+) -> list[dict[str, Any]]:
+    docs = [d.strip().casefold() for d in document_numbers if d.strip()]
+    labels = [label.strip().casefold() for label in unit_labels if label.strip()]
+    if not docs and not labels:
+        return []
+    return _run_read(
+        driver,
+        "exact_candidates",
+        {
+            "release_id": release_id,
+            "document_numbers": docs,
+            "unit_labels": labels,
+            "top_k": top_k,
+        },
+        timeout=timeout,
+    )
+
+
+def fulltext_search(
+    driver: Driver,
+    *,
+    release_id: str,
+    query: str,
+    top_k: int = 5,
+    timeout: float = 10.0,
+) -> list[dict[str, Any]]:
+    cleaned = query.strip()
+    if not cleaned:
+        return []
+    return _run_read(
+        driver,
+        "fulltext_search",
+        {"release_id": release_id, "query": cleaned, "top_k": top_k},
+        timeout=timeout,
+    )
+
+
+def traverse_one_hop(
+    driver: Driver,
+    *,
+    release_id: str,
+    seed_unit_ids: Sequence[str],
+    relations: Sequence[str] = DEFAULT_TRAVERSAL_RELATIONS,
+    depth: int = 1,
+    max_depth: int = 1,
+    limit: int = 5,
+    timeout: float = 10.0,
+) -> list[dict[str, Any]]:
+    if depth < 1 or depth > max_depth:
+        raise ValueError("Traversal depth exceeds allowed max_graph_depth.")
+    disallowed = [rel for rel in relations if rel not in TRAVERSAL_ALLOWLIST]
+    if disallowed:
+        raise ValueError(f"Relations outside traversal allowlist: {disallowed}")
+    seeds = list(dict.fromkeys(seed_unit_ids))
+    if not seeds or not relations:
+        return []
+    return _run_read(
+        driver,
+        "traverse_one_hop",
+        {
+            "release_id": release_id,
+            "seed_unit_ids": seeds,
+            "relations": list(dict.fromkeys(relations)),
+            "limit": limit,
+        },
+        timeout=timeout,
+    )
+
+
+def read_external_references(
+    driver: Driver,
+    *,
+    release_id: str,
+    unit_ids: Sequence[str],
+    as_of: str,
+    timeout: float = 10.0,
+) -> list[dict[str, Any]]:
+    ids = list(dict.fromkeys(unit_ids))
+    if not ids:
+        return []
+    return _run_read(
+        driver,
+        "read_external_references",
+        {"release_id": release_id, "unit_ids": ids, "as_of": as_of},
         timeout=timeout,
     )
 

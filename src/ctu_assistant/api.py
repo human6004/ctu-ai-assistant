@@ -26,11 +26,12 @@ from starlette.exceptions import HTTPException
 from starlette.middleware.base import RequestResponseEndpoint
 from starlette.middleware.cors import CORSMiddleware
 
+from ctu_assistant.ai.retrieval import BudgetConfig, RetrievalConfig
 from ctu_assistant.ai.runtime import DEFAULT_MODEL_TIMEOUT, Runtime
 from ctu_assistant.backend import accounts, conversations, identity, operations, releases
 from ctu_assistant.backend.events import DEFAULT_HEARTBEAT_SECONDS, Problem
 from ctu_assistant.backend.limits import Limits
-from ctu_assistant.models import ChatModelPort, EmbeddingPort
+from ctu_assistant.models import ChatModelPort, EmbeddingPort, RerankerPort
 
 logger = logging.getLogger("ctu.requests")
 API_PREFIX = "/api/v1"
@@ -109,6 +110,9 @@ def create_app(
     model: ChatModelPort | None = None,
     embeddings: EmbeddingPort | None = None,
     graphs: Mapping[str, Driver] | None = None,
+    reranker: RerankerPort | None = None,
+    retrieval_config: RetrievalConfig | None = None,
+    budget_config: BudgetConfig | None = None,
     event_ttl: int = 30,
     concurrency: int = 1,
     queue_size: int = 4,
@@ -172,6 +176,9 @@ def create_app(
                             model,
                             embeddings=embeddings,
                             graphs=resolved_graphs,
+                            reranker=reranker,
+                            retrieval_config=retrieval_config,
+                            budget_config=budget_config,
                             model_timeout=model_timeout,
                         ),
                         tasks,

@@ -1089,16 +1089,35 @@ export function ChatMain({ controller }: { controller: ChatController }) {
                   )}
                   {controller.observedId === line.run_id && line.execution === "running" &&
                     <small>Đang theo dõi lượt này.</small>}
+                  {line.status === "PARTIAL" && line.role === "assistant" && (
+                    <small className="status-note status-partial">
+                      {line.abstain_reason === "missing_data"
+                        ? "Trả lời một phần · Văn bản được dẫn chiếu chưa có trong dữ liệu hiện hành"
+                        : line.abstain_reason === "unresolved_reference"
+                          ? "Trả lời một phần · Dẫn chiếu chưa xác định được văn bản hoặc điều khoản đích"
+                          : "Trả lời một phần · Còn nội dung chưa đủ căn cứ để kết luận"}
+                    </small>
+                  )}
                   {line.status === "ABSTAINED" && line.role === "assistant" && (
-                    <small>
+                    <small className="status-note">
                       {line.abstain_reason === "out_of_scope"
                         ? "Ngoài phạm vi hỗ trợ"
                         : line.abstain_reason === "needs_planner"
                           ? "Câu hỏi nhiều ý định, cần tách riêng"
-                          : "Chưa đủ căn cứ để kết luận"}
+                          : line.abstain_reason === "missing_data"
+                            ? "Thiếu văn bản được dẫn chiếu trong dữ liệu hiện hành"
+                            : line.abstain_reason === "unresolved_reference"
+                              ? "Dẫn chiếu chưa xác định được văn bản hoặc điều khoản đích"
+                              : "Chưa đủ căn cứ để kết luận"}
                     </small>
                   )}
-                  {line.status === "UNAVAILABLE" && line.role === "assistant" && <small>Nguồn hoặc mô hình chưa sẵn sàng</small>}
+                  {line.status === "UNAVAILABLE" && line.role === "assistant" && (
+                    <small className="status-note status-unavailable">
+                      {line.abstain_reason === "source_unavailable"
+                        ? "Nguồn hoặc mô hình chưa sẵn sàng · Nguồn văn bản không khả dụng"
+                        : "Nguồn hoặc mô hình chưa sẵn sàng"}
+                    </small>
+                  )}
                   {line.execution === "cancelled" && <small>Đã dừng lượt hỏi.</small>}
                   {line.execution === "interrupted" && <small>Lượt hỏi bị gián đoạn khi hệ thống khởi động lại.</small>}
                   {line.execution === "failed" && <small>Không thể hoàn tất lượt hỏi này.</small>}
