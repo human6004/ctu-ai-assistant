@@ -11,6 +11,7 @@ from psycopg.conninfo import make_conninfo
 from testcontainers.community.postgres import PostgresContainer
 
 from ctu_assistant.api import create_app
+from ctu_assistant.backend.limits import Limits
 from ctu_assistant.bootstrap import install
 
 SOURCE = b"CTU06-ONLY-IN-TESTS"
@@ -82,6 +83,8 @@ def web(owner: str) -> Iterator[TestClient]:
         make_conninfo(owner, user="ctu_api", password=API_PASSWORD),
         message_key=token_bytes(32),
         session_key=token_bytes(32),
+        # One IP bucket spans the module. Quotas are covered in tests/api/test_identity.py.
+        limits=Limits(ip_limit=1000, account_limit=1000),
     )
     with TestClient(
         app, base_url=ORIGIN + "/api/v1/", headers={"Origin": ORIGIN, "X-CTU-Client": "web"}
