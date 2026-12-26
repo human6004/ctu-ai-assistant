@@ -96,6 +96,17 @@ def build(root: Path, documents: dict[int, Document]) -> GraphPlan:
         if start_date and end_date and start_date > end_date:
             raise BuildError("reversed_period", record, "effective_to")
         start = start_date.isoformat() if start_date else None
+        doc_extra: dict[str, object] = {}
+        if doc.document_class:
+            doc_extra["document_class"] = doc.document_class
+        if doc.issuer_level:
+            doc_extra["issuer_level"] = doc.issuer_level
+        if doc.issuer_scope:
+            doc_extra["issuer_scope"] = doc.issuer_scope
+        if doc.legal_rank != 0:
+            doc_extra["legal_rank"] = doc.legal_rank
+        if doc.authority_verified and doc.document_class and doc.issuer_level and doc.issuer_scope:
+            doc_extra["authority_verified"] = True
         source_doc = plan.node(
             "LegalDocument",
             document_key(doc),
@@ -110,6 +121,7 @@ def build(root: Path, documents: dict[int, Document]) -> GraphPlan:
             basis=basis,
             effective_from=start,
             effective_to=end_date.isoformat() if end_date else None,
+            **doc_extra,
         )
         doc_ids[doc.key] = source_doc
         org = plan.node("Organization", doc.issuer, record, name=doc.issuer)

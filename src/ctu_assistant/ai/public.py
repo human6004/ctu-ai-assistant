@@ -75,9 +75,14 @@ class RunTrace(BaseModel):
     route_path: str | None = None
     as_of_source: str | None = None
     temporal_rules_version: str | None = None
+    applicability_rules_version: str | None = None
+    conflict_rules_version: str | None = None
+    reasoning_rule_ids: list[str] = Field(default_factory=list)
+    used_assumption_sources: list[str] = Field(default_factory=list)
     channels_used: list[str] = Field(default_factory=list)
     allowlist_version: str | None = None
     fulltext_variant: str | None = None
+    structured_conditions_enabled: bool = False
     reranker_enabled: bool = False
     reranker_used: bool = False
     reranker_fallback: bool = False
@@ -96,8 +101,9 @@ class UserContext:
     user_id: UUID
     org_id: str | None = None
     position: str | None = None
-    # Unverified profile hint. Never use this UUID as a legal org_id.
+    # Unverified profile hints. Never use these as a legal org_id or legal evidence.
     account_unit_id: UUID | None = None
+    account_unit_name: str | None = None
     form_of_address: Literal["Anh/Chị", "Thầy/Cô", "Trung tính"] = "Anh/Chị"
 
 

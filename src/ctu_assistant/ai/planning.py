@@ -530,9 +530,7 @@ async def route_question(
         or len(unique_intents) > 1
         or "multi_part" in unique_intents
         or "comparison" in unique_intents
-        or "entitlement_condition" in unique_intents
         or classification.missing_facts
-        or conditional
     ):
         return RouteDecision(path="needs_planner", classification=classification, source="llm")
 

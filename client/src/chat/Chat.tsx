@@ -26,6 +26,20 @@ const stages: Record<chat.Stage, string> = {
   verifying: "Kiểm tra câu trả lời",
 };
 
+const partialReasons: Record<string, string> = {
+  conflict: "Còn mâu thuẫn giữa các quy định chưa đủ căn cứ để chọn",
+  missing_data: "Văn bản được dẫn chiếu chưa có trong dữ liệu hiện hành",
+  unresolved_reference: "Dẫn chiếu chưa xác định được văn bản hoặc điều khoản đích",
+};
+const abstainReasons: Record<string, string> = {
+  out_of_scope: "Ngoài phạm vi hỗ trợ",
+  needs_planner: "Câu hỏi nhiều ý định, cần tách riêng",
+  conflict: "Có mâu thuẫn giữa các quy định, chưa đủ căn cứ đã xác minh để chọn",
+  missing_fact: "Cần làm rõ thêm dữ kiện để xác định quy định áp dụng",
+  missing_data: "Thiếu văn bản được dẫn chiếu trong dữ liệu hiện hành",
+  unresolved_reference: "Dẫn chiếu chưa xác định được văn bản hoặc điều khoản đích",
+};
+
 export const normalizeTitle = (text: string) => text.trim().replace(/\s+/gu, " ");
 const questionTitle = (question: string) => [...normalizeTitle(question)].slice(0, 64).join("");
 export const titleOf = (item: chat.Conversation) => item.title || "Hội thoại trống";
@@ -1091,26 +1105,12 @@ export function ChatMain({ controller }: { controller: ChatController }) {
                     <small>Đang theo dõi lượt này.</small>}
                   {line.status === "PARTIAL" && line.role === "assistant" && (
                     <small className="status-note status-partial">
-                      {line.abstain_reason === "missing_data"
-                        ? "Trả lời một phần · Văn bản được dẫn chiếu chưa có trong dữ liệu hiện hành"
-                        : line.abstain_reason === "unresolved_reference"
-                          ? "Trả lời một phần · Dẫn chiếu chưa xác định được văn bản hoặc điều khoản đích"
-                          : "Trả lời một phần · Còn nội dung chưa đủ căn cứ để kết luận"}
+                      Trả lời một phần · {partialReasons[line.abstain_reason ?? ""] ?? "Còn nội dung chưa đủ căn cứ để kết luận"}
                     </small>
                   )}
                   {line.status === "ABSTAINED" && line.role === "assistant" && (
                     <small className="status-note">
-                      {line.abstain_reason === "out_of_scope"
-                        ? "Ngoài phạm vi hỗ trợ"
-                        : line.abstain_reason === "needs_planner"
-                          ? "Câu hỏi nhiều ý định, cần tách riêng"
-                          : line.abstain_reason === "missing_fact"
-                            ? "Cần làm rõ thêm mốc thời gian để xác định quy định áp dụng"
-                            : line.abstain_reason === "missing_data"
-                              ? "Thiếu văn bản được dẫn chiếu trong dữ liệu hiện hành"
-                              : line.abstain_reason === "unresolved_reference"
-                                ? "Dẫn chiếu chưa xác định được văn bản hoặc điều khoản đích"
-                                : "Chưa đủ căn cứ để kết luận"}
+                      {abstainReasons[line.abstain_reason ?? ""] ?? "Chưa đủ căn cứ để kết luận"}
                     </small>
                   )}
                   {line.status === "UNAVAILABLE" && line.role === "assistant" && (
