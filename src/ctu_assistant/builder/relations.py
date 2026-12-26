@@ -1,5 +1,6 @@
 """Resolve trial catalog entries only against admitted, source-checked units."""
 
+import json
 from pathlib import Path
 
 from ctu_assistant import files
@@ -335,14 +336,10 @@ def map_organizations(
                     {"record": record, "key": org.key, "reason": "unverified_organization"}
                 )
                 continue
-            node = plan.node(
-                "Organization",
-                ["legal", org.key],
-                record,
-                key=org.key,
-                name=org.name,
-                **period(org),
-            )
+            org_props: dict[str, object] = {"key": org.key, "name": org.name, **period(org)}
+            if org.is_general:
+                org_props["is_general"] = True
+            node = plan.node("Organization", ["legal", org.key], record, **org_props)
             orgs[org.key] = node
             plan.link(node, "SOURCED_FROM", part)
     for record, doc in documents.items():
@@ -351,6 +348,19 @@ def map_organizations(
             if not (part and org.verified and dated(org)):
                 continue
             node = orgs[org.key]
+            if org.parent:
+                if org.parent in orgs:
+                    plan.link(
+                        node,
+                        "BELONGS_TO",
+                        orgs[org.parent],
+                        fragment=part,
+                        effective_from=period(org)["effective_from"],
+                    )
+                else:
+                    plan.pending.append(
+                        {"record": record, "key": org.parent, "reason": "unknown_organization"}
+                    )
             changes = [("RENAMED_TO", org.renamed_from), ("SPLIT_FROM", org.split_from)]
             changes.extend(("MERGED_INTO", k) for k in org.merged_from)
             for kind, key in changes:
@@ -396,9 +406,11 @@ def map_organizations(
             version = plan.versions[doc.key, unit.key]
             if (
                 not app.verified
+                or (app.condition_expr is not None and not app.condition)
                 or (app.condition and app.condition not in unit.text)
                 or (app.organization and app.organization not in orgs)
             ):
+                plan.nodes[version]["props"]["application_pending"] = True
                 plan.pending.append(
                     {"record": record, "fragment": part, "reason": "unverified_application"}
                 )
@@ -406,18 +418,84 @@ def map_organizations(
             plan.link(version, "HAS_TOPIC", plan.node("Topic", app.topic, record, name=app.topic))
             if app.organization:
                 plan.link(version, "APPLIES_TO", orgs[app.organization], fragment=part)
-            for dimension, name in app.subjects.items():
-                subject = plan.node(
-                    "Subject", [dimension, name], record, dimension=dimension, name=name
+            for dimension, raw_names in app.subjects.items():
+                names = [raw_names] if isinstance(raw_names, str) else raw_names
+                for name in names:
+                    subject = plan.node(
+                        "Subject", [dimension, name], record, dimension=dimension, name=name
+                    )
+                    plan.link(subject, "SOURCED_FROM", part)
+                    plan.link(version, "APPLIES_TO", subject, fragment=part)
+            if app.norm_aspect:
+                plan.nodes[version]["props"]["norm_aspect"] = app.norm_aspect
+            if app.norm_value is not None:
+                plan.nodes[version]["props"]["norm_value"] = app.norm_value
+            if app.delegation_doc or app.delegation_unit:
+                deleg_ver = (
+                    plan.versions.get((app.delegation_doc, app.delegation_unit))
+                    if app.delegation_doc and app.delegation_unit
+                    else None
                 )
-                plan.link(subject, "SOURCED_FROM", part)
-                plan.link(version, "APPLIES_TO", subject, fragment=part)
+                deleg_part = (
+                    parts.get(app.delegation_doc, {}).get(app.delegation_unit)
+                    if app.delegation_doc and app.delegation_unit
+                    else None
+                )
+                if deleg_ver and deleg_part:
+                    plan.link(
+                        version, "DELEGATED_BY", deleg_ver, fragment=deleg_part, verified=True
+                    )
+                else:
+                    plan.pending.append(
+                        {"record": record, "fragment": part, "reason": "unverified_delegation"}
+                    )
+            for comp_ref in app.complementary_to:
+                comp_doc, sep, comp_unit = comp_ref.partition(":")
+                comp_ver = (
+                    plan.versions.get((comp_doc, comp_unit))
+                    if sep
+                    else plan.versions.get((doc.key, comp_ref))
+                )
+                if comp_ver:
+                    plan.link(version, "COMPLEMENTS", comp_ver, fragment=part)
             if app.condition:
+                cond_props: dict[str, object] = {"text": app.condition}
+                if app.condition_expr is not None:
+                    cond_props["expression_json"] = json.dumps(
+                        app.condition_expr, sort_keys=True, ensure_ascii=False
+                    )
                 condition = plan.node(
-                    "ApplicabilityCondition", [version, app.condition], record, text=app.condition
+                    "ApplicabilityCondition", [version, app.condition], record, **cond_props
                 )
                 plan.link(condition, "SOURCED_FROM", part)
                 plan.link(version, "HAS_CONDITION", condition, fragment=part)
+        for pr in doc.precedence_rules:
+            part = parts[doc.key].get(pr.source or "")
+            src_ver = plan.versions.get((doc.key, pr.source or ""))
+            if not (part and src_ver and pr.verified and dated(pr)):
+                plan.pending.append(
+                    {
+                        "record": record,
+                        "rule_id": pr.rule_id,
+                        "reason": "unverified_precedence_rule",
+                    }
+                )
+                continue
+            pr_node = plan.node(
+                "PrecedenceRule",
+                [pr.rule_id, pr.version],
+                record,
+                rule_id=pr.rule_id,
+                version=pr.version,
+                strategy=pr.strategy,
+                description=pr.description,
+                topic=pr.topic,
+                requires_delegation=pr.requires_delegation,
+                verification_status="VERIFIED",
+                **period(pr),
+            )
+            plan.link(pr_node, "SOURCED_FROM", part)
+            plan.link(src_ver, "HAS_PRECEDENCE_RULE", pr_node, fragment=part)
     return orgs
 
 

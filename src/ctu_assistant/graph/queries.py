@@ -464,7 +464,54 @@ RETRIEVAL_QUERIES = {
                 page: f.page,
                 offset: f.offset,
                 length: f.length,
-                source_sha256: sf.sha256
+                source_sha256: sf.sha256,
+                application_pending: coalesce(v.application_pending, false),
+                norm_aspect: v.norm_aspect,
+                norm_value: v.norm_value,
+                topic: [(v)-[:HAS_TOPIC]->(t:Topic) WHERE t.release_id = $release_id | t.name][0],
+                subjects: [
+                    (v)-[sr:APPLIES_TO]->(s:Subject)
+                    WHERE s.release_id = $release_id AND sr.release_id = $release_id | {
+                        dimension: s.dimension,
+                        name: s.name,
+                        fragment_id: sr.fragment,
+                        verified: coalesce(s.verified, true)
+                    }
+                ],
+                organizations: [
+                    (v)-[orr:APPLIES_TO]->(o:Organization)
+                    WHERE o.release_id = $release_id AND orr.release_id = $release_id | {
+                        org_key: coalesce(o.key, o.id),
+                        org_name: o.name,
+                        effective_from: o.effective_from,
+                        effective_to: o.effective_to,
+                        fragment_id: orr.fragment,
+                        verified: coalesce(o.verified, true),
+                        is_general: coalesce(o.is_general, coalesce(o.key, '') = 'CTU')
+                    }
+                ],
+                conditions: [
+                    (v)-[cr:HAS_CONDITION]->(c:ApplicabilityCondition)
+                    WHERE c.release_id = $release_id AND cr.release_id = $release_id | {
+                        condition_id: c.id,
+                        text: c.text,
+                        fragment_id: cr.fragment,
+                        verified: coalesce(c.verified, true),
+                        expression_json: c.expression_json
+                    }
+                ],
+                delegation: [
+                    (v)-[dr:DELEGATED_BY]->(dv:LegalUnitVersion)
+                    WHERE dr.release_id = $release_id AND dv.release_id = $release_id | {
+                        version_id: dv.id,
+                        fragment_id: dr.fragment,
+                        verified: coalesce(dr.verified, false)
+                    }
+                ][0],
+                complementary_version_ids: [
+                    (v)-[cmr:COMPLEMENTS]-(cv:LegalUnitVersion)
+                    WHERE cmr.release_id = $release_id AND cv.release_id = $release_id | cv.id
+                ]
             }) AS versions
         }
         CALL (u, d, prom) {
@@ -529,6 +576,13 @@ RETRIEVAL_QUERIES = {
                d.issued AS doc_issued,
                d.effective_from AS doc_effective_from,
                d.effective_to AS doc_effective_to,
+               coalesce(d.audience, []) AS doc_audience,
+               coalesce(d.document_class, 'ADMINISTRATIVE') AS doc_class,
+               coalesce(d.issuer_level, 'UNIVERSITY') AS doc_issuer_level,
+               coalesce(d.issuer_scope, 'CTU') AS doc_issuer_scope,
+               coalesce(d.legal_rank, 0) AS doc_legal_rank,
+               (coalesce(d.authority_verified, false) AND d.document_class IS NOT NULL
+                AND d.issuer_level IS NOT NULL AND d.issuer_scope IS NOT NULL) AS doc_authority_verified,
                coalesce(d.basis, 'OWN') AS doc_basis,
                (prom IS NULL OR EXISTS {
                    MATCH (d)-[:EFFECTIVE_BY]->(:SourceFragment {release_id: $release_id})
@@ -555,6 +609,57 @@ RETRIEVAL_QUERIES = {
         {EVIDENCE_RETURN},
            {VERSION_ACTIVE} AS active_at_as_of
         ORDER BY v.id ASC
+    """,
+    "read_release_organizations": """
+        MATCH (o:Organization)
+        WHERE o.release_id = $release_id AND o.key IS NOT NULL
+        RETURN o.key AS org_key,
+               o.name AS org_name,
+               o.effective_from AS effective_from,
+               o.effective_to AS effective_to,
+               coalesce(o.is_general, o.key = 'CTU') AS is_general,
+               [
+                   (o)-[b:BELONGS_TO]->(p:Organization)
+                   WHERE b.release_id = $release_id
+                     AND p.release_id = $release_id
+                     AND p.key IS NOT NULL | p.key
+               ] AS parents
+        ORDER BY o.key ASC
+    """,
+    "read_precedence_rules": """
+        MATCH (sv:LegalUnitVersion)-[r:HAS_PRECEDENCE_RULE]->(pr:PrecedenceRule)
+        WHERE sv.release_id = $release_id
+          AND r.release_id = $release_id
+          AND pr.release_id = $release_id
+        MATCH (pr)-[ps:SOURCED_FROM]->(f:SourceFragment)<-[vs:SOURCED_FROM]-(sv)
+        WHERE f.release_id = $release_id AND f.id = r.fragment
+          AND ps.release_id = $release_id AND vs.release_id = $release_id
+        RETURN pr.rule_id AS rule_id,
+               pr.version AS version,
+               pr.release_id AS release_id,
+               pr.strategy AS strategy,
+               pr.topic AS topic,
+               coalesce(pr.requires_delegation, false) AS requires_delegation,
+               pr.description AS description,
+               pr.effective_from AS effective_from,
+               pr.effective_to AS effective_to,
+               coalesce(pr.verification_status, 'PENDING') AS verification_status,
+               sv.id AS source_version_id,
+               f.id AS source_fragment_id
+        ORDER BY pr.rule_id ASC, pr.version ASC
+    """,
+    "read_topic_siblings": """
+        MATCH (d:LegalDocument)-[:HAS_UNIT]->(u:LegalUnit)-[:HAS_VERSION]->(v:LegalUnitVersion)
+              -[:HAS_TOPIC]->(t:Topic)
+        WHERE d.release_id = $release_id
+          AND u.release_id = $release_id
+          AND v.release_id = $release_id
+          AND t.release_id = $release_id
+          AND t.name IN $topics
+          AND NOT u.id IN $exclude_unit_ids
+        RETURN DISTINCT u.id AS unit_id
+        ORDER BY u.id ASC
+        LIMIT $limit
     """,
 }
 
@@ -704,6 +809,13 @@ def _collect_companion_version_ids(dossiers: Sequence[dict[str, Any]]) -> list[s
             if isinstance(sid, str) and sid and sid not in seen:
                 seen.add(sid)
                 ids.append(sid)
+        for ver in row.get("versions") or ():
+            deleg = ver.get("delegation")
+            if isinstance(deleg, dict):
+                dvid = deleg.get("version_id")
+                if isinstance(dvid, str) and dvid and dvid not in seen:
+                    seen.add(dvid)
+                    ids.append(dvid)
     return ids
 
 
@@ -775,6 +887,75 @@ def exact_temporal_lookup(
         return session.execute_read(_work)
 
 
+def read_unit_dossiers_with_context(
+    driver: Driver,
+    *,
+    release_id: str,
+    unit_ids: Sequence[str],
+    as_of: str,
+    timeout: float = 10.0,
+) -> tuple[
+    list[dict[str, Any]],
+    dict[str, dict[str, Any]],
+    list[dict[str, Any]],
+    list[dict[str, Any]],
+]:
+    """Single READ tx: fetch dossiers + companions + release Organization hierarchy & PrecedenceRules."""
+    ids = list(dict.fromkeys(unit_ids))
+    if not ids:
+        return [], {}, [], []
+
+    @unit_of_work(timeout=timeout)
+    def _work(
+        tx: ManagedTransaction,
+    ) -> tuple[
+        list[dict[str, Any]],
+        dict[str, dict[str, Any]],
+        list[dict[str, Any]],
+        list[dict[str, Any]],
+    ]:
+        if not tx.run(RETRIEVAL_QUERIES["release"], release_id=release_id).single():
+            raise ReleaseUnavailableError
+        dossiers, companions = _read_dossiers(tx, release_id, ids, as_of)
+        orgs = [
+            row.data()
+            for row in tx.run(
+                RETRIEVAL_QUERIES["read_release_organizations"], {"release_id": release_id}
+            )
+        ]
+        rules = [
+            row.data()
+            for row in tx.run(
+                RETRIEVAL_QUERIES["read_precedence_rules"], {"release_id": release_id}
+            )
+        ]
+        missing_rule_vids = [
+            vid
+            for vid in dict.fromkeys(
+                str(r["source_version_id"])
+                for r in rules
+                if isinstance(r.get("source_version_id"), str) and r["source_version_id"]
+            )
+            if vid not in companions
+        ]
+        if missing_rule_vids:
+            for row in tx.run(
+                RETRIEVAL_QUERIES["read_unit_temporal"],
+                release_id=release_id,
+                unit_ids=[],
+                version_ids=missing_rule_vids,
+                as_of=as_of,
+            ):
+                data = row.data()
+                for version in data["versions"]:
+                    if version["version_id"] in missing_rule_vids:
+                        companions[version["version_id"]] = data
+        return dossiers, companions, orgs, rules
+
+    with driver.session(database="neo4j", default_access_mode=READ_ACCESS) as session:
+        return session.execute_read(_work)
+
+
 def read_unit_temporal(
     driver: Driver,
     *,
@@ -796,6 +977,32 @@ def read_unit_temporal(
 
     with driver.session(database="neo4j", default_access_mode=READ_ACCESS) as session:
         return session.execute_read(_work)
+
+
+def read_topic_siblings(
+    driver: Driver,
+    *,
+    release_id: str,
+    topics: Sequence[str],
+    exclude_unit_ids: Sequence[str],
+    limit: int = 10,
+    timeout: float = 10.0,
+) -> list[str]:
+    topic_list = list(dict.fromkeys(t for t in topics if t))
+    if not topic_list:
+        return []
+    rows = _run_read(
+        driver,
+        "read_topic_siblings",
+        {
+            "release_id": release_id,
+            "topics": topic_list,
+            "exclude_unit_ids": list(dict.fromkeys(exclude_unit_ids)),
+            "limit": limit,
+        },
+        timeout=timeout,
+    )
+    return [str(r["unit_id"]) for r in rows if r.get("unit_id")]
 
 
 def read_versions_temporal(

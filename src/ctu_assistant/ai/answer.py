@@ -35,9 +35,12 @@ from .rules import (
     AsOfSource,
     ClaimSignal,
     Decision,
+    FactRequirement,
     PolicySignals,
+    RegulationResolution,
     SourceGap,
     SupportStatus,
+    UsedAssumption,
     decide,
 )
 
@@ -52,6 +55,8 @@ ANSWER_SYSTEM = (
     "Giữ chính xác mọi số liệu, định mức, thời hạn và ngày tháng như trong nguyên văn. "
     "Nếu phần nào của câu hỏi còn thiếu căn cứ hoặc cần lần theo dẫn chiếu, ghi vào danh sách gaps "
     "kèm retrieval_target (nếu còn hướng tìm) thay vì suy diễn. "
+    "Không tự chọn quy định khi có xung đột chưa có quy tắc suy luận đã xác minh; "
+    "không dùng quy định không phù hợp đối tượng hoặc đã bị quy tắc suy luận đã xác minh loại trừ. "
     "Chỉ trả về JSON hợp lệ đúng schema."
 )
 
@@ -159,6 +164,192 @@ def render_exact_text(evidences: EvidenceItem | Sequence[EvidenceItem]) -> str:
         doc_label = ev.doc_number or ev.doc_title
         parts.append(f"Nguyên văn {ev.unit_path} ({doc_label}):\n{ev.quote}")
     return "\n\n".join(parts)
+
+
+_FACT_LABELS: dict[str, str] = {
+    "occupation": "nhóm nghề nghiệp (ví dụ: giảng viên, chuyên viên)",
+    "employment": "quan hệ làm việc (ví dụ: viên chức, hợp đồng lao động)",
+    "title": "chức danh nghề nghiệp",
+    "position": "chức vụ quản lý",
+    "organization": "đơn vị công tác (khoa, viện, phòng, ban)",
+    "years_of_service": "thâm niên công tác",
+    "on_probation": "tình trạng tập sự",
+    "has_phd": "trình độ tiến sĩ",
+    "contract_type": "loại hợp đồng lao động",
+    "event_date": "ngày nộp hồ sơ",
+}
+
+_ASSUMPTION_KEY_LABELS: dict[str, str] = {
+    "occupation": "Nghề nghiệp",
+    "employment": "Quan hệ làm việc",
+    "title": "Chức danh",
+    "position": "Chức vụ",
+    "organization": "Đơn vị",
+    "years_of_service": "Thâm niên",
+    "on_probation": "Tập sự",
+    "has_phd": "Trình độ tiến sĩ",
+}
+
+
+def format_assumptions_note(
+    assumptions: Sequence[UsedAssumption], *, address: str = "Anh/Chị"
+) -> str | None:
+    """Present profile/memory default assumptions whenever they affected the conclusion (AC1)."""
+    if not assumptions:
+        return None
+    parts: list[str] = []
+    sources: list[str] = []
+    for item in assumptions:
+        key_label = _ASSUMPTION_KEY_LABELS.get(item.key, item.key)
+        val_label = item.label or item.value
+        entry = f"{key_label}: {val_label}"
+        if entry not in parts:
+            parts.append(entry)
+        src_label = "hồ sơ tài khoản" if item.source == "profile" else "bộ nhớ dài hạn"
+        if src_label not in sources:
+            sources.append(src_label)
+    src_text = " và ".join(sources)
+    prompt = (
+        "Nếu trường hợp thực tế khác (hoặc đang hỏi thay đồng nghiệp), "
+        "vui lòng nêu rõ đối tượng và đơn vị cụ thể."
+        if address == "Trung tính"
+        else f"Nếu trường hợp thực tế khác (hoặc {address} đang hỏi thay đồng nghiệp), "
+        f"{address} vui lòng nêu rõ đối tượng và đơn vị cụ thể."
+    )
+    return (
+        f"Giả định áp dụng (lấy từ {src_text}, không phải căn cứ pháp lý): "
+        f"{'; '.join(parts)}. {prompt}"
+    )
+
+
+def format_scope_and_precedence_notes(
+    resolution: RegulationResolution,
+    citations: Sequence[Citation],
+) -> list[str]:
+    """Explain general CTU vs unit-specific scope, complementarity, and verified precedence rules."""
+    notes: list[str] = []
+
+    sources = {c.version.version_id: c for c in citations}
+
+    def _ref(vid: str) -> str:
+        c = sources[vid]
+        return f"{c.unit_path} ({c.document.number or c.document.title})"
+
+    general = [v for v in resolution.general_version_ids if v in sources]
+    specific = [v for v in resolution.unit_specific_version_ids if v in sources]
+    if general and specific:
+        gen_refs = ", ".join(_ref(v) for v in general)
+        unit_refs = ", ".join(_ref(v) for v in specific)
+        if resolution.kind == "COMPLEMENTARY":
+            notes.append(
+                f"Phân biệt cấp quy định (bổ sung cho nhau): Quy định riêng của đơn vị "
+                f"{unit_refs} được ưu tiên trình bày cùng quy định chung của Trường (CTU) "
+                f"{gen_refs}; hai quy định bổ sung cho nhau và cùng áp dụng."
+            )
+        elif resolution.kind == "RESOLVED_CONFLICT":
+            notes.append(
+                f"Phân biệt cấp quy định: Quy định chung của Trường (CTU) là {gen_refs}; "
+                f"quy định riêng của đơn vị là {unit_refs}."
+            )
+    elif general and resolution.kind in ("SINGLE", "COMPLEMENTARY"):
+        gen_refs = ", ".join(_ref(v) for v in general)
+        notes.append(f"Cấp áp dụng: Quy định chung của Trường (CTU) ({gen_refs}).")
+    elif specific and resolution.kind in ("SINGLE", "COMPLEMENTARY"):
+        unit_refs = ", ".join(_ref(v) for v in specific)
+        notes.append(f"Cấp áp dụng: Quy định riêng của đơn vị ({unit_refs}).")
+
+    for ap in resolution.applied_precedence:
+        if (
+            ap.winner_version_id not in sources
+            or ap.superseded_version_id not in sources
+            or ap.source_version_id not in sources
+            or (
+                ap.delegation_source_version_id is not None
+                and ap.delegation_source_version_id not in sources
+            )
+        ):
+            continue
+        winner = _ref(ap.winner_version_id)
+        loser = _ref(ap.superseded_version_id)
+        rule_src = _ref(ap.source_version_id)
+        deleg_part = (
+            f", kèm căn cứ phân cấp {_ref(ap.delegation_source_version_id)}"
+            if ap.delegation_source_version_id
+            else ""
+        )
+        notes.append(
+            f"Lý do chọn quy định áp dụng: Chọn {winner} thay cho {loser} theo quy tắc suy luận "
+            f"đã xác minh {ap.rule_id} (phiên bản {ap.rule_version}, release {ap.release_id}, "
+            f"căn cứ {rule_src}{deleg_part}): {ap.reason}"
+        )
+    return notes
+
+
+def format_conflict_warning(
+    resolution: RegulationResolution,
+    citations: Sequence[Citation],
+    *,
+    as_of: date,
+    address: str = "Anh/Chị",
+) -> str:
+    """Warn on unresolved conflict, list verified conflicting sources, and advise contact per Ticket 20."""
+    day = as_of.strftime("%d/%m/%Y")
+    source_lines = [
+        f"- {c.unit_path} ({c.document.number or c.document.title}, ban hành bởi {c.document.issuer}, "
+        f"hiệu lực từ {c.version.valid_from}): {c.quote}"
+        for c in citations
+    ]
+    reasons = {c.reason for c in resolution.conflicts}
+    if "missing_delegation_basis" in reasons:
+        detail = "thiếu căn cứ phân cấp đã xác minh cho quy định riêng của đơn vị"
+    elif "unverified_authority" in reasons:
+        detail = "chưa xác minh đủ thẩm quyền ban hành của các văn bản liên quan"
+    elif "precedence_rule_boundary_tbd" in reasons:
+        detail = "quy tắc suy luận trùng biên ngày hết hiệu lực (effective_to TBD)"
+    elif "multiple_conflicting_precedence_rules" in reasons:
+        detail = "tồn tại nhiều quy tắc suy luận cho kết quả trái ngược nhau"
+    else:
+        detail = "thiếu quy tắc suy luận pháp lý đã xác minh tại thời điểm xét"
+    contact = (
+        "Vui lòng liên hệ đơn vị có thẩm quyền để được hướng dẫn chính thức."
+        if address == "Trung tính"
+        else f"{address} vui lòng liên hệ đơn vị có thẩm quyền để được hướng dẫn chính thức."
+    )
+    if not source_lines:
+        return (
+            f"Cảnh báo xung đột quy định tại ngày xét {day}: Chưa thể kiểm chứng đầy đủ "
+            f"các nguồn mâu thuẫn để kết luận.\n{contact}"
+        )
+    header = (
+        f"Cảnh báo xung đột quy định tại ngày xét {day}: Các quy định dưới đây có nội dung khác nhau "
+        f"nhưng {detail}. Trợ lý không mặc định văn bản mới hơn, quy định riêng hay cấp tổ chức cao hơn "
+        f"ưu tiên áp dụng."
+    )
+    body = "\n".join(source_lines)
+    return f"{header}\n{body}\n{contact}"
+
+
+def format_applicability_clarification(
+    missing_facts: Sequence[FactRequirement],
+    sources: Sequence[EvidenceItem],
+    *,
+    address: str = "Anh/Chị",
+) -> str:
+    """Ask only for material missing facts grounded in verified applicability conditions (AC2)."""
+    needed = ", ".join(dict.fromkeys(_FACT_LABELS.get(f.key, f.key) for f in missing_facts))
+    refs = ", ".join(
+        dict.fromkeys(f"{ev.unit_path} ({ev.doc_number or ev.doc_title})" for ev in sources)
+    )
+    prefix = "Cần làm rõ thêm" if address == "Trung tính" else f"{address} vui lòng bổ sung"
+    if refs:
+        return (
+            f"{prefix} dữ kiện về {needed} để xác định quy định áp dụng theo căn cứ {refs}. "
+            "Trợ lý không suy đoán khi thiếu dữ kiện có thể làm thay đổi kết luận."
+        )
+    return (
+        f"{prefix} dữ kiện về {needed} để xác định quy định áp dụng. "
+        "Trợ lý không suy đoán khi thiếu dữ kiện có thể làm thay đổi kết luận."
+    )
 
 
 def format_external_references(
@@ -294,6 +485,7 @@ async def generate_short_draft(
     feedback: str | None = None,
     external_refs: Sequence[ExternalRef] = (),
     event_date: date | None = None,
+    regulation_resolution: RegulationResolution | None = None,
 ) -> GeneratedDraft:
     payload: dict[str, object] = {
         "question": question,
@@ -317,6 +509,31 @@ async def generate_short_draft(
     }
     if event_date is not None:
         payload["event_date"] = event_date.isoformat()
+    if regulation_resolution is not None:
+        payload["applicability_and_conflicts"] = {
+            "kind": regulation_resolution.kind,
+            "selected_version_ids": list(regulation_resolution.selected_version_ids),
+            "general_version_ids": list(regulation_resolution.general_version_ids),
+            "unit_specific_version_ids": list(regulation_resolution.unit_specific_version_ids),
+            "conflicting_version_ids": list(regulation_resolution.conflicting_version_ids),
+            "applied_precedence": [
+                {
+                    "rule_id": ap.rule_id,
+                    "rule_version": ap.rule_version,
+                    "release_id": ap.release_id,
+                    "winner_version_id": ap.winner_version_id,
+                    "superseded_version_id": ap.superseded_version_id,
+                    "source_version_id": ap.source_version_id,
+                    "delegation_source_version_id": ap.delegation_source_version_id,
+                    "reason": ap.reason,
+                }
+                for ap in regulation_resolution.applied_precedence
+            ],
+            "assumptions": [
+                {"key": a.key, "value": a.label or a.value, "source": a.source}
+                for a in regulation_resolution.used_assumptions
+            ],
+        }
     if external_refs:
         payload["external_references"] = [
             {
@@ -421,8 +638,7 @@ async def _run_semantic_verifier(
         except asyncio.CancelledError:
             raise
         except TimeoutError as exc:
-            if remaining <= model_timeout:
-                raise budget.expire_deadline() from exc
+            # The adapter can time out before the shared run deadline.
             budget.remaining_seconds()
             raise VerifierUnavailableError("verifier_failed") from exc
         except BudgetExceededError as exc:
@@ -501,8 +717,11 @@ async def verify_draft(
     event_date: date | None = None,
     as_of_source: AsOfSource = "question_date",
     required_companions: Mapping[str, tuple[str, ...]] | None = None,
+    disallowed_version_ids: frozenset[str] = frozenset(),
+    conflicting_version_ids: frozenset[str] = frozenset(),
+    resolution: RegulationResolution | None = None,
 ) -> VerifiedResult:
-    """Run H1 full verification on all asserted claims: read-back, validity, numbers/dates, semantic support."""
+    """Run H1 full verification on all asserted claims: read-back, validity, applicability, numbers/dates, semantic support."""
     if not draft.claims:
         return VerifiedResult(True, "", (), (), claim_signals=())
 
@@ -511,12 +730,51 @@ async def verify_draft(
         return VerifiedResult(False, "", (), (), failure_reason="unmapped_content")
 
     all_refs = tuple(dict.fromkeys(ref for c in draft.claims for ref in c.evidence_refs))
+    cited_set = set(all_refs)
+    if disallowed_version_ids and (cited_set & disallowed_version_ids):
+        return VerifiedResult(False, "", (), (), failure_reason="applicability_mismatch")
+    if conflicting_version_ids and (cited_set & conflicting_version_ids):
+        return VerifiedResult(False, "", (), (), failure_reason="conflicted_regulation")
     candidates = {item.version_id: item for item in evidences}
+    if resolution:
+        # Losing provisions may only be quoted for comparison, never asserted as applicable.
+        for ap in resolution.applied_precedence:
+            loser = ap.superseded_version_id
+            winner = ap.winner_version_id
+            if loser in cited_set and winner not in cited_set:
+                return VerifiedResult(False, "", (), (), failure_reason="superseded_regulation")
+            for claim in draft.claims:
+                if loser in claim.evidence_refs and (
+                    claim.evidence_refs != [loser]
+                    or loser not in candidates
+                    or claim.text != candidates[loser].quote
+                ):
+                    return VerifiedResult(False, "", (), (), failure_reason="superseded_regulation")
+                if winner in claim.evidence_refs and (
+                    loser not in cited_set
+                    or ap.source_version_id not in claim.evidence_refs
+                    or (
+                        ap.delegation_source_version_id
+                        and ap.delegation_source_version_id not in claim.evidence_refs
+                    )
+                ):
+                    return VerifiedResult(
+                        False, "", (), (), failure_reason="missing_companion_citation"
+                    )
+            if (
+                ap.source_version_id in cited_set or ap.delegation_source_version_id in cited_set
+            ) and winner not in cited_set:
+                return VerifiedResult(
+                    False, "", (), (), failure_reason="missing_companion_citation"
+                )
+        if not cited_set.intersection(resolution.selected_version_ids):
+            return VerifiedResult(False, "", (), (), failure_reason="missing_applicable_regulation")
+    if len(cited_set) > 20:
+        return VerifiedResult(False, "", (), (), failure_reason="too_many_evidence_refs")
     if set(all_refs) - candidates.keys():
         return VerifiedResult(False, "", (), (), failure_reason="unknown_evidence_ref")
 
     if required_companions:
-        cited_set = set(all_refs)
         for ref in all_refs:
             needed = required_companions.get(ref, ())
             if any(comp_id not in cited_set for comp_id in needed):

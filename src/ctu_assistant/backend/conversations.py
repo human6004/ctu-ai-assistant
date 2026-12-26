@@ -655,6 +655,7 @@ async def send(
             user.id,
             position=user.position,
             account_unit_id=user.unit.id if user.unit else None,
+            account_unit_name=user.unit.name if user.unit else None,
             form_of_address=user.form_of_address,
         ),
         body.question,

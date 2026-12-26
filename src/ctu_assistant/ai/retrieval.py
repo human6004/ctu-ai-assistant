@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import math
 import re
 import unicodedata
@@ -19,18 +20,41 @@ from pydantic import BaseModel, ConfigDict, Field
 from ctu_assistant.graph import queries
 from ctu_assistant.models import EmbeddingPort, RerankerPort
 
-from .public import GraphRelease
+from .public import GraphRelease, UserContext
 from .rules import (
+    AllOf,
+    AnyOf,
+    ApplicabilityContext,
+    ApplicabilityEvaluation,
+    ApplicabilityUnitInput,
     AsOfSource,
+    ConditionExpr,
+    ConditionInput,
+    ConditionOp,
     DocumentBasis,
+    DocumentClass,
     EffectScope,
     EffectType,
+    EvaluatedRegulation,
+    Exclude,
+    FactPredicate,
+    IssuerLevel,
+    IssuerScope,
+    OrgRequirement,
+    PrecedenceRule,
+    PrecedenceStrategy,
+    ProfileHint,
+    RegulationResolution,
+    SubjectRequirement,
     TemporalDocument,
     TemporalEffect,
     TemporalResolution,
     TemporalTransition,
     TemporalUnitInput,
     TemporalVersion,
+    evaluate_applicability,
+    extract_question_applicability,
+    resolve_applicable_rules,
     resolve_unit_version,
 )
 
@@ -223,6 +247,7 @@ class RetrievalConfig:
     rrf_k: int = 60
     rrf_top_k: int = 5
     fulltext_variant: FulltextVariant = "f06"
+    structured_conditions_enabled: bool = False
     reranker_enabled: bool = False
     traversal_relations: tuple[str, ...] = queries.DEFAULT_TRAVERSAL_RELATIONS
 
@@ -289,6 +314,9 @@ class ResolvedUnitEvidence:
     evidence: EvidenceItem | None = None
     companions: tuple[EvidenceItem, ...] = ()
     system_notes: tuple[str, ...] = ()
+    applicability_input: ApplicabilityUnitInput | None = None
+    delegation_evidence: EvidenceItem | None = None
+    effective_from: date | None = None
 
 
 @dataclass(frozen=True)
@@ -327,6 +355,11 @@ class HybridSearchResult:
     reranker_fallback: bool = False
     resolutions: list[ResolvedUnitEvidence] = field(default_factory=list)
     required_companions: dict[str, tuple[str, ...]] = field(default_factory=dict)
+    regulation_resolution: RegulationResolution | None = None
+    disallowed_version_ids: frozenset[str] = frozenset()
+    conflicting_version_ids: frozenset[str] = frozenset()
+    conflicting_evidences: list[EvidenceItem] = field(default_factory=list)
+    clarify_evidences: list[EvidenceItem] = field(default_factory=list)
 
 
 def valid_vector(vector: object, dimension: int) -> bool:
@@ -555,6 +588,198 @@ def _dossier_version_to_evidence(
     return _row_to_evidence(merged, release_id)
 
 
+def _append_note(existing: str | None, addition: str | None) -> str | None:
+    if not addition:
+        return existing
+    if not existing:
+        return addition
+    if addition in existing:
+        return existing
+    return f"{existing} {addition}"
+
+
+def _parse_condition_expr_obj(obj: object) -> ConditionExpr | None:
+    if not isinstance(obj, dict):
+        return None
+    if "all" in obj and isinstance(obj["all"], list):
+        items = [_parse_condition_expr_obj(x) for x in obj["all"]]
+        if any(i is None for i in items):
+            return None
+        return AllOf(tuple(cast(list[ConditionExpr], items)))
+    if "any" in obj and isinstance(obj["any"], list):
+        items = [_parse_condition_expr_obj(x) for x in obj["any"]]
+        if any(i is None for i in items):
+            return None
+        return AnyOf(tuple(cast(list[ConditionExpr], items)))
+    if "exclude" in obj and isinstance(obj["exclude"], dict):
+        base = _parse_condition_expr_obj(obj["exclude"].get("base"))
+        exc = _parse_condition_expr_obj(obj["exclude"].get("exception"))
+        if base is None or exc is None:
+            return None
+        return Exclude(base=base, exception=exc)
+    fact_key = obj.get("fact_key")
+    op = obj.get("op")
+    value = obj.get("value")
+    if (
+        isinstance(fact_key, str)
+        and fact_key
+        and op in ("eq", "neq", "in", "not_in", "gte", "gt", "lte", "lt")
+    ):
+        if isinstance(value, list) and all(isinstance(v, str) for v in value):
+            return FactPredicate(fact_key, cast(ConditionOp, op), tuple(value))
+        if isinstance(value, (str, int, float, bool)):
+            return FactPredicate(fact_key, cast(ConditionOp, op), value)
+    return None
+
+
+def _parse_condition_expr(raw_json: object) -> ConditionExpr | None:
+    if not isinstance(raw_json, str) or not raw_json.strip():
+        return None
+    try:
+        parsed = json.loads(raw_json)
+    except ValueError:
+        return None
+    return _parse_condition_expr_obj(parsed)
+
+
+def _verified_companion_evidence(
+    companion_rows: Mapping[str, dict[str, Any]],
+    version_id: str,
+    fragment_id: object,
+    release_id: str,
+    *,
+    as_of: date,
+    event_date: date | None,
+) -> EvidenceItem | None:
+    """Verify a delegation or precedence-rule source clause is active, verified, and provenance-exact."""
+    dossier = companion_rows.get(version_id)
+    if not dossier or dossier.get("doc_authority_verified") is not True:
+        return None
+    unit_input, versions = _dossier_to_temporal_input(dossier)
+    support = resolve_unit_version(
+        unit_input, question_date=as_of, explicit_as_of=as_of, event_date=event_date
+    )
+    if (
+        support.status != "ACTIVE"
+        or support.selected_version_id != version_id
+        or versions[version_id].get("application_pending")
+    ):
+        return None
+    ev = _dossier_version_to_evidence(dossier, versions[version_id], release_id)
+    return ev if ev.fragment_id == fragment_id else None
+
+
+def _build_applicability_input(
+    dossier: dict[str, Any],
+    ver: dict[str, Any],
+    res: TemporalResolution,
+    doc_label: str,
+    companion_rows: Mapping[str, dict[str, Any]],
+    release_id: str,
+    *,
+    as_of: date,
+    event_date: date | None,
+) -> tuple[ApplicabilityUnitInput, EvidenceItem | None]:
+    subjects = tuple(
+        SubjectRequirement(
+            dimension=str(s["dimension"]),
+            name=str(s["name"]),
+            source_fragment_id=str(s["fragment_id"]) if s.get("fragment_id") else None,
+            verified=bool(s.get("verified", True)),
+        )
+        for s in (ver.get("subjects") or ())
+        if isinstance(s, dict) and s.get("dimension") and s.get("name")
+    )
+    organizations = tuple(
+        OrgRequirement(
+            org_key=str(o["org_key"]),
+            org_name=str(o.get("org_name") or o["org_key"]),
+            effective_from=_parse_iso_date(o.get("effective_from")),
+            effective_to=_parse_iso_date(o.get("effective_to")),
+            source_fragment_id=str(o["fragment_id"]) if o.get("fragment_id") else None,
+            verified=bool(o.get("verified", True)),
+            is_general=bool(o.get("is_general", False)),
+        )
+        for o in (ver.get("organizations") or ())
+        if isinstance(o, dict) and o.get("org_key")
+    )
+    conditions = tuple(
+        ConditionInput(
+            condition_id=str(c["condition_id"]),
+            text=str(c["text"]),
+            source_fragment_id=str(c["fragment_id"]) if c.get("fragment_id") else None,
+            verified=bool(c.get("verified", True)),
+            expression=_parse_condition_expr(c.get("expression_json")),
+        )
+        for c in (ver.get("conditions") or ())
+        if isinstance(c, dict) and c.get("condition_id") and c.get("text")
+    )
+
+    deleg_verified = False
+    deleg_vid: str | None = None
+    deleg_frag: str | None = None
+    deleg_ev: EvidenceItem | None = None
+    raw_deleg = ver.get("delegation")
+    if isinstance(raw_deleg, dict) and raw_deleg.get("verified") and raw_deleg.get("version_id"):
+        cand_vid = str(raw_deleg["version_id"])
+        verified_ev = _verified_companion_evidence(
+            companion_rows,
+            cand_vid,
+            raw_deleg.get("fragment_id"),
+            release_id,
+            as_of=as_of,
+            event_date=event_date,
+        )
+        if verified_ev is not None:
+            deleg_verified = True
+            deleg_vid = cand_vid
+            deleg_frag = verified_ev.fragment_id
+            deleg_ev = verified_ev
+
+    raw_scope = dossier.get("doc_issuer_scope")
+    issuer_scope: IssuerScope = (
+        cast(IssuerScope, raw_scope) if raw_scope in ("EXTERNAL", "CTU", "UNIT") else "CTU"
+    )
+    raw_level = dossier.get("doc_issuer_level")
+    issuer_level: IssuerLevel = (
+        cast(IssuerLevel, raw_level)
+        if raw_level in ("CENTRAL", "MINISTRY", "UNIVERSITY", "UNIT")
+        else "UNIVERSITY"
+    )
+    raw_class = dossier.get("doc_class")
+    doc_class: DocumentClass = (
+        cast(DocumentClass, raw_class)
+        if raw_class in ("NORMATIVE", "ADMINISTRATIVE")
+        else "ADMINISTRATIVE"
+    )
+    app_unit = ApplicabilityUnitInput(
+        unit_id=str(dossier["unit_id"]),
+        version_id=str(ver["version_id"]),
+        doc_id=str(dossier["doc_id"]),
+        doc_label=doc_label,
+        unit_label=str(ver.get("label") or dossier["unit_id"]),
+        subjects=subjects,
+        organizations=organizations,
+        conditions=conditions,
+        audience_hints=tuple(str(a) for a in (dossier.get("doc_audience") or ()) if a),
+        issuer_scope=issuer_scope,
+        issuer_level=issuer_level,
+        document_class=doc_class,
+        legal_rank=int(dossier.get("doc_legal_rank") or 0),
+        topic=str(ver["topic"]) if ver.get("topic") else None,
+        norm_aspect=str(ver["norm_aspect"]) if ver.get("norm_aspect") else None,
+        norm_value=str(ver["norm_value"]) if ver.get("norm_value") is not None else None,
+        complementary_to=tuple(ver.get("complementary_version_ids") or ()),
+        authority_verified=dossier.get("doc_authority_verified") is True,
+        issuer=dossier.get("doc_issuer"),
+        delegation_verified=deleg_verified,
+        delegation_source_version_id=deleg_vid,
+        delegation_source_fragment_id=deleg_frag,
+        temporal_status=res.status,
+    )
+    return app_unit, deleg_ev
+
+
 def _resolve_dossier(
     dossier: dict[str, Any],
     companion_rows: Mapping[str, dict[str, Any]],
@@ -635,10 +860,22 @@ def _resolve_dossier(
         )
         break
 
-    if res.status == "ACTIVE" and res.selected_version_id in raw_versions:
-        ev = _dossier_version_to_evidence(
-            dossier, raw_versions[res.selected_version_id], release_id
+    app_input = deleg_ev = None
+    if res.selected_version_id in raw_versions:
+        app_input, deleg_ev = _build_applicability_input(
+            dossier,
+            raw_versions[res.selected_version_id],
+            res,
+            doc_label,
+            companion_rows,
+            release_id,
+            as_of=as_of,
+            event_date=event_date,
         )
+
+    if res.status == "ACTIVE" and res.selected_version_id in raw_versions:
+        ver_raw = raw_versions[res.selected_version_id]
+        ev = _dossier_version_to_evidence(dossier, ver_raw, release_id)
         old_note = _old_match_note(ev)
         if old_note:
             ev = replace(ev, note=old_note)
@@ -648,12 +885,14 @@ def _resolve_dossier(
             unit_label=ev.unit_path,
             evidence=ev,
             system_notes=(old_note,) if old_note else (),
+            applicability_input=app_input,
+            delegation_evidence=deleg_ev,
+            effective_from=_parse_iso_date(ver_raw.get("valid_from")),
         )
 
     if res.status == "UNVERIFIED_MERGE" and res.selected_version_id in raw_versions:
-        orig_ev = _dossier_version_to_evidence(
-            dossier, raw_versions[res.selected_version_id], release_id
-        )
+        ver_raw = raw_versions[res.selected_version_id]
+        orig_ev = _dossier_version_to_evidence(dossier, ver_raw, release_id)
         amend_evs: list[EvidenceItem] = []
         for cid in res.companion_version_ids:
             amend_evs.append(
@@ -682,12 +921,14 @@ def _resolve_dossier(
             evidence=orig_ev,
             companions=tuple(amend_evs),
             system_notes=notes,
+            applicability_input=app_input,
+            delegation_evidence=deleg_ev,
+            effective_from=_parse_iso_date(ver_raw.get("valid_from")),
         )
 
     if res.status == "TRANSITION_APPLIED" and res.selected_version_id in raw_versions:
-        cont_ev = _dossier_version_to_evidence(
-            dossier, raw_versions[res.selected_version_id], release_id
-        )
+        ver_raw = raw_versions[res.selected_version_id]
+        cont_ev = _dossier_version_to_evidence(dossier, ver_raw, release_id)
         tr_evs: list[EvidenceItem] = []
         for cid in res.companion_version_ids:
             tr_evs.append(
@@ -713,6 +954,9 @@ def _resolve_dossier(
             evidence=cont_ev,
             companions=tuple(tr_evs),
             system_notes=notes,
+            applicability_input=app_input,
+            delegation_evidence=deleg_ev,
+            effective_from=_parse_iso_date(ver_raw.get("valid_from")),
         )
 
     if res.status == "NEEDS_CLARIFICATION":
@@ -1003,6 +1247,127 @@ def _row_to_external_ref(row: dict[str, Any]) -> ExternalRef | None:
     )
 
 
+def _has_applicability_metadata(
+    resolutions: Sequence[ResolvedUnitEvidence], raw_rules: Sequence[dict[str, Any]]
+) -> bool:
+    if raw_rules:
+        return True
+    for item in resolutions:
+        app = item.applicability_input
+        if app is None:
+            continue
+        if (
+            app.subjects
+            or app.organizations
+            or app.conditions
+            or app.topic
+            or app.norm_aspect
+            or app.delegation_verified
+            or app.issuer_scope != "CTU"
+            or app.document_class != "ADMINISTRATIVE"
+        ):
+            return True
+    return False
+
+
+def _build_org_and_rule_context(
+    raw_orgs: Sequence[dict[str, Any]],
+    raw_rules: Sequence[dict[str, Any]],
+    companions: Mapping[str, dict[str, Any]],
+    release_id: str,
+    *,
+    as_of: date,
+    event_date: date | None,
+) -> tuple[
+    tuple[tuple[str, str], ...],
+    frozenset[str],
+    tuple[tuple[str, str], ...],
+    tuple[tuple[str, str], ...],
+    tuple[PrecedenceRule, ...],
+    dict[str, EvidenceItem],
+]:
+    org_parents: list[tuple[str, str]] = []
+    verified_keys: set[str] = set()
+    org_aliases: list[tuple[str, str]] = []
+    unit_org_aliases: list[tuple[str, str]] = []
+
+    for row in raw_orgs:
+        key = str(row["org_key"])
+        name = str(row.get("org_name") or key)
+        o_from = _parse_iso_date(row.get("effective_from"))
+        o_to = _parse_iso_date(row.get("effective_to"))
+        if o_from is not None and as_of < o_from:
+            continue
+        if o_to is not None and as_of >= o_to:
+            continue
+        verified_keys.add(key)
+        org_aliases.append((name, key))
+        org_aliases.append((key, key))
+        if not bool(row.get("is_general", False)):
+            unit_org_aliases.append((name, key))
+            if len(key) >= 2:
+                unit_org_aliases.append((key, key))
+        for parent in row.get("parents") or ():
+            if isinstance(parent, str) and parent:
+                org_parents.append((key, parent))
+
+    active_rules: list[PrecedenceRule] = []
+    rule_evidences: dict[str, EvidenceItem] = {}
+    valid_strategies = {
+        "HIGHER_LEGAL_HIERARCHY",
+        "DELEGATED_UNIT_SPECIFIC",
+        "SPECIALIZED_SCOPE",
+        "NEWER_SAME_AUTHORITY",
+    }
+    for row in raw_rules:
+        strategy = row.get("strategy")
+        src_vid = row.get("source_version_id")
+        src_frag = row.get("source_fragment_id")
+        if strategy not in valid_strategies or not isinstance(src_vid, str) or not src_vid:
+            continue
+        rule_ev = _verified_companion_evidence(
+            companions, src_vid, src_frag, release_id, as_of=as_of, event_date=event_date
+        )
+        if rule_ev is None:
+            continue
+        rule_evidences[src_vid] = rule_ev
+        active_rules.append(
+            PrecedenceRule(
+                rule_id=str(row["rule_id"]),
+                version=str(row["version"]),
+                release_id=str(row["release_id"]),
+                strategy=cast(PrecedenceStrategy, strategy),
+                source_version_id=src_vid,
+                source_fragment_id=str(src_frag) if src_frag else None,
+                description=str(row.get("description") or ""),
+                verified=row.get("verification_status") == "VERIFIED",
+                effective_from=_parse_iso_date(row.get("effective_from")),
+                effective_to=_parse_iso_date(row.get("effective_to")),
+                topic=str(row["topic"]) if row.get("topic") else None,
+                requires_delegation=bool(row.get("requires_delegation", False)),
+            )
+        )
+
+    return (
+        tuple(dict.fromkeys(org_parents)),
+        frozenset(verified_keys),
+        tuple(dict.fromkeys(org_aliases)),
+        tuple(dict.fromkeys(unit_org_aliases)),
+        tuple(active_rules),
+        rule_evidences,
+    )
+
+
+def _scope_note_for(app: ApplicabilityUnitInput) -> str:
+    if app.issuer_scope == "UNIT":
+        org_names = [o.org_name for o in app.organizations if not o.is_general]
+        label = ", ".join(org_names) if org_names else "đơn vị"
+        return f"Quy định riêng của đơn vị ({label})."
+    if app.issuer_scope == "CTU":
+        return "Quy định chung của Trường (CTU)."
+    return "Văn bản cấp trên / ngoài Trường."
+
+
 class Retriever:
     """Read-only retrieval bound strictly to the pinned active Graph Release."""
 
@@ -1265,6 +1630,7 @@ class Retriever:
         top_k: int | None = None,
         event_date: date | None = None,
         as_of_source: AsOfSource = "question_date",
+        user_context: UserContext | None = None,
     ) -> HybridSearchResult:
         """4-channel retrieval (Exact, Vector, Full-text, 1-step Traversal) -> RRF -> readback at as_of."""
         per_channel = budget.max_candidates_per_channel
@@ -1280,7 +1646,7 @@ class Retriever:
         variant = self.config.fulltext_variant
         ft_query = build_fulltext_query(args.query, variant=variant)
 
-        async def run_exact() -> list[tuple[str, str]]:
+        async def run_exact() -> list[tuple[str, str, float]]:
             if not args.document_numbers and not args.unit_labels:
                 return []
             rows = await self._read(
@@ -1294,9 +1660,12 @@ class Retriever:
                     timeout=timeout,
                 ),
             )
-            return [(str(r["unit_id"]), str(r["matched_version_id"])) for r in rows]
+            return [
+                (str(r["unit_id"]), str(r["matched_version_id"]), float(r.get("score") or 1.0))
+                for r in rows
+            ]
 
-        async def run_vector() -> list[tuple[str, str]]:
+        async def run_vector() -> list[tuple[str, str, float]]:
             vector = await self._embed_query(release, args.query, budget)
             rows = await self._read(
                 budget,
@@ -1308,9 +1677,12 @@ class Retriever:
                     timeout=timeout,
                 ),
             )
-            return [(str(r["unit_id"]), str(r["matched_version_id"])) for r in rows]
+            return [
+                (str(r["unit_id"]), str(r["matched_version_id"]), float(r.get("score") or 0.0))
+                for r in rows
+            ]
 
-        async def run_fulltext() -> list[tuple[str, str]]:
+        async def run_fulltext() -> list[tuple[str, str, float]]:
             if not ft_query:
                 return []
             rows = await self._read(
@@ -1323,11 +1695,17 @@ class Retriever:
                     timeout=timeout,
                 ),
             )
-            return [(str(r["unit_id"]), str(r["matched_version_id"])) for r in rows]
+            return [
+                (str(r["unit_id"]), str(r["matched_version_id"]), float(r.get("score") or 0.0))
+                for r in rows
+            ]
 
-        exact_hits, vector_hits, fulltext_hits = await asyncio.gather(
+        exact_scored, vector_scored, fulltext_scored = await asyncio.gather(
             run_exact(), run_vector(), run_fulltext()
         )
+        exact_hits = [(u, v) for u, v, _ in exact_scored]
+        vector_hits = [(u, v) for u, v, _ in vector_scored]
+        fulltext_hits = [(u, v) for u, v, _ in fulltext_scored]
 
         # Seed 1-step allowlisted graph traversal from top units returned by the first three channels.
         seed_units = fuse_rrf(
@@ -1359,40 +1737,425 @@ class Retriever:
             "fulltext": fulltext_hits,
             "traversal": traversal_hits,
         }
-        channels_used = tuple(name for name, hits in ranked_lists.items() if hits)
-        candidates_by_channel = {name: len(hits) for name, hits in ranked_lists.items()}
         fused_limit = top_k if top_k is not None else self.config.rrf_top_k
         fused = fuse_rrf(ranked_lists, k=self.config.rrf_k, top_k=fused_limit)
         matched_versions = _matched_versions_by_unit(exact_hits, fulltext_hits, vector_hits)
 
-        resolutions = await self.resolve_units(
+        top_ft = max((s for _, _, s in fulltext_scored), default=0.0)
+        top_vec = max((s for _, _, s in vector_scored), default=0.0)
+        strong_units: set[str] = {uid for uid, _ in exact_hits}
+        if top_ft > 0:
+            strong_units.update(uid for uid, _, s in fulltext_scored if s >= 0.55 * top_ft)
+        if top_vec >= 0.55:
+            strong_units.update(
+                uid for uid, _, s in vector_scored if s >= max(0.55, 0.75 * top_vec)
+            )
+        if not strong_units and fused:
+            strong_units.add(fused[0])
+        return await self._resolve_candidates(
             release,
-            unit_ids=fused,
+            args,
+            budget,
+            ranked_lists,
+            fused,
+            matched_versions,
+            strong_units,
+            event_date,
+            as_of_source,
+            user_context,
+        )
+
+    async def _resolve_candidates(
+        self,
+        release: GraphRelease,
+        args: HybridSearchInput,
+        budget: Budget,
+        ranked_lists: dict[str, list[tuple[str, str]]],
+        fused: list[str],
+        matched_versions: dict[str, tuple[str, ...]],
+        strong_units: set[str],
+        event_date: date | None,
+        as_of_source: AsOfSource,
+        user_context: UserContext | None,
+    ) -> HybridSearchResult:
+        """Apply the same release, temporal and scope checks after every retrieval."""
+        driver = self._driver(release)
+        release_id = str(release.release_id)
+        per_channel = budget.max_candidates_per_channel
+        variant = self.config.fulltext_variant
+        channels_used = tuple(name for name, hits in ranked_lists.items() if hits)
+        candidates_by_channel = {name: len(hits) for name, hits in ranked_lists.items()}
+        dossiers, companions, raw_orgs, raw_rules = (
+            await self._read(
+                budget,
+                lambda timeout: queries.read_unit_dossiers_with_context(
+                    driver,
+                    release_id=release_id,
+                    unit_ids=fused,
+                    as_of=args.as_of.isoformat(),
+                    timeout=timeout,
+                ),
+            )
+            if fused
+            else ([], {}, [], [])
+        )
+        by_unit: dict[str, dict[str, Any]] = {}
+        for row in dossiers:
+            by_unit.setdefault(str(row["unit_id"]), row)
+        resolutions = [
+            _resolve_dossier(
+                by_unit[uid],
+                companions,
+                release_id,
+                as_of=args.as_of,
+                event_date=event_date,
+                as_of_source=as_of_source,
+                matched_version_ids=matched_versions.get(uid, ()),
+            )
+            for uid in fused
+            if uid in by_unit
+        ]
+
+        # Only engage applicability & conflict rules when the release carries applicability/rule data.
+        if not _has_applicability_metadata(resolutions, raw_rules) and not any(
+            v.get("application_pending") for row in dossiers for v in row["versions"]
+        ):
+            evidences, required_companions = _collect_resolved_evidences(resolutions)
+            evidences, reranker_used, reranker_fallback = await self._maybe_rerank(
+                args.query, evidences, budget
+            )
+            external_refs = await self._read_external_refs(
+                driver, release, [ev.unit_id for ev in evidences], args.as_of, budget
+            )
+            return HybridSearchResult(
+                evidences=evidences,
+                external_refs=external_refs,
+                channels_used=channels_used,
+                candidates_by_channel=candidates_by_channel,
+                fused_unit_count=len(fused),
+                allowlist_version=queries.TRAVERSAL_ALLOWLIST_VERSION,
+                fulltext_variant=variant,
+                reranker_used=reranker_used,
+                reranker_fallback=reranker_fallback,
+                resolutions=resolutions,
+                required_companions=required_companions,
+            )
+
+        # Identify relevant topics from strong channel matches (never low-score tail noise)
+        # so general CTU and conflicting sibling regulations on the same topic are always included (AC3/AC4/AC5).
+        relevant_topics = list(
+            dict.fromkeys(
+                r.applicability_input.topic
+                for r in resolutions
+                if r.applicability_input is not None
+                and r.applicability_input.topic
+                and r.resolution.unit_id in strong_units
+            )
+        )
+        if not relevant_topics and resolutions:
+            first_topic = next(
+                (
+                    r.applicability_input.topic
+                    for r in resolutions
+                    if r.applicability_input is not None and r.applicability_input.topic
+                ),
+                None,
+            )
+            if first_topic:
+                relevant_topics = [first_topic]
+
+        if relevant_topics and budget.tool_calls + 2 <= budget.max_tool_calls:
+            sibling_ids = await self._read(
+                budget,
+                lambda timeout: queries.read_topic_siblings(
+                    driver,
+                    release_id=release_id,
+                    topics=relevant_topics,
+                    exclude_unit_ids=fused,
+                    limit=max(per_channel, 10),
+                    timeout=timeout,
+                ),
+            )
+            if sibling_ids:
+                sib_dossiers, sib_companions = await self._read(
+                    budget,
+                    lambda timeout: queries.read_unit_temporal(
+                        driver,
+                        release_id=release_id,
+                        unit_ids=sibling_ids,
+                        as_of=args.as_of.isoformat(),
+                        timeout=timeout,
+                    ),
+                )
+                companions.update(sib_companions)
+                sib_by_unit = {str(row["unit_id"]): row for row in sib_dossiers}
+                by_unit.update(sib_by_unit)
+                for uid in sibling_ids:
+                    if uid in sib_by_unit:
+                        resolutions.append(
+                            _resolve_dossier(
+                                sib_by_unit[uid],
+                                companions,
+                                release_id,
+                                as_of=args.as_of,
+                                event_date=event_date,
+                                as_of_source=as_of_source,
+                            )
+                        )
+
+        # A pending label or unknown sibling is not evidence that the general rule wins.
+        for item in resolutions:
+            uid = item.resolution.unit_id
+            versions = by_unit[uid]["versions"]
+            pending = any(
+                v.get("application_pending")
+                and v["version_id"] == item.resolution.selected_version_id
+                for v in versions
+            )
+            uncertain = item.resolution.status in ("UNKNOWN", "NEEDS_CLARIFICATION")
+            if (pending and uid in strong_units) or (
+                uncertain and any(v.get("topic") in relevant_topics for v in versions)
+            ):
+                pending_resolution = (
+                    RegulationResolution(
+                        kind="UNKNOWN",
+                        selected_version_ids=(),
+                        general_version_ids=(),
+                        unit_specific_version_ids=(),
+                        complementary_version_ids=(),
+                        conflicting_version_ids=(),
+                    )
+                    if pending
+                    else None
+                )
+                return HybridSearchResult(
+                    evidences=[],
+                    external_refs=[],
+                    channels_used=channels_used,
+                    candidates_by_channel=candidates_by_channel,
+                    fused_unit_count=len(fused),
+                    allowlist_version=queries.TRAVERSAL_ALLOWLIST_VERSION,
+                    fulltext_variant=variant,
+                    resolutions=[] if pending else [item],
+                    regulation_resolution=pending_resolution,
+                )
+
+        (
+            org_parents,
+            verified_org_keys,
+            org_aliases,
+            unit_org_aliases,
+            active_rules,
+            rule_evidences,
+        ) = _build_org_and_rule_context(
+            raw_orgs,
+            raw_rules,
+            companions,
+            release_id,
             as_of=args.as_of,
-            budget=budget,
             event_date=event_date,
-            as_of_source=as_of_source,
-            matched_versions=matched_versions,
         )
-        evidences, required_companions = _collect_resolved_evidences(resolutions)
-        evidences, reranker_used, reranker_fallback = await self._maybe_rerank(
-            args.query, evidences, budget
+
+        q_app = extract_question_applicability(
+            args.query,
+            org_aliases=unit_org_aliases,
         )
+        profile_hint = (
+            ProfileHint(
+                org_id=user_context.org_id,
+                organization_name=user_context.account_unit_name,
+                position=user_context.position,
+                account_only_unit=user_context.org_id is None,
+            )
+            if user_context is not None
+            else None
+        )
+        app_ctx = ApplicabilityContext(
+            question_facts=q_app.facts,
+            excluded_facts=q_app.excluded_facts,
+            profile=profile_hint,
+            asking_for_other=q_app.asking_for_other,
+            organization_parents=org_parents,
+            verified_org_keys=verified_org_keys,
+            org_aliases=org_aliases,
+        )
+
+        scoped_resolutions = [
+            r
+            for r in resolutions
+            if r.applicability_input is not None
+            and r.evidence is not None
+            and not any(
+                v.get("application_pending") and v["version_id"] == r.resolution.selected_version_id
+                for v in by_unit[r.resolution.unit_id]["versions"]
+            )
+            and (
+                not relevant_topics
+                or r.applicability_input.topic in relevant_topics
+                or (r.applicability_input.topic is None and r.resolution.unit_id in strong_units)
+            )
+        ]
+
+        evaluated: list[EvaluatedRegulation] = []
+        eval_by_vid: dict[str, ApplicabilityEvaluation] = {}
+        res_by_vid: dict[str, ResolvedUnitEvidence] = {}
+        for item in scoped_resolutions:
+            assert item.applicability_input is not None and item.evidence is not None
+            unit = item.applicability_input
+            if unit.conditions and not self.config.structured_conditions_enabled:
+                unit = replace(
+                    unit,
+                    conditions=tuple(
+                        ConditionInput(
+                            c.condition_id, c.text, c.source_fragment_id, verified=c.verified
+                        )
+                        for c in unit.conditions
+                    ),
+                )
+            ev_res = evaluate_applicability(unit, app_ctx, as_of=args.as_of)
+            evaluated.append(EvaluatedRegulation(unit, ev_res, item.effective_from))
+            eval_by_vid[item.evidence.version_id] = ev_res
+            res_by_vid[item.evidence.version_id] = item
+
+        reg_resolution = resolve_applicable_rules(
+            evaluated,
+            active_rules,
+            as_of=args.as_of,
+            release_id=release_id,
+        )
+
+        # Build annotated EvidenceItems, required companions, and H1 guards.
+        base_evidences, required_companions = _collect_resolved_evidences(scoped_resolutions)
+        all_by_vid: dict[str, EvidenceItem] = {ev.version_id: ev for ev in base_evidences}
+        for item in scoped_resolutions:
+            if item.delegation_evidence is not None:
+                all_by_vid.setdefault(
+                    item.delegation_evidence.version_id,
+                    replace(
+                        item.delegation_evidence,
+                        note=_append_note(
+                            item.delegation_evidence.note,
+                            "Căn cứ phân cấp thẩm quyền ban hành quy định riêng của đơn vị.",
+                        ),
+                    ),
+                )
+        for vid, rule_ev in rule_evidences.items():
+            all_by_vid.setdefault(vid, rule_ev)
+
+        applied_by_winner = {ap.winner_version_id: ap for ap in reg_resolution.applied_precedence}
+        conflicting_set = frozenset(reg_resolution.conflicting_version_ids)
+        disallowed_set = frozenset(
+            vid for vid, ev_res in eval_by_vid.items() if ev_res.status == "NOT_SATISFIED"
+        )
+
+        # Merge required_companions from PrecedenceRule / Delegation into temporal required_companions.
+        for winner_vid, comp_ids in reg_resolution.required_companions:
+            required_companions[winner_vid] = tuple(
+                dict.fromkeys((*required_companions.get(winner_vid, ()), *comp_ids))
+            )
+
+        # Keep both scopes together for the same topic, without coupling independent claims.
+        for vid in reg_resolution.complementary_version_ids:
+            scope = res_by_vid[vid].applicability_input
+            assert scope
+            if not scope.topic or scope.issuer_scope == "EXTERNAL":
+                continue
+            peers = [
+                other
+                for other in reg_resolution.complementary_version_ids
+                if (peer := res_by_vid[other].applicability_input)
+                and peer.topic == scope.topic
+                and {peer.issuer_scope, scope.issuer_scope} == {"CTU", "UNIT"}
+            ]
+            if peers:
+                required_companions[vid] = (*required_companions.get(vid, ()), *peers)
+
+        # Annotate EvidenceItems with verified scope, precedence, and conflict notes.
+        for vid, item in res_by_vid.items():
+            assert item.applicability_input is not None
+            ev = all_by_vid[vid]
+            note = _append_note(ev.note, _scope_note_for(item.applicability_input))
+            if vid in applied_by_winner:
+                ap = applied_by_winner[vid]
+                note = _append_note(
+                    note,
+                    f"Được chọn áp dụng theo quy tắc suy luận {ap.rule_id} "
+                    f"(phiên bản {ap.rule_version}, release {ap.release_id}): {ap.reason}",
+                )
+            elif vid in reg_resolution.superseded_version_ids:
+                note = _append_note(
+                    note,
+                    "Quy định được giữ lại để đối chiếu; trong trường hợp này ưu tiên "
+                    "áp dụng quy định được chọn theo quy tắc suy luận đã xác minh.",
+                )
+            elif vid in reg_resolution.complementary_version_ids:
+                note = _append_note(note, "Bổ sung cùng quy định liên quan.")
+            elif vid in conflicting_set:
+                note = _append_note(
+                    note,
+                    "Cảnh báo xung đột: quy định đang mâu thuẫn với nguồn khác và chưa có quy tắc "
+                    "suy luận đã xác minh để chọn.",
+                )
+            all_by_vid[vid] = replace(ev, note=note)
+
+        for ap in reg_resolution.applied_precedence:
+            if ap.source_version_id in all_by_vid:
+                rule_ev = all_by_vid[ap.source_version_id]
+                all_by_vid[ap.source_version_id] = replace(
+                    rule_ev,
+                    note=_append_note(
+                        rule_ev.note,
+                        f"Căn cứ quy tắc suy luận {ap.rule_id} (phiên bản {ap.rule_version}, "
+                        f"release {ap.release_id}): {ap.reason}",
+                    ),
+                )
+
+        # Ordered candidate evidence list: selected -> retained general CTU -> companions -> conflicting.
+        ordered_vids: list[str] = []
+        for vid in (
+            *reg_resolution.selected_version_ids,
+            *reg_resolution.superseded_version_ids,
+            *reg_resolution.conflicting_version_ids,
+        ):
+            if vid not in ordered_vids and vid in all_by_vid and vid not in disallowed_set:
+                ordered_vids.append(vid)
+                for comp_id in required_companions.get(vid, ()):
+                    if comp_id not in ordered_vids and comp_id in all_by_vid:
+                        ordered_vids.append(comp_id)
+
+        ordered_evidences = [all_by_vid[vid] for vid in ordered_vids]
+        conflicting_evidences = [
+            all_by_vid[vid] for vid in reg_resolution.conflicting_version_ids if vid in all_by_vid
+        ]
+        clarify_evidences = [
+            all_by_vid[vid]
+            for vid, ev_res in eval_by_vid.items()
+            if ev_res.status == "UNKNOWN" and ev_res.missing_facts and vid in all_by_vid
+        ]
         external_refs = await self._read_external_refs(
-            driver, release, [ev.unit_id for ev in evidences], args.as_of, budget
+            driver,
+            release,
+            list(dict.fromkeys(ev.unit_id for ev in ordered_evidences)),
+            args.as_of,
+            budget,
         )
         return HybridSearchResult(
-            evidences=evidences,
+            evidences=ordered_evidences,
             external_refs=external_refs,
             channels_used=channels_used,
             candidates_by_channel=candidates_by_channel,
             fused_unit_count=len(fused),
             allowlist_version=queries.TRAVERSAL_ALLOWLIST_VERSION,
             fulltext_variant=variant,
-            reranker_used=reranker_used,
-            reranker_fallback=reranker_fallback,
+            reranker_used=False,
+            reranker_fallback=False,
             resolutions=resolutions,
             required_companions=required_companions,
+            regulation_resolution=reg_resolution,
+            disallowed_version_ids=disallowed_set,
+            conflicting_version_ids=conflicting_set,
+            conflicting_evidences=conflicting_evidences,
+            clarify_evidences=clarify_evidences,
         )
 
     async def targeted_retrieve(
@@ -1400,6 +2163,8 @@ class Retriever:
         release: GraphRelease,
         *,
         target: str,
+        question: str,
+        user_context: UserContext,
         seed_unit_ids: Sequence[str],
         as_of: date,
         budget: Budget,
@@ -1412,7 +2177,6 @@ class Retriever:
         per_channel = budget.max_candidates_per_channel
         driver = self._driver(release)
         release_id = str(release.release_id)
-        variant = self.config.fulltext_variant
         seed_list = list(dict.fromkeys(seed_unit_ids))
 
         ranked_lists: dict[str, list[tuple[str, str]]] = {
@@ -1460,7 +2224,7 @@ class Retriever:
                 ranked_lists["exact"] = [
                     (str(r["unit_id"]), str(r["matched_version_id"])) for r in e_rows
                 ]
-            ft_query = build_fulltext_query(cleaned_target, variant=variant)
+            ft_query = build_fulltext_query(cleaned_target, variant=self.config.fulltext_variant)
             if ft_query:
                 f_rows = await self._read(
                     budget,
@@ -1493,8 +2257,6 @@ class Retriever:
                     (str(r["unit_id"]), str(r["matched_version_id"])) for r in v_rows
                 ]
 
-        channels_used = tuple(name for name, hits in ranked_lists.items() if hits)
-        candidates_by_channel = {name: len(hits) for name, hits in ranked_lists.items()}
         seed_set = set(seed_list)
         filtered_lists = {
             name: [(uid, vid) for uid, vid in hits if uid not in seed_set]
@@ -1504,28 +2266,21 @@ class Retriever:
         matched_versions = _matched_versions_by_unit(
             filtered_lists["exact"], filtered_lists["fulltext"], filtered_lists["vector"]
         )
-        resolutions = await self.resolve_units(
+        strong_units = set(seed_list)
+        strong_units.update(uid for uid, _ in filtered_lists["exact"])
+        if fused:
+            strong_units.add(fused[0])
+        return await self._resolve_candidates(
             release,
-            unit_ids=fused,
-            as_of=as_of,
-            budget=budget,
-            event_date=event_date,
-            as_of_source=as_of_source,
-            matched_versions=matched_versions,
-        )
-        evidences, required_companions = _collect_resolved_evidences(resolutions)
-        all_units = list(dict.fromkeys([*seed_list, *(ev.unit_id for ev in evidences)]))
-        external_refs = await self._read_external_refs(driver, release, all_units, as_of, budget)
-        return HybridSearchResult(
-            evidences=evidences,
-            external_refs=external_refs,
-            channels_used=channels_used,
-            candidates_by_channel=candidates_by_channel,
-            fused_unit_count=len(fused),
-            allowlist_version=queries.TRAVERSAL_ALLOWLIST_VERSION,
-            fulltext_variant=variant,
-            resolutions=resolutions,
-            required_companions=required_companions,
+            HybridSearchInput(query=question, as_of=as_of, top_k=per_channel),
+            budget,
+            ranked_lists,
+            [*seed_list, *fused],
+            matched_versions,
+            strong_units,
+            event_date,
+            as_of_source,
+            user_context,
         )
 
     async def read_versions(

@@ -741,6 +741,133 @@ def test_rel_application(owner: str, graph: Driver, tmp_path: Path) -> None:
     assert graph.execute_query("MATCH (s:Subject) RETURN count(s)").records[0][0] == 2
 
 
+def test_rel_precedence_delegation_and_org_hierarchy(
+    owner: str, graph: Driver, tmp_path: Path
+) -> None:
+    general = document(
+        tmp_path,
+        1,
+        "Trường phân cấp cho đơn vị quy định mức hỗ trợ riêng. "
+        "Khi có phân cấp hợp lệ, quy định riêng của đơn vị được áp dụng ưu tiên.",
+    )
+    general["document_class"] = "ADMINISTRATIVE"
+    general["issuer_level"] = "UNIVERSITY"
+    general["issuer_scope"] = "CTU"
+    general["legal_rank"] = 10
+    general["authority_verified"] = True
+    general["organizations"] = [
+        {
+            "key": "CTU",
+            "name": "Trường Đại học Cần Thơ",
+            "source": "a",
+            "verified": True,
+            "is_general": True,
+            "effective_from": "2026-01-01",
+        },
+        {
+            "key": "CNTT",
+            "name": "Khoa Công nghệ Thông tin",
+            "source": "a",
+            "verified": True,
+            "parent": "CTU",
+            "effective_from": "2026-01-01",
+        },
+    ]
+    general["precedence_rules"] = [
+        {
+            "rule_id": "pr-verified",
+            "version": "1",
+            "strategy": "DELEGATED_UNIT_SPECIFIC",
+            "description": "Quy định riêng có phân cấp ưu tiên quy định chung.",
+            "topic": "Hội thảo",
+            "requires_delegation": True,
+            "source": "a",
+            "verified": True,
+            "effective_from": "2026-01-01",
+            "effective_to": "2026-06-30",
+        },
+        {
+            "rule_id": "pr-unverified",
+            "version": "1",
+            "strategy": "DELEGATED_UNIT_SPECIFIC",
+            "description": "Quy tắc chưa xác minh không được ghi đồ thị.",
+            "source": "a",
+            "verified": False,
+            "effective_from": "2026-01-01",
+        },
+    ]
+    unit_doc = document(tmp_path, 2, "Khoa CNTT hỗ trợ hội thảo 800.000 đồng cho giảng viên.")
+    unit_doc["document_class"] = "ADMINISTRATIVE"
+    unit_doc["issuer_level"] = "UNIT"
+    unit_doc["issuer_scope"] = "UNIT"
+    unit_doc["legal_rank"] = 20
+    unit_doc["authority_verified"] = True
+    unit_doc["units"][0]["application"] = {
+        "verified": True,
+        "topic": "Hội thảo",
+        "organization": "CNTT",
+        "subjects": {"occupation": ["Giảng viên", "Nghiên cứu viên"]},
+        "norm_aspect": "support_amount",
+        "norm_value": "800000",
+        "delegation_doc": "D1",
+        "delegation_unit": "a",
+        "complementary_to": ["D1:a"],
+    }
+    bad_deleg = document(tmp_path, 3, "Văn bản tham chiếu phân cấp chưa tồn tại.")
+    bad_deleg["units"][0]["application"] = {
+        "verified": True,
+        "topic": "Hội thảo",
+        "organization": "CNTT",
+        "delegation_doc": "MISSING",
+        "delegation_unit": "z",
+    }
+    half_deleg = document(tmp_path, 4, "Văn bản chỉ ghi nửa thông tin phân cấp.")
+    half_deleg["units"][0]["application"] = {
+        "verified": True,
+        "topic": "Hội thảo",
+        "organization": "CNTT",
+        "delegation_doc": "D1",
+    }
+    unsourced_expr = document(tmp_path, 5, "Văn bản có biểu thức điều kiện nhưng thiếu nguyên văn.")
+    unsourced_expr["units"][0]["application"] = {
+        "verified": True,
+        "topic": "Hội thảo",
+        "organization": "CNTT",
+        "condition_expr": {"fact_key": "years_of_service", "op": "gte", "value": 5},
+    }
+
+    report = stage_relations(
+        owner, graph, tmp_path, general, unit_doc, bad_deleg, half_deleg, unsourced_expr
+    )
+    assert sorted(r["reason"] for r in report["pending"]) == [
+        "unverified_application",
+        "unverified_delegation",
+        "unverified_delegation",
+        "unverified_precedence_rule",
+    ]
+    pending_versions = graph.execute_query(
+        """
+        MATCH (d:LegalDocument {number: $number})-[:HAS_UNIT]->(:LegalUnit)-[:HAS_VERSION]->(v:LegalUnitVersion)
+        RETURN v.application_pending
+    """,
+        parameters_={"number": unsourced_expr["number"]},
+    ).records
+    assert [r.values() for r in pending_versions] == [[True]]
+    rows = graph.execute_query("""
+        MATCH (child:Organization {key: 'CNTT'})-[:BELONGS_TO]->(parent:Organization {key: 'CTU'})
+        MATCH (pr:PrecedenceRule)-[:SOURCED_FROM]->(:SourceFragment)
+        MATCH (src:LegalUnitVersion)-[:HAS_PRECEDENCE_RULE]->(pr)
+        MATCH (uv:LegalUnitVersion)-[:DELEGATED_BY]->(src)
+        MATCH (uv)-[:COMPLEMENTS]->(src)
+        RETURN child.key, parent.is_general, pr.rule_id, pr.version, uv.norm_aspect, uv.norm_value
+    """).records
+    assert [r.values() for r in rows] == [
+        ["CNTT", True, "pr-verified", "1", "support_amount", "800000"]
+    ]
+    assert graph.execute_query("MATCH (p:PrecedenceRule) RETURN count(p)").records[0][0] == 1
+    assert graph.execute_query("MATCH (s:Subject) RETURN count(s)").records[0][0] == 2
+
+
 def procedure_data(root: Path) -> dict[str, Any]:
     doc = document(root, 2, "Bước 1. Khoa A nhận hồ sơ. Bắt buộc dùng M2. Phụ lục định mức.")
     doc["units"][0]["kind"] = "APPENDIX"

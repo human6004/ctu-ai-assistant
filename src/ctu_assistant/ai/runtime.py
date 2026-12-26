@@ -31,10 +31,13 @@ from .retrieval import (
     merge_evidences,
 )
 from .rules import (
+    APPLICABILITY_RULES_VERSION,
+    CONFLICT_RULES_VERSION,
     TEMPORAL_RULES_VERSION,
     ClaimSignal,
     Decision,
     PolicySignals,
+    RegulationResolution,
     SourceGap,
     decide,
 )
@@ -85,6 +88,11 @@ class State(TypedDict, total=False):
     external_refs: list[ExternalRef]
     resolutions: list[ResolvedUnitEvidence]
     required_companions: dict[str, tuple[str, ...]]
+    regulation_resolution: RegulationResolution | None
+    disallowed_version_ids: frozenset[str]
+    conflicting_version_ids: frozenset[str]
+    conflicting_evidences: list[EvidenceItem]
+    clarify_evidences: list[EvidenceItem]
     channels_used: list[str]
     candidates_by_channel: dict[str, int]
     fused_unit_count: int
@@ -425,13 +433,25 @@ class Runtime:
     def _trace(self, state: State) -> RunTrace:
         budget = state.get("budget")
         run = state.get("run")
+        reg_res = state.get("regulation_resolution")
         return RunTrace(
             route_path=state.get("route"),
             as_of_source=run.as_of_source if run else None,
             temporal_rules_version=TEMPORAL_RULES_VERSION,
+            applicability_rules_version=APPLICABILITY_RULES_VERSION,
+            conflict_rules_version=CONFLICT_RULES_VERSION,
+            reasoning_rule_ids=(
+                [ap.rule_id for ap in reg_res.applied_precedence] if reg_res is not None else []
+            ),
+            used_assumption_sources=(
+                list(dict.fromkeys(a.source for a in reg_res.used_assumptions))
+                if reg_res is not None
+                else []
+            ),
             channels_used=list(state.get("channels_used", ())),
             allowlist_version=state.get("allowlist_version"),
             fulltext_variant=state.get("fulltext_variant"),
+            structured_conditions_enabled=self.retrieval_config.structured_conditions_enabled,
             reranker_enabled=self.retrieval_config.reranker_enabled,
             reranker_used=bool(state.get("reranker_used", False)),
             reranker_fallback=bool(state.get("reranker_fallback", False)),
@@ -596,6 +616,162 @@ class Runtime:
             citations=citations,
         )
 
+    async def _clarify_missing_applicability_fact(
+        self,
+        state: State,
+        reg_res: RegulationResolution,
+        *,
+        profile: str,
+    ) -> Answer:
+        run = state["run"]
+        release = run.release
+        budget = state["budget"]
+        pol = decide(
+            PolicySignals(
+                claims=(
+                    ClaimSignal(
+                        "applicability:missing",
+                        "UNKNOWN",
+                        rules_passed=False,
+                        citations_passed=False,
+                        requirements=reg_res.missing_facts,
+                    ),
+                ),
+                clarifications_left=budget.clarifications_remaining(),
+            )
+        )
+        if pol.action == "CLARIFY":
+            try:
+                budget.consume_clarification()
+            except BudgetExceededError:
+                return self._insufficient(state, profile=profile)
+        clarify_evs = state.get("clarify_evidences", [])[: answer_mod.MAX_CLAIMS]
+        citations: tuple[Citation, ...] = ()
+        if release is not None and clarify_evs:
+            try:
+                checked = await answer_mod.verify_draft(
+                    answer_mod.build_exact_draft(clarify_evs),
+                    release=release,
+                    as_of=run.as_of,
+                    event_date=run.submission_date,
+                    as_of_source=run.as_of_source,
+                    evidences=clarify_evs,
+                    retriever=self.retriever,
+                    model=self.model,
+                    budget=budget,
+                    model_timeout=self.model_timeout,
+                    exact_verbatim=True,
+                )
+            except SourceUnavailableError:
+                return self._source_unavailable(state)
+            except BudgetExceededError:
+                return self._insufficient(state, profile=profile)
+            if not checked.passed:
+                return self._insufficient(state, profile=profile)
+            citations = checked.citations
+        address = run.user_context.form_of_address
+        parts = [
+            answer_mod.format_applicability_clarification(
+                reg_res.missing_facts, clarify_evs, address=address
+            )
+        ]
+        if assumption := answer_mod.format_assumptions_note(
+            reg_res.used_assumptions, address=address
+        ):
+            parts.append(assumption)
+        return self._with_policy(
+            state,
+            text="\n\n".join(parts),
+            status="ABSTAINED",
+            profile=profile,
+            reason=pol.reason,
+            decision=pol,
+            citations=citations,
+        )
+
+    async def _verify_conflict_citations(
+        self, state: State, conflicting_evs: Sequence[EvidenceItem]
+    ) -> tuple[Citation, ...]:
+        run = state["run"]
+        release = run.release
+        if release is None or not conflicting_evs:
+            return ()
+        if len(conflicting_evs) > answer_mod.MAX_CLAIMS:
+            return ()
+        draft = answer_mod.GeneratedDraft(
+            claims=[
+                answer_mod.DraftClaim(
+                    claim_id=f"conflict-{idx}",
+                    text=ev.quote,
+                    evidence_refs=[ev.version_id],
+                )
+                for idx, ev in enumerate(conflicting_evs, start=1)
+            ]
+        )
+        checked = await answer_mod.verify_draft(
+            draft,
+            release=release,
+            as_of=run.as_of,
+            event_date=run.submission_date,
+            as_of_source=run.as_of_source,
+            evidences=conflicting_evs,
+            retriever=self.retriever,
+            model=self.model,
+            budget=state["budget"],
+            model_timeout=self.model_timeout,
+            exact_verbatim=True,
+        )
+        return checked.citations if checked.passed else ()
+
+    async def _conflict_abstain(
+        self,
+        state: State,
+        reg_res: RegulationResolution,
+        *,
+        profile: str,
+    ) -> Answer:
+        run = state["run"]
+        address = run.user_context.form_of_address
+        conflicting_evs = state.get("conflicting_evidences", [])
+        pol = decide(
+            PolicySignals(
+                claims=tuple(
+                    ClaimSignal(
+                        f"conflict:{idx}",
+                        "CONFLICTED",
+                        rules_passed=False,
+                        citations_passed=True,
+                        conflict=True,
+                    )
+                    for idx in range(1, max(2, len(reg_res.conflicts) + 1))
+                )
+            )
+        )
+        try:
+            conflict_citations = await self._verify_conflict_citations(state, conflicting_evs)
+        except SourceUnavailableError:
+            return self._source_unavailable(state)
+        except BudgetExceededError:
+            conflict_citations = ()
+        parts = [
+            answer_mod.format_conflict_warning(
+                reg_res, conflict_citations, as_of=run.as_of, address=address
+            )
+        ]
+        if assumption := answer_mod.format_assumptions_note(
+            reg_res.used_assumptions, address=address
+        ):
+            parts.append(assumption)
+        return self._with_policy(
+            state,
+            text="\n\n".join(parts),
+            status="ABSTAINED",
+            profile=profile,
+            reason=pol.reason,
+            decision=pol,
+            citations=conflict_citations,
+        )
+
     async def understand(self, state: State) -> State:
         get_stream_writer()("understanding")
         run = state["run"]
@@ -615,6 +791,11 @@ class Runtime:
             "external_refs": [],
             "resolutions": [],
             "required_companions": {},
+            "regulation_resolution": None,
+            "disallowed_version_ids": frozenset(),
+            "conflicting_version_ids": frozenset(),
+            "conflicting_evidences": [],
+            "clarify_evidences": [],
             "channels_used": [],
             "candidates_by_channel": {},
             "fused_unit_count": 0,
@@ -780,13 +961,17 @@ class Runtime:
         counts = dict(state.get("candidates_by_channel", {}))
         for ch, num in res.candidates_by_channel.items():
             counts[ch] = counts.get(ch, 0) + num
-        evidences = merge_evidences([*state.get("evidences", []), *res.evidences])
+        evidences = (
+            res.evidences
+            if res.regulation_resolution
+            else merge_evidences([*state.get("evidences", []), *res.evidences])
+        )
         external_refs = _merge_external_refs(state.get("external_refs", []), res.external_refs)
         resolutions = _merge_resolutions(state.get("resolutions", []), res.resolutions)
         req_comp = dict(state.get("required_companions", {}))
         for vid, companions in res.required_companions.items():
             req_comp[vid] = tuple(dict.fromkeys((*req_comp.get(vid, ()), *companions)))
-        return State(
+        updates: State = State(
             evidences=evidences,
             external_refs=external_refs,
             resolutions=resolutions,
@@ -799,6 +984,13 @@ class Runtime:
             reranker_used=bool(state.get("reranker_used", False) or res.reranker_used),
             reranker_fallback=bool(state.get("reranker_fallback", False) or res.reranker_fallback),
         )
+        if res.regulation_resolution is not None:
+            updates["regulation_resolution"] = res.regulation_resolution
+            updates["disallowed_version_ids"] = res.disallowed_version_ids
+            updates["conflicting_version_ids"] = res.conflicting_version_ids
+            updates["conflicting_evidences"] = list(res.conflicting_evidences)
+            updates["clarify_evidences"] = list(res.clarify_evidences)
+        return updates
 
     async def retrieve_hybrid(self, state: State) -> State:
         write = get_stream_writer()
@@ -821,6 +1013,7 @@ class Runtime:
                 budget=state["budget"],
                 document_numbers=doc_numbers,
                 unit_labels=unit_labels,
+                user_context=run.user_context,
             )
         except SourceUnavailableError:
             return {"fixed": self._source_unavailable(state)}
@@ -838,6 +1031,14 @@ class Runtime:
                     merged_state, primary_clarify, profile=TEMPLATES
                 ),
             }
+        reg_res = updates.get("regulation_resolution")
+        if reg_res is not None and reg_res.kind == "NEEDS_CLARIFICATION" and reg_res.missing_facts:
+            return {
+                **updates,
+                "fixed": await self._clarify_missing_applicability_fact(
+                    merged_state, reg_res, profile=TEMPLATES
+                ),
+            }
         if not updates.get("evidences"):
             clarify_item = next(
                 (
@@ -853,6 +1054,32 @@ class Runtime:
                     **updates,
                     "fixed": await self._clarify_missing_temporal_fact(
                         merged_state, clarify_item, profile=TEMPLATES
+                    ),
+                }
+            if reg_res is not None and reg_res.kind in ("NONE_APPLICABLE", "UNKNOWN"):
+                address = run.user_context.form_of_address
+                base_msg = (
+                    "Không tìm thấy quy định phù hợp với nhóm đối tượng và đơn vị đang xét tại "
+                    "thời điểm này."
+                    if reg_res.kind == "NONE_APPLICABLE"
+                    else "Điều kiện áp dụng của quy định liên quan chưa được xác minh hoặc không "
+                    "đủ dữ kiện để kiểm tra xác định; Trợ lý không suy đoán."
+                )
+                parts = [base_msg]
+                if assumption := answer_mod.format_assumptions_note(
+                    reg_res.used_assumptions, address=address
+                ):
+                    parts.append(assumption)
+                pol = decide(PolicySignals(claims=()))
+                return {
+                    **updates,
+                    "fixed": self._with_policy(
+                        merged_state,
+                        text="\n\n".join(parts),
+                        status="ABSTAINED",
+                        profile=TEMPLATES,
+                        reason=pol.reason,
+                        decision=pol,
                     ),
                 }
             if resolutions:
@@ -880,6 +1107,8 @@ class Runtime:
             res = await self.retriever.targeted_retrieve(
                 release,
                 target=target,
+                question=run.question,
+                user_context=run.user_context,
                 seed_unit_ids=[ev.unit_id for ev in state.get("evidences", ())],
                 as_of=run.as_of,
                 event_date=run.submission_date,
@@ -910,12 +1139,39 @@ class Runtime:
             }
 
         write("checking_validity")
-        old_ev_count = len(state.get("evidences", ()))
-        old_ref_count = len(state.get("external_refs", ()))
         updates = self._record_search_result(state, res)
+        merged_state: State = {**state, **updates}
+        if primary_clarify := _find_primary_clarification(res.resolutions):
+            return {
+                **updates,
+                "fixed": await self._clarify_missing_temporal_fact(
+                    merged_state, primary_clarify, profile=TEMPLATES
+                ),
+            }
+        if (
+            not res.evidences
+            and res.resolutions
+            and all(r.resolution.status == "UNKNOWN" for r in res.resolutions)
+        ):
+            return {
+                **updates,
+                "fixed": self._temporal_abstain(merged_state, res.resolutions, profile=TEMPLATES),
+            }
+        reg = res.regulation_resolution
+        if reg and reg.kind == "NEEDS_CLARIFICATION":
+            return {
+                **updates,
+                "fixed": await self._clarify_missing_applicability_fact(
+                    merged_state, reg, profile=TEMPLATES
+                ),
+            }
+        if reg and not res.evidences:
+            return {**updates, "fixed": self._insufficient(merged_state, profile=TEMPLATES)}
         found_new = (
-            len(updates.get("evidences", ())) > old_ev_count
-            or len(updates.get("external_refs", ())) > old_ref_count
+            {ev.version_id for ev in updates["evidences"]}
+            != {ev.version_id for ev in state.get("evidences", ())}
+            or len(updates["external_refs"]) > len(state.get("external_refs", ()))
+            or reg != state.get("regulation_resolution")
         )
         return {
             **updates,
@@ -950,6 +1206,7 @@ class Runtime:
                 model_timeout=self.model_timeout,
                 feedback=state.get("feedback"),
                 external_refs=state.get("external_refs", ()),
+                regulation_resolution=state.get("regulation_resolution"),
             )
         except BudgetExceededError:
             return {"fixed": self._insufficient(state, profile=self.model.profile)}
@@ -982,6 +1239,9 @@ class Runtime:
             if exact_verbatim
             else (self.model.profile if self.model else TEMPLATES)
         )
+        disallowed_ids = state.get("disallowed_version_ids", frozenset())
+        conflicting_ids = state.get("conflicting_version_ids", frozenset())
+        reg_res = state.get("regulation_resolution")
         if cached is not None:
             result = cached
         else:
@@ -999,6 +1259,9 @@ class Runtime:
                     model_timeout=self.model_timeout,
                     exact_verbatim=exact_verbatim,
                     required_companions=state.get("required_companions"),
+                    disallowed_version_ids=disallowed_ids,
+                    conflicting_version_ids=conflicting_ids,
+                    resolution=reg_res,
                 )
             except SourceUnavailableError:
                 write(self._source_unavailable(state))
@@ -1029,6 +1292,9 @@ class Runtime:
                 try:
                     budget.consume_regeneration()
                 except BudgetExceededError:
+                    if reg_res is not None and reg_res.conflicts:
+                        write(await self._conflict_abstain(state, reg_res, profile=profile))
+                        return {"next_step": "__end__"}
                     write(self._insufficient(state, profile=profile))
                     return {"next_step": "__end__"}
                 return {"feedback": result.failure_reason, "next_step": "generate_legal"}
@@ -1037,10 +1303,62 @@ class Runtime:
                     budget.mark_exhausted("max_regenerations")
                 elif budget.model_calls + 2 > budget.max_model_calls:
                     budget.mark_exhausted("max_model_calls")
-            write(self._insufficient(state, profile=profile))
-            return {"next_step": "__end__"}
+            # When unresolved conflict persists after regeneration budget, keep only verified
+            # independent claims (PARTIAL/conflict) or abstain with conflict warning (AC5).
+            if reg_res is not None and reg_res.conflicts:
+                safe_claims = [
+                    c
+                    for c in draft.claims
+                    if not (set(c.evidence_refs) & (conflicting_ids | disallowed_ids))
+                ]
+                recovered = None
+                if safe_claims:
+                    try:
+                        filtered = answer_mod.GeneratedDraft(claims=safe_claims, gaps=draft.gaps)
+                        recovered = await answer_mod.verify_draft(
+                            filtered,
+                            release=release,
+                            as_of=run.as_of,
+                            event_date=run.submission_date,
+                            as_of_source=run.as_of_source,
+                            evidences=state["evidences"],
+                            retriever=self.retriever,
+                            model=self.model,
+                            budget=budget,
+                            model_timeout=self.model_timeout,
+                            exact_verbatim=False,
+                            required_companions=state.get("required_companions"),
+                            disallowed_version_ids=disallowed_ids,
+                            conflicting_version_ids=conflicting_ids,
+                            resolution=reg_res,
+                        )
+                    except SourceUnavailableError:
+                        write(self._source_unavailable(state))
+                        return {"next_step": "__end__"}
+                    except answer_mod.VerifierUnavailableError:
+                        write(
+                            self._with_policy(
+                                state,
+                                text=UNAVAILABLE_MODEL,
+                                status="UNAVAILABLE",
+                                profile=profile,
+                                reason="model_unavailable",
+                                decision=None,
+                            )
+                        )
+                        return {"next_step": "__end__"}
+                    except BudgetExceededError:
+                        recovered = None
+                if recovered is not None and recovered.passed:
+                    result = recovered
+                else:
+                    write(await self._conflict_abstain(state, reg_res, profile=profile))
+                    return {"next_step": "__end__"}
+            else:
+                write(self._insufficient(state, profile=profile))
+                return {"next_step": "__end__"}
 
-        # All asserted claims passed H1. Evaluate Decision Policy over verified claims + declared gaps.
+        # All asserted claims passed H1. Evaluate Decision Policy over verified claims + gaps + conflicts.
         relevant_refs = _relevant_external_refs(
             run.question,
             state.get("evidences", []),
@@ -1099,7 +1417,20 @@ class Runtime:
                     )
                 )
 
-        all_signals = (*result.claim_signals, *gap_signals, *temporal_signals)
+        conflict_signals: list[ClaimSignal] = []
+        if reg_res is not None and reg_res.conflicts:
+            for idx, _ in enumerate(reg_res.conflicts, start=1):
+                conflict_signals.append(
+                    ClaimSignal(
+                        claim_id=f"conflict:{idx}",
+                        support_status="CONFLICTED",
+                        rules_passed=False,
+                        citations_passed=True,
+                        conflict=True,
+                    )
+                )
+
+        all_signals = (*result.claim_signals, *gap_signals, *temporal_signals, *conflict_signals)
         pol = decide(
             PolicySignals(
                 claims=all_signals,
@@ -1131,10 +1462,24 @@ class Runtime:
                 "next_step": "retrieve_targeted",
             }
 
+        address = run.user_context.form_of_address
+        assumption_note = (
+            answer_mod.format_assumptions_note(reg_res.used_assumptions, address=address)
+            if reg_res is not None
+            else None
+        )
+
         if pol.action == "ANSWER":
-            cited_notes = _cited_temporal_notes(state.get("resolutions", []), result.citations)
+            extra_notes = _cited_temporal_notes(state.get("resolutions", []), result.citations)
+            if reg_res is not None:
+                extra_notes.extend(
+                    answer_mod.format_scope_and_precedence_notes(reg_res, result.citations)
+                )
+            if assumption_note:
+                extra_notes.append(assumption_note)
+            extra_notes = list(dict.fromkeys(extra_notes))
             final_text = (
-                f"{result.text}\n\n" + "\n".join(cited_notes) if cited_notes else result.text
+                f"{result.text}\n\n" + "\n".join(extra_notes) if extra_notes else result.text
             )
             write(
                 self._with_policy(
@@ -1150,7 +1495,59 @@ class Runtime:
             )
             return {"next_step": "__end__"}
 
-        address = run.user_context.form_of_address
+        if pol.reason == "conflict" and reg_res is not None and reg_res.conflicts:
+            conflicting_evs = state.get("conflicting_evidences", [])
+            try:
+                conflict_citations = await self._verify_conflict_citations(state, conflicting_evs)
+            except SourceUnavailableError:
+                write(self._source_unavailable(state))
+                return {"next_step": "__end__"}
+            except BudgetExceededError:
+                conflict_citations = ()
+            warning = answer_mod.format_conflict_warning(
+                reg_res, conflict_citations, as_of=run.as_of, address=address
+            )
+            if pol.action == "PARTIAL":
+                allowed_ids = set(pol.supported_claims)
+                kept_claims = tuple(c for c in result.claims if c.claim_id in allowed_ids)
+                kept_citations = tuple(c for c in result.citations if c.claim_id in allowed_ids)
+                cited_notes = _cited_temporal_notes(state.get("resolutions", []), kept_citations)
+                body = "\n".join(c.text for c in kept_claims)
+                extra = [
+                    *cited_notes,
+                    *answer_mod.format_scope_and_precedence_notes(reg_res, kept_citations),
+                    warning,
+                ]
+                if assumption_note:
+                    extra.append(assumption_note)
+                combined = f"{body}\n\n" + "\n".join(extra) if body else "\n\n".join(extra)
+                write(
+                    self._with_policy(
+                        state,
+                        text=combined,
+                        status="PARTIAL",
+                        profile=profile,
+                        reason=pol.reason,
+                        decision=pol,
+                        claims=kept_claims,
+                        citations=(*kept_citations, *conflict_citations),
+                    )
+                )
+                return {"next_step": "__end__"}
+            extra_abstain = [warning, assumption_note] if assumption_note else [warning]
+            write(
+                self._with_policy(
+                    state,
+                    text="\n\n".join(extra_abstain),
+                    status="ABSTAINED",
+                    profile=profile,
+                    reason=pol.reason,
+                    decision=pol,
+                    citations=conflict_citations,
+                )
+            )
+            return {"next_step": "__end__"}
+
         unknown_notes = list(
             dict.fromkeys(
                 note
@@ -1176,7 +1573,13 @@ class Runtime:
             kept_citations = tuple(c for c in result.citations if c.claim_id in allowed_ids)
             cited_notes = _cited_temporal_notes(state.get("resolutions", []), kept_citations)
             body = "\n".join(c.text for c in kept_claims)
-            extra = [*cited_notes, note] if note else cited_notes
+            if reg_res:
+                cited_notes.extend(
+                    answer_mod.format_scope_and_precedence_notes(reg_res, kept_citations)
+                )
+            extra = [*cited_notes, note] if note else list(cited_notes)
+            if assumption_note:
+                extra.append(assumption_note)
             combined = f"{body}\n\n" + "\n".join(extra) if body and extra else (body or note)
             write(
                 self._with_policy(
@@ -1192,10 +1595,11 @@ class Runtime:
             )
             return {"next_step": "__end__"}
 
+        final_abstain = f"{note}\n\n{assumption_note}" if assumption_note else note
         write(
             self._with_policy(
                 state,
-                text=note,
+                text=final_abstain,
                 status="ABSTAINED",
                 profile=profile,
                 reason=pol.reason,

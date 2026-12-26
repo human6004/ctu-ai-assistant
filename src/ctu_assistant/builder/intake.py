@@ -49,8 +49,14 @@ class Application(BaseModel):
     verified: StrictBool = False
     topic: Text
     organization: Text | None = None
-    subjects: dict[Text, Text] = {}
+    subjects: dict[Text, Text | list[Text]] = {}
     condition: Text | None = None
+    norm_aspect: Text | None = None
+    norm_value: Text | None = None
+    complementary_to: list[Text] = []
+    condition_expr: dict[str, object] | None = None
+    delegation_doc: Text | None = None
+    delegation_unit: Text | None = None
 
 
 class Sourced(BaseModel):
@@ -64,9 +70,25 @@ class Sourced(BaseModel):
 class Organization(Sourced):
     key: Text
     name: Text
+    parent: Text | None = None
+    is_general: StrictBool = False
     renamed_from: Text | None = None
     split_from: Text | None = None
     merged_from: list[Text] = []
+
+
+class PrecedenceRuleSpec(Sourced):
+    rule_id: Text
+    version: Text
+    strategy: Literal[
+        "HIGHER_LEGAL_HIERARCHY",
+        "DELEGATED_UNIT_SPECIFIC",
+        "SPECIALIZED_SCOPE",
+        "NEWER_SAME_AUTHORITY",
+    ]
+    description: Text
+    topic: Text | None = None
+    requires_delegation: StrictBool = False
 
 
 class Function(Sourced):
@@ -154,6 +176,11 @@ class Document(BaseModel):
     issued: LegalDate
     effective_from: LegalDate | None
     effective_to: LegalDate | None = None
+    document_class: Literal["NORMATIVE", "ADMINISTRATIVE"] | None = None
+    issuer_level: Literal["CENTRAL", "MINISTRY", "UNIVERSITY", "UNIT"] | None = None
+    issuer_scope: Literal["EXTERNAL", "CTU", "UNIT"] | None = None
+    legal_rank: int = 0
+    authority_verified: StrictBool = False
     units: list[Unit] = Field(min_length=1)
     method: Text
     source_hash: str = Field(pattern="^[0-9a-f]{64}$")
@@ -162,6 +189,7 @@ class Document(BaseModel):
     procedures: list[Procedure] = []
     organizations: list[Organization] = []
     functions: list[Function] = []
+    precedence_rules: list[PrecedenceRuleSpec] = []
     relations: list[Relation] = []
     references: list[Text] = []
     distribution: str
