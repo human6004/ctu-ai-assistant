@@ -5,7 +5,7 @@ requires-python = ">=3.12"
 dependencies = [
     "argon2-cffi>=25.1",
     "cryptography>=46",
-    "fastapi>=0.168",
+    "fastapi>=0.168.4",
     "langgraph>=1,<2",
     "langgraph-checkpoint-postgres>=3.3.0",
     "neo4j>=5.26,<7",
