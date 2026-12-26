@@ -517,7 +517,7 @@ dev = [
     { name = "mypy", specifier = ">=1.16" },
     { name = "pytest", specifier = ">=8.4" },
     { name = "ruff", specifier = ">=0.12" },
-    { name = "testcontainers", extras = ["postgres"], specifier = ">=4.12" },
+    { name = "testcontainers", extras = ["postgres"], specifier = ">=4.15.0" },
 ]
 
 [[package]]
