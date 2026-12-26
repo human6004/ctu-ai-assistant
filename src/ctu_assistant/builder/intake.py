@@ -133,6 +133,7 @@ class Relation(Sourced):
     location: Text | None = None
     content_verified: StrictBool = False
     effect: Text | None = None
+    scope: Literal["DOCUMENT", "UNIT", "UNDETERMINED"] | None = None
     before: LegalDate | None = None
     external_number: Text | None = None
     external_title: Text | None = None

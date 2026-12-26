@@ -47,10 +47,15 @@ def effect_links(
     fragment: str,
     label: str,
     effect: str,
+    *,
+    verified: bool = True,
 ) -> None:
     plan.link(event, "SOURCED_FROM", fragment)
     if effect != "EXPIRE" or start != owner:
         plan.link(start, "CAUSES", event)
+    if not verified:
+        plan.link(event, "TARGETS", target)
+        return
     plan.link(event, "TARGETS", target, fragment=fragment, source_label=label, effect=effect)
     if effect in DERIVED and start != owner:
         plan.link(
@@ -144,6 +149,56 @@ def map_relations(
                 continue
             if label == "Sửa đổi bổ sung" and rel.effect in ("AMEND", "SUPPLEMENT"):
                 effect = rel.effect
+            scope_mismatch = rel.scope is not None and rel.scope != (
+                "UNIT" if version else "DOCUMENT"
+            )
+            if (
+                (scope_mismatch or not target or (label.endswith(" một phần") and not version))
+                and effect
+                and fragment
+                and ids.get(rel.target)
+                and dated(rel)
+            ):
+                assert rel.effective_from
+                doc_target = ids[rel.target]
+                start = ids[doc.key]
+                day = rel.effective_from.isoformat()
+                event = plan.node(
+                    "LegalEffect",
+                    [start, doc_target, day, effect, "UNDETERMINED", fragment],
+                    record,
+                    type=effect,
+                    source_label=label,
+                    scope="UNDETERMINED",
+                    effective_from=day,
+                    effective_to=rel.effective_to.isoformat() if rel.effective_to else None,
+                    verification_status="PENDING",
+                )
+                effect_links(
+                    plan,
+                    event,
+                    start,
+                    doc_target,
+                    doc_target,
+                    fragment,
+                    label,
+                    effect,
+                    verified=False,
+                )
+                plan.pending.append(
+                    {
+                        "record": record,
+                        "position": pos,
+                        "source_label": label,
+                        "fragment": fragment,
+                        "scope": "UNDETERMINED",
+                        "reason": "undetermined_scope" if scope_mismatch else "unmatched_target",
+                        "target": doc_target,
+                        "effect_id": event,
+                        "verification_status": "PENDING",
+                    }
+                )
+                continue
             if (label.endswith(" một phần") and not version) or (
                 label in ("Thay thế", "Bãi bỏ") and version
             ):

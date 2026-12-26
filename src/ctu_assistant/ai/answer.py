@@ -6,8 +6,8 @@ import asyncio
 import json
 import re
 import unicodedata
-from collections.abc import Sequence
-from dataclasses import dataclass
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, replace
 from datetime import date
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
@@ -31,9 +31,18 @@ from .retrieval import (
     Retriever,
     SourceUnavailableError,
 )
-from .rules import ClaimSignal, Decision, PolicySignals, SourceGap, SupportStatus, decide
+from .rules import (
+    AsOfSource,
+    ClaimSignal,
+    Decision,
+    PolicySignals,
+    SourceGap,
+    SupportStatus,
+    decide,
+)
 
 EXACT_PROFILE = "ctu-exact-v1"
+MAX_CLAIMS = 8
 
 ANSWER_SYSTEM = (
     "Bạn là Trợ lý tra cứu văn bản Trường Đại học Cần Thơ. "
@@ -91,7 +100,7 @@ class EvidenceGap(BaseModel):
 
 class GeneratedDraft(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
-    claims: list[DraftClaim] = Field(default_factory=list, max_length=8)
+    claims: list[DraftClaim] = Field(default_factory=list, max_length=MAX_CLAIMS)
     gaps: list[EvidenceGap] = Field(default_factory=list, max_length=8)
     answer_text: str | None = Field(default=None, max_length=3000)
 
@@ -129,21 +138,27 @@ def _norm(text: str) -> str:
     return " ".join(unicodedata.normalize("NFC", text).split())
 
 
-def build_exact_draft(evidence: EvidenceItem) -> GeneratedDraft:
+def build_exact_draft(evidences: EvidenceItem | Sequence[EvidenceItem]) -> GeneratedDraft:
+    items = [evidences] if isinstance(evidences, EvidenceItem) else list(evidences)
     return GeneratedDraft(
         claims=[
             DraftClaim(
-                claim_id="c1",
-                text=evidence.quote,
-                evidence_refs=[evidence.version_id],
+                claim_id=f"c{idx}",
+                text=ev.quote,
+                evidence_refs=[ev.version_id],
             )
+            for idx, ev in enumerate(items, start=1)
         ]
     )
 
 
-def render_exact_text(evidence: EvidenceItem) -> str:
-    doc_label = evidence.doc_number or evidence.doc_title
-    return f"Nguyên văn {evidence.unit_path} ({doc_label}):\n{evidence.quote}"
+def render_exact_text(evidences: EvidenceItem | Sequence[EvidenceItem]) -> str:
+    items = [evidences] if isinstance(evidences, EvidenceItem) else list(evidences)
+    parts: list[str] = []
+    for ev in items:
+        doc_label = ev.doc_number or ev.doc_title
+        parts.append(f"Nguyên văn {ev.unit_path} ({doc_label}):\n{ev.quote}")
+    return "\n\n".join(parts)
 
 
 def format_external_references(
@@ -278,6 +293,7 @@ async def generate_short_draft(
     model_timeout: float,
     feedback: str | None = None,
     external_refs: Sequence[ExternalRef] = (),
+    event_date: date | None = None,
 ) -> GeneratedDraft:
     payload: dict[str, object] = {
         "question": question,
@@ -294,10 +310,13 @@ async def generate_short_draft(
                 "valid_from": ev.valid_from,
                 "valid_to": ev.valid_to,
                 "quote": ev.quote,
+                **({"temporal_note": ev.note} if ev.note else {}),
             }
             for ev in evidences
         ],
     }
+    if event_date is not None:
+        payload["event_date"] = event_date.isoformat()
     if external_refs:
         payload["external_references"] = [
             {
@@ -419,8 +438,41 @@ async def _run_semantic_verifier(
     raise VerifierUnavailableError("verifier_failed")
 
 
+def build_single_citation(claim_id: str, ev: EvidenceItem) -> Citation:
+    return Citation(
+        claim_id=claim_id,
+        document=CitationDocument(
+            doc_id=ev.doc_id,
+            number=ev.doc_number,
+            title=ev.doc_title,
+            issuer=ev.doc_issuer,
+        ),
+        unit_id=ev.unit_id,
+        unit_path=ev.unit_path,
+        chapter=ev.chapter,
+        parent_article=ev.parent_article,
+        version=CitationVersion(
+            version_id=ev.version_id,
+            valid_from=ev.valid_from,
+            valid_to=ev.valid_to,
+        ),
+        quote=ev.quote,
+        source_ref=ev.source_ref,
+        source=CitationSource(
+            fragment_id=ev.fragment_id,
+            page=ev.page,
+            offset=ev.offset,
+            length=ev.length,
+            sha256=ev.source_sha256,
+        ),
+        note=ev.note,
+    )
+
+
 def _build_citations(
-    claims: Sequence[DraftClaim], readback: dict[str, tuple[EvidenceItem, bool]]
+    claims: Sequence[DraftClaim],
+    readback: dict[str, tuple[EvidenceItem, bool]],
+    candidates: Mapping[str, EvidenceItem],
 ) -> tuple[Citation, ...]:
     citations: list[Citation] = []
     for claim in claims:
@@ -430,35 +482,8 @@ def _build_citations(
             if ev.unit_id in seen_units:
                 continue
             seen_units.add(ev.unit_id)
-            citations.append(
-                Citation(
-                    claim_id=claim.claim_id,
-                    document=CitationDocument(
-                        doc_id=ev.doc_id,
-                        number=ev.doc_number,
-                        title=ev.doc_title,
-                        issuer=ev.doc_issuer,
-                    ),
-                    unit_id=ev.unit_id,
-                    unit_path=ev.unit_path,
-                    chapter=ev.chapter,
-                    parent_article=ev.parent_article,
-                    version=CitationVersion(
-                        version_id=ev.version_id,
-                        valid_from=ev.valid_from,
-                        valid_to=ev.valid_to,
-                    ),
-                    quote=ev.quote,
-                    source_ref=ev.source_ref,
-                    source=CitationSource(
-                        fragment_id=ev.fragment_id,
-                        page=ev.page,
-                        offset=ev.offset,
-                        length=ev.length,
-                        sha256=ev.source_sha256,
-                    ),
-                )
-            )
+            note = candidates[ref].note if ref in candidates else ev.note
+            citations.append(build_single_citation(claim.claim_id, replace(ev, note=note)))
     return tuple(citations)
 
 
@@ -473,6 +498,9 @@ async def verify_draft(
     budget: Budget,
     model_timeout: float,
     exact_verbatim: bool = False,
+    event_date: date | None = None,
+    as_of_source: AsOfSource = "question_date",
+    required_companions: Mapping[str, tuple[str, ...]] | None = None,
 ) -> VerifiedResult:
     """Run H1 full verification on all asserted claims: read-back, validity, numbers/dates, semantic support."""
     if not draft.claims:
@@ -487,11 +515,29 @@ async def verify_draft(
     if set(all_refs) - candidates.keys():
         return VerifiedResult(False, "", (), (), failure_reason="unknown_evidence_ref")
 
+    if required_companions:
+        cited_set = set(all_refs)
+        for ref in all_refs:
+            needed = required_companions.get(ref, ())
+            if any(comp_id not in cited_set for comp_id in needed):
+                return VerifiedResult(
+                    False, "", (), (), failure_reason="missing_companion_citation"
+                )
+
     readback = await retriever.read_versions(
-        release, version_ids=all_refs, as_of=as_of, budget=budget
+        release,
+        version_ids=all_refs,
+        as_of=as_of,
+        event_date=event_date,
+        as_of_source=as_of_source,
+        budget=budget,
     )
 
-    if any(ref not in readback or readback[ref][0] != candidates[ref] for ref in all_refs):
+    if any(
+        ref not in readback
+        or replace(readback[ref][0], note=None) != replace(candidates[ref], note=None)
+        for ref in all_refs
+    ):
         raise SourceUnavailableError("inconsistent_readback")
 
     if any(not active for _, active in readback.values()):
@@ -502,13 +548,12 @@ async def verify_draft(
             return VerifiedResult(False, "", (), (), failure_reason="number_or_date_mismatch")
 
     if exact_verbatim:
-        if (
-            len(draft.claims) != 1
-            or len(all_refs) != 1
-            or draft.claims[0].text != readback[all_refs[0]][0].quote
+        if any(
+            len(c.evidence_refs) != 1 or c.text != readback[c.evidence_refs[0]][0].quote
+            for c in draft.claims
         ):
             return VerifiedResult(False, "", (), (), failure_reason="quote_mismatch")
-        statuses: dict[str, SupportStatus] = {claim_ids[0]: "SUPPORTED"}
+        statuses: dict[str, SupportStatus] = {cid: "SUPPORTED" for cid in claim_ids}
     else:
         verdicts = await _run_semantic_verifier(
             draft.claims, readback, model=model, budget=budget, model_timeout=model_timeout
@@ -540,9 +585,9 @@ async def verify_draft(
         )
         for c in draft.claims
     )
-    citations = _build_citations(draft.claims, readback)
-    if exact_verbatim and len(draft.claims) == 1:
-        final_text = render_exact_text(readback[draft.claims[0].evidence_refs[0]][0])
+    citations = _build_citations(draft.claims, readback, candidates)
+    if exact_verbatim:
+        final_text = render_exact_text([readback[c.evidence_refs[0]][0] for c in draft.claims])
     else:
         final_text = "\n".join(c.text for c in verified_claims)
     return VerifiedResult(

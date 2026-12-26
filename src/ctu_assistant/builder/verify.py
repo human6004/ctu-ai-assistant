@@ -288,7 +288,11 @@ def questions(driver: Driver, plan: GraphPlan) -> dict[str, dict[str, Any]]:
 
     def basis_active(basis: str, when: str) -> bool:
         # The sample lies in the declared period. Check document-wide interruptions.
-        effects = [props[e] for e in links[basis]["<TARGETS"] if props[e]["effective_from"] <= when]
+        effects = [
+            props[e]
+            for e in links[basis]["<TARGETS"]
+            if props[e]["verification_status"] == "VERIFIED" and props[e]["effective_from"] <= when
+        ]
         for effect in effects:
             if effect.get("effective_to") and effect["effective_to"] <= when:
                 continue

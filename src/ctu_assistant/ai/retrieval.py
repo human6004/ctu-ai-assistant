@@ -7,10 +7,10 @@ import math
 import re
 import unicodedata
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import date
 from time import monotonic
-from typing import Any, Literal
+from typing import Any, Literal, cast
 
 from neo4j import Driver
 from neo4j.exceptions import DriverError, Neo4jError
@@ -20,6 +20,19 @@ from ctu_assistant.graph import queries
 from ctu_assistant.models import EmbeddingPort, RerankerPort
 
 from .public import GraphRelease
+from .rules import (
+    AsOfSource,
+    DocumentBasis,
+    EffectScope,
+    EffectType,
+    TemporalDocument,
+    TemporalEffect,
+    TemporalResolution,
+    TemporalTransition,
+    TemporalUnitInput,
+    TemporalVersion,
+    resolve_unit_version,
+)
 
 type FulltextVariant = Literal["f06", "syllable_only"]
 
@@ -265,6 +278,24 @@ class EvidenceItem:
     release_id: str
     chapter: str | None = None
     parent_article: str | None = None
+    note: str | None = None
+
+
+@dataclass(frozen=True)
+class ResolvedUnitEvidence:
+    resolution: TemporalResolution
+    doc_label: str
+    unit_label: str
+    evidence: EvidenceItem | None = None
+    companions: tuple[EvidenceItem, ...] = ()
+    system_notes: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class ExactLookupResult:
+    evidences: list[EvidenceItem]
+    resolutions: list[ResolvedUnitEvidence]
+    required_companions: dict[str, tuple[str, ...]] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -294,6 +325,8 @@ class HybridSearchResult:
     fulltext_variant: FulltextVariant
     reranker_used: bool = False
     reranker_fallback: bool = False
+    resolutions: list[ResolvedUnitEvidence] = field(default_factory=list)
+    required_companions: dict[str, tuple[str, ...]] = field(default_factory=dict)
 
 
 def valid_vector(vector: object, dimension: int) -> bool:
@@ -305,11 +338,484 @@ def valid_vector(vector: object, dimension: int) -> bool:
     )
 
 
-def _is_valid_at(valid_from: str | None, valid_to: str | None, as_of: date) -> bool:
-    if not valid_from:
-        return False
-    day = as_of.isoformat()
-    return valid_from <= day and (valid_to is None or day < valid_to)
+def _parse_iso_date(raw: object) -> date | None:
+    if isinstance(raw, date):
+        return raw
+    if isinstance(raw, str) and raw:
+        try:
+            return date.fromisoformat(raw)
+        except ValueError:
+            return None
+    return None
+
+
+def _vn_date(raw: date | str | None) -> str:
+    parsed = _parse_iso_date(raw)
+    return parsed.strftime("%d/%m/%Y") if parsed else ""
+
+
+def _vn_period(valid_from: str | None, valid_to: str | None) -> str:
+    start = _vn_date(valid_from)
+    end = _vn_date(valid_to)
+    if start and end:
+        return f"{start} – {end}"
+    return f"từ {start}" if start else "không rõ hiệu lực"
+
+
+def _format_unknown_note(reason: str | None, target_label: str, as_of: date) -> str:
+    day = _vn_date(as_of)
+    if reason == "effective_to_boundary_tbd":
+        return (
+            f"Chưa xác định được hiệu lực của {target_label} tại ngày xét {day} "
+            "do trùng biên ngày hết hiệu lực (effective_to) chưa chốt quy ước (TBD)."
+        )
+    if reason == "undetermined_effect_scope":
+        return (
+            f"Chưa xác định được hiệu lực của {target_label} tại ngày xét {day} "
+            "do tồn tại tác động pháp lý có phạm vi chưa xác định (UNDETERMINED)."
+        )
+    if reason == "missing_effective_basis":
+        return (
+            f"Chưa xác định được hiệu lực của {target_label} tại ngày xét {day} "
+            "do thiếu căn cứ hiệu lực rõ ràng (bao gồm quy chế kèm quyết định chưa đủ căn cứ kế thừa)."
+        )
+    return (
+        f"Chưa xác định được hiệu lực của {target_label} tại ngày xét {day} "
+        "do thiếu hoặc mâu thuẫn dữ liệu nguồn về thời gian hiệu lực."
+    )
+
+
+def _dossier_to_temporal_input(
+    row: dict[str, Any],
+    *,
+    matched_version_ids: tuple[str, ...] = (),
+) -> tuple[TemporalUnitInput, dict[str, dict[str, Any]]]:
+    prom_doc: TemporalDocument | None = None
+    if isinstance(row.get("prom_id"), str) and row["prom_id"]:
+        prom_doc = TemporalDocument(
+            doc_id=str(row["prom_id"]),
+            effective_from=_parse_iso_date(row.get("prom_effective_from")),
+            effective_to=_parse_iso_date(row.get("prom_effective_to")),
+            basis="OWN",
+            has_effective_basis_source=True,
+        )
+    basis_raw = row.get("doc_basis")
+    basis: DocumentBasis = (
+        cast(DocumentBasis, basis_raw) if basis_raw in ("OWN", "INHERITED", "UNKNOWN") else "OWN"
+    )
+    doc = TemporalDocument(
+        doc_id=str(row["doc_id"]),
+        effective_from=_parse_iso_date(row.get("doc_effective_from")),
+        effective_to=_parse_iso_date(row.get("doc_effective_to")),
+        basis=basis,
+        has_effective_basis_source=bool(row.get("doc_has_effective_basis", True)),
+        promulgated_by=prom_doc,
+        issued_date=_parse_iso_date(row.get("doc_issued")),
+    )
+
+    raw_versions: dict[str, dict[str, Any]] = {}
+    versions: list[TemporalVersion] = []
+    for item in row.get("versions") or ():
+        vid = str(item["version_id"])
+        if vid in raw_versions:
+            continue
+        raw_versions[vid] = item
+        has_src = (
+            isinstance(item.get("fragment_id"), str)
+            and bool(item["fragment_id"])
+            and isinstance(item.get("source_sha256"), str)
+            and bool(item["source_sha256"])
+        )
+        versions.append(
+            TemporalVersion(
+                version_id=vid,
+                label=str(item.get("label") or ""),
+                effective_from=_parse_iso_date(item.get("valid_from")),
+                effective_to=_parse_iso_date(item.get("valid_to")),
+                has_source=has_src,
+                merged_unverified=bool(item.get("merged_unverified", False)),
+            )
+        )
+
+    effects: list[TemporalEffect] = []
+    seen_effects: set[str] = set()
+    for eff in row.get("effects") or ():
+        eid = str(eff["effect_id"])
+        if eid in seen_effects:
+            continue
+        seen_effects.add(eid)
+        eff_type = eff.get("effect_type")
+        scope = eff.get("scope")
+        if eff_type not in (
+            "AMEND",
+            "SUPPLEMENT",
+            "REPLACE",
+            "REPEAL",
+            "EXPIRE",
+            "SUSPEND",
+            "RESUME",
+            "CORRECT",
+        ) or scope not in ("DOCUMENT", "UNIT", "UNDETERMINED"):
+            continue
+        ver_status: Literal["VERIFIED", "PENDING"] = (
+            "VERIFIED" if eff.get("verification_status") == "VERIFIED" else "PENDING"
+        )
+        t_kind = eff.get("target_kind")
+        target_kind: Literal["DOCUMENT", "UNIT", "PROMULGATING_DOCUMENT"] = (
+            cast(Literal["DOCUMENT", "UNIT", "PROMULGATING_DOCUMENT"], t_kind)
+            if t_kind in ("DOCUMENT", "UNIT", "PROMULGATING_DOCUMENT")
+            else "UNIT"
+        )
+        effects.append(
+            TemporalEffect(
+                effect_id=eid,
+                effect_type=cast(EffectType, eff_type),
+                scope=cast(EffectScope, scope),
+                effective_from=_parse_iso_date(eff.get("effective_from")),
+                effective_to=_parse_iso_date(eff.get("effective_to")),
+                verification_status=ver_status,
+                has_source=bool(eff.get("has_source", False)),
+                target_kind=target_kind,
+                terminates_version_ids=tuple(
+                    str(x) for x in (eff.get("terminates_version_ids") or ()) if x
+                ),
+                produces_version_ids=tuple(
+                    str(x) for x in (eff.get("produces_version_ids") or ()) if x
+                ),
+                causing_version_id=str(eff["causing_version_id"])
+                if eff.get("causing_version_id")
+                else None,
+            )
+        )
+
+    transitions: list[TemporalTransition] = []
+    seen_trs: set[str] = set()
+    for tr in row.get("transitions") or ():
+        rid = str(tr["rule_id"])
+        if rid in seen_trs:
+            continue
+        seen_trs.add(rid)
+        transitions.append(
+            TemporalTransition(
+                rule_id=rid,
+                continues_version_id=str(tr["continues_version_id"]),
+                source_version_id=str(tr["source_version_id"]),
+                before=_parse_iso_date(tr.get("before")),
+                effective_from=_parse_iso_date(tr.get("effective_from")),
+                effective_to=_parse_iso_date(tr.get("effective_to")),
+                source_fragment_id=str(tr["source_fragment_id"])
+                if tr.get("source_fragment_id")
+                else None,
+                has_source=bool(tr.get("has_source", False)),
+            )
+        )
+
+    unit_input = TemporalUnitInput(
+        unit_id=str(row["unit_id"]),
+        document=doc,
+        versions=tuple(versions),
+        effects=tuple(effects),
+        transitions=tuple(transitions),
+        matched_version_ids=matched_version_ids,
+    )
+    return unit_input, raw_versions
+
+
+def _dossier_version_to_evidence(
+    dossier: dict[str, Any], ver: dict[str, Any], release_id: str
+) -> EvidenceItem:
+    merged = {
+        "doc_id": dossier.get("doc_id"),
+        "doc_number": dossier.get("doc_number"),
+        "doc_title": dossier.get("doc_title"),
+        "doc_issuer": dossier.get("doc_issuer"),
+        "unit_id": dossier.get("unit_id"),
+        "unit_path": ver.get("label"),
+        "version_id": ver.get("version_id"),
+        "valid_from": ver.get("valid_from"),
+        "valid_to": ver.get("valid_to"),
+        "text": ver.get("text"),
+        "release_id": ver.get("release_id"),
+        "fragment_id": ver.get("fragment_id"),
+        "fragment_text": ver.get("fragment_text"),
+        "page": ver.get("page"),
+        "offset": ver.get("offset"),
+        "length": ver.get("length"),
+        "source_sha256": ver.get("source_sha256"),
+        "parent_kind": dossier.get("parent_kind"),
+        "parent_label": dossier.get("parent_label"),
+        "parent_text": dossier.get("parent_text"),
+        "grandparent_kind": dossier.get("grandparent_kind"),
+        "grandparent_label": dossier.get("grandparent_label"),
+        "grandparent_text": dossier.get("grandparent_text"),
+        "great_grandparent_kind": dossier.get("great_grandparent_kind"),
+        "great_grandparent_label": dossier.get("great_grandparent_label"),
+        "great_grandparent_text": dossier.get("great_grandparent_text"),
+    }
+    return _row_to_evidence(merged, release_id)
+
+
+def _resolve_dossier(
+    dossier: dict[str, Any],
+    companion_rows: Mapping[str, dict[str, Any]],
+    release_id: str,
+    *,
+    as_of: date,
+    event_date: date | None,
+    as_of_source: AsOfSource,
+    matched_version_ids: tuple[str, ...] = (),
+) -> ResolvedUnitEvidence:
+    unit_input, raw_versions = _dossier_to_temporal_input(
+        dossier, matched_version_ids=matched_version_ids
+    )
+    res = resolve_unit_version(
+        unit_input,
+        question_date=as_of,
+        explicit_as_of=as_of if as_of_source == "explicit_as_of" else None,
+        event_date=event_date,
+    )
+    doc_label = str(
+        dossier.get("doc_number")
+        or dossier.get("prom_number")
+        or dossier.get("doc_title")
+        or dossier.get("doc_id")
+    )
+    fallback_unit_label = next(
+        (str(v["label"]) for v in raw_versions.values() if v.get("label")),
+        str(dossier["unit_id"]),
+    )
+    target_label = f"{fallback_unit_label} ({doc_label})"
+    as_of_vn = _vn_date(as_of)
+
+    def _old_match_note(selected_ev: EvidenceItem) -> str | None:
+        if not res.matched_old_version_id:
+            return None
+        old_raw = raw_versions.get(res.matched_old_version_id)
+        old_label = (
+            str(old_raw.get("label"))
+            if old_raw and old_raw.get("label")
+            else (res.matched_old_label or selected_ev.unit_path)
+        )
+        old_period = (
+            _vn_period(old_raw.get("valid_from"), old_raw.get("valid_to"))
+            if old_raw
+            else "phiên bản trước"
+        )
+        cur_period = _vn_period(selected_ev.valid_from, selected_ev.valid_to)
+        if old_label != selected_ev.unit_path:
+            return (
+                f"Lưu ý khác biệt phiên bản: Truy vấn khớp phiên bản cũ ({old_label}, hiệu lực "
+                f"{old_period}); tại ngày xét {as_of_vn}, điều khoản áp dụng là "
+                f"{selected_ev.unit_path} (hiệu lực {cur_period})."
+            )
+        return (
+            f"Lưu ý khác biệt phiên bản: Từ khóa khớp phiên bản cũ ({old_label}, hiệu lực "
+            f"{old_period}); tại ngày xét {as_of_vn}, đang áp dụng phiên bản hiện hành "
+            f"(hiệu lực {cur_period})."
+        )
+
+    companions: dict[str, EvidenceItem] = {}
+    for cid in res.companion_version_ids:
+        source = companion_rows.get(cid)
+        if source:
+            source_unit, versions = _dossier_to_temporal_input(source)
+            support = resolve_unit_version(
+                source_unit, question_date=as_of, explicit_as_of=as_of, event_date=event_date
+            )
+            if support.status == "ACTIVE" and support.selected_version_id == cid:
+                companions[cid] = _dossier_version_to_evidence(source, versions[cid], release_id)
+                continue
+        res = replace(
+            res,
+            status="UNKNOWN",
+            selected_version_id=None,
+            companion_version_ids=(),
+            missing_fact=None,
+            reason="invalid_companion_source",
+        )
+        break
+
+    if res.status == "ACTIVE" and res.selected_version_id in raw_versions:
+        ev = _dossier_version_to_evidence(
+            dossier, raw_versions[res.selected_version_id], release_id
+        )
+        old_note = _old_match_note(ev)
+        if old_note:
+            ev = replace(ev, note=old_note)
+        return ResolvedUnitEvidence(
+            resolution=res,
+            doc_label=doc_label,
+            unit_label=ev.unit_path,
+            evidence=ev,
+            system_notes=(old_note,) if old_note else (),
+        )
+
+    if res.status == "UNVERIFIED_MERGE" and res.selected_version_id in raw_versions:
+        orig_ev = _dossier_version_to_evidence(
+            dossier, raw_versions[res.selected_version_id], release_id
+        )
+        amend_evs: list[EvidenceItem] = []
+        for cid in res.companion_version_ids:
+            amend_evs.append(
+                replace(
+                    companions[cid],
+                    note="Khoản sửa đổi bổ sung (nội dung ghép chưa xác minh; không lấy bản ghép làm căn cứ).",
+                )
+            )
+        merge_note = (
+            f"Lưu ý: Nội dung ghép sau sửa đổi của {orig_ev.unit_path} ({doc_label}) tại ngày xét "
+            f"{as_of_vn} chưa được xác minh; Trợ lý không lấy bản ghép làm căn cứ mà trích cả "
+            "khoản gốc và khoản sửa đổi."
+        )
+        old_note = _old_match_note(orig_ev)
+        orig_note = (
+            "Khoản gốc (nội dung ghép sau sửa đổi chưa xác minh; đối chiếu kèm khoản sửa đổi)."
+        )
+        if old_note:
+            orig_note = f"{orig_note} {old_note}"
+        orig_ev = replace(orig_ev, note=orig_note)
+        notes = (merge_note, old_note) if old_note else (merge_note,)
+        return ResolvedUnitEvidence(
+            resolution=res,
+            doc_label=doc_label,
+            unit_label=orig_ev.unit_path,
+            evidence=orig_ev,
+            companions=tuple(amend_evs),
+            system_notes=notes,
+        )
+
+    if res.status == "TRANSITION_APPLIED" and res.selected_version_id in raw_versions:
+        cont_ev = _dossier_version_to_evidence(
+            dossier, raw_versions[res.selected_version_id], release_id
+        )
+        tr_evs: list[EvidenceItem] = []
+        for cid in res.companion_version_ids:
+            tr_evs.append(
+                replace(
+                    companions[cid],
+                    note=f"Điều khoản chuyển tiếp làm căn cứ tiếp tục áp dụng phiên bản cũ tại ngày xét {as_of_vn}.",
+                )
+            )
+        tr_ref = f"{tr_evs[0].unit_path} ({tr_evs[0].doc_number or tr_evs[0].doc_title})"
+        tr_reason = (
+            f"Áp dụng điều khoản chuyển tiếp {tr_ref} vì ngày nộp hồ sơ {_vn_date(event_date)} "
+            f"trước mốc {_vn_date(res.transition_before)}, tiếp tục áp dụng phiên bản cũ "
+            f"{cont_ev.unit_path} ({doc_label}, hiệu lực {_vn_period(cont_ev.valid_from, cont_ev.valid_to)}) "
+            f"tại ngày xét {as_of_vn}."
+        )
+        old_note = _old_match_note(cont_ev)
+        cont_ev = replace(cont_ev, note=f"{tr_reason} {old_note}" if old_note else tr_reason)
+        notes = (tr_reason, old_note) if old_note else (tr_reason,)
+        return ResolvedUnitEvidence(
+            resolution=res,
+            doc_label=doc_label,
+            unit_label=cont_ev.unit_path,
+            evidence=cont_ev,
+            companions=tuple(tr_evs),
+            system_notes=notes,
+        )
+
+    if res.status == "NEEDS_CLARIFICATION":
+        before_vn = _vn_date(res.transition_before)
+        clause = next(iter(companions.values()))
+        tr_evs_cl = (
+            replace(
+                clause,
+                note=f"Điều khoản chuyển tiếp yêu cầu làm rõ mốc thời gian (trước hay từ ngày {before_vn}).",
+            ),
+        )
+        tr_ref = f"{clause.unit_path} ({clause.doc_number or clause.doc_title})"
+        clarify_note = (
+            f"Cần làm rõ ngày nộp hồ sơ. Hồ sơ được nộp trước hay từ ngày {before_vn}? "
+            f"Theo điều khoản chuyển tiếp {tr_ref}, mốc này quyết định quy định cũ "
+            f"hay mới áp dụng tại ngày xét {as_of_vn}."
+        )
+        return ResolvedUnitEvidence(
+            resolution=res,
+            doc_label=doc_label,
+            unit_label=fallback_unit_label,
+            evidence=None,
+            companions=tuple(tr_evs_cl),
+            system_notes=(clarify_note,),
+        )
+
+    if res.status == "UNKNOWN":
+        return ResolvedUnitEvidence(
+            resolution=res,
+            doc_label=doc_label,
+            unit_label=fallback_unit_label,
+            evidence=None,
+            system_notes=(_format_unknown_note(res.reason, target_label, as_of),),
+        )
+
+    return ResolvedUnitEvidence(
+        resolution=res,
+        doc_label=doc_label,
+        unit_label=fallback_unit_label,
+        evidence=None,
+    )
+
+
+def _matched_versions_by_unit(
+    exact_hits: Sequence[tuple[str, str]],
+    fulltext_hits: Sequence[tuple[str, str]],
+    vector_hits: Sequence[tuple[str, str]],
+) -> dict[str, tuple[str, ...]]:
+    """Prefer lexical/exact hits over vector hits so small graphs never mask old-version keyword matches."""
+    exact_map: dict[str, list[str]] = {}
+    for uid, vid in exact_hits:
+        if vid not in exact_map.setdefault(uid, []):
+            exact_map[uid].append(vid)
+    ft_map: dict[str, list[str]] = {}
+    for uid, vid in fulltext_hits:
+        if vid not in ft_map.setdefault(uid, []):
+            ft_map[uid].append(vid)
+    vec_top: dict[str, str] = {}
+    for uid, vid in vector_hits:
+        vec_top.setdefault(uid, vid)
+    result: dict[str, tuple[str, ...]] = {}
+    for uid in set(exact_map) | set(ft_map) | set(vec_top):
+        if uid in ft_map:
+            result[uid] = tuple(ft_map[uid])
+        elif uid in exact_map:
+            result[uid] = tuple(exact_map[uid])
+        else:
+            result[uid] = (vec_top[uid],)
+    return result
+
+
+def merge_evidences(items: Sequence[EvidenceItem]) -> list[EvidenceItem]:
+    """Keep retrieval order and retain companion notes on independently matched clauses."""
+    by_version: dict[str, EvidenceItem] = {}
+    for item in items:
+        first = by_version.setdefault(item.version_id, item)
+        if item.note and not first.note:
+            by_version[item.version_id] = replace(first, note=item.note)
+    return list(by_version.values())
+
+
+def _collect_resolved_evidences(
+    resolved_list: Sequence[ResolvedUnitEvidence],
+) -> tuple[list[EvidenceItem], dict[str, tuple[str, ...]]]:
+    evidences: list[EvidenceItem] = []
+    required_companions: dict[str, tuple[str, ...]] = {}
+    for item in resolved_list:
+        if item.evidence is None:
+            continue
+        evidences.append(item.evidence)
+        if item.companions:
+            comp_ids: list[str] = []
+            for comp in item.companions:
+                comp_ids.append(comp.version_id)
+                evidences.append(comp)
+            main = item.evidence.version_id
+            required_companions[main] = tuple(
+                dict.fromkeys((*required_companions.get(main, ()), *comp_ids))
+            )
+            if item.resolution.status == "UNVERIFIED_MERGE":
+                for cid in comp_ids:
+                    required_companions[cid] = (*required_companions.get(cid, ()), main)
+    return merge_evidences(evidences), required_companions
 
 
 def build_fulltext_query(query: str, *, variant: FulltextVariant = "f06") -> str | None:
@@ -520,9 +1026,7 @@ class Retriever:
         return driver
 
     @staticmethod
-    async def _read(
-        budget: Budget, query: Callable[[float], list[dict[str, Any]]]
-    ) -> list[dict[str, Any]]:
+    async def _read[T](budget: Budget, query: Callable[[float], T]) -> T:
         async with budget.semaphore:
             budget.consume_tool()
             remaining = budget.remaining_seconds()
@@ -570,6 +1074,52 @@ class Retriever:
             raise SourceUnavailableError("invalid_query_vector")
         return [float(x) for x in vectors[0]]
 
+    async def resolve_units(
+        self,
+        release: GraphRelease,
+        *,
+        unit_ids: Sequence[str],
+        as_of: date,
+        budget: Budget,
+        event_date: date | None = None,
+        as_of_source: AsOfSource = "explicit_as_of",
+        matched_versions: Mapping[str, tuple[str, ...]] | None = None,
+    ) -> list[ResolvedUnitEvidence]:
+        """Shared temporal resolution used by chat retrieval, exact lookup, and independent lookup."""
+        ordered = list(dict.fromkeys(unit_ids))
+        if not ordered:
+            return []
+        driver = self._driver(release)
+        release_id = str(release.release_id)
+        dossiers, companions = await self._read(
+            budget,
+            lambda timeout: queries.read_unit_temporal(
+                driver,
+                release_id=release_id,
+                unit_ids=ordered,
+                as_of=as_of.isoformat(),
+                timeout=timeout,
+            ),
+        )
+        by_unit: dict[str, dict[str, Any]] = {}
+        for row in dossiers:
+            uid = str(row["unit_id"])
+            by_unit.setdefault(uid, row)
+        matched = matched_versions or {}
+        return [
+            _resolve_dossier(
+                by_unit[uid],
+                companions,
+                release_id,
+                as_of=as_of,
+                event_date=event_date,
+                as_of_source=as_of_source,
+                matched_version_ids=matched.get(uid, ()),
+            )
+            for uid in ordered
+            if uid in by_unit
+        ]
+
     async def exact_lookup(
         self,
         release: GraphRelease,
@@ -578,7 +1128,9 @@ class Retriever:
         unit_labels: tuple[str, ...],
         as_of: date,
         budget: Budget,
-    ) -> list[EvidenceItem]:
+        event_date: date | None = None,
+        as_of_source: AsOfSource = "question_date",
+    ) -> ExactLookupResult:
         args = ExactLookupInput(
             document_number=document_number,
             unit_labels=unit_labels,
@@ -586,11 +1138,12 @@ class Retriever:
             limit=budget.max_candidates_per_channel,
         )
         driver = self._driver(release)
-        rows = await self._read(
+        release_id = str(release.release_id)
+        candidates, dossiers, companions = await self._read(
             budget,
-            lambda timeout: queries.exact_lookup(
+            lambda timeout: queries.exact_temporal_lookup(
                 driver,
-                release_id=str(release.release_id),
+                release_id=release_id,
                 document_number=args.document_number,
                 unit_labels=list(args.unit_labels),
                 as_of=args.as_of.isoformat(),
@@ -598,45 +1151,43 @@ class Retriever:
                 timeout=timeout,
             ),
         )
+        if not candidates:
+            return ExactLookupResult(evidences=[], resolutions=[])
 
-        items: list[EvidenceItem] = []
-        seen_versions: set[str] = set()
-        for row in rows:
-            ev = _row_to_evidence(row, str(release.release_id))
-            if ev.version_id not in seen_versions and _is_valid_at(
-                ev.valid_from, ev.valid_to, args.as_of
-            ):
-                seen_versions.add(ev.version_id)
-                items.append(ev)
-        return items
-
-    async def _read_units_at_as_of(
-        self,
-        driver: Driver,
-        release: GraphRelease,
-        ordered_units: Sequence[str],
-        as_of: date,
-        budget: Budget,
-    ) -> list[EvidenceItem]:
-        unit_ids = list(ordered_units)
-        if not unit_ids:
-            return []
-        rows = await self._read(
-            budget,
-            lambda timeout: queries.read_unit_evidence(
-                driver,
-                release_id=str(release.release_id),
-                unit_ids=unit_ids,
-                as_of=as_of.isoformat(),
-                timeout=timeout,
-            ),
+        # Prefer units whose active version at as_of matches the label directly over renumbered old labels.
+        has_active_label = any(c.get("active_label_match") == 1 for c in candidates)
+        selected_candidates = (
+            [c for c in candidates if c.get("active_label_match") == 1]
+            if has_active_label
+            else candidates
         )
-        by_unit: dict[str, EvidenceItem] = {}
-        for row in rows:
-            ev = _row_to_evidence(row, str(release.release_id))
-            if ev.unit_id not in by_unit and _is_valid_at(ev.valid_from, ev.valid_to, as_of):
-                by_unit[ev.unit_id] = ev
-        return [by_unit[uid] for uid in unit_ids if uid in by_unit]
+        by_unit: dict[str, dict[str, Any]] = {}
+        for row in dossiers:
+            by_unit.setdefault(str(row["unit_id"]), row)
+
+        resolutions: list[ResolvedUnitEvidence] = []
+        for cand in selected_candidates:
+            uid = str(cand["unit_id"])
+            if uid not in by_unit:
+                continue
+            matched_vids = tuple(str(v) for v in (cand.get("matched_version_ids") or ()) if v)
+            resolutions.append(
+                _resolve_dossier(
+                    by_unit[uid],
+                    companions,
+                    release_id,
+                    as_of=args.as_of,
+                    event_date=event_date,
+                    as_of_source=as_of_source,
+                    matched_version_ids=matched_vids,
+                )
+            )
+        evidences, required_companions = _collect_resolved_evidences(resolutions)
+        return ExactLookupResult(
+            evidences=evidences,
+            resolutions=resolutions,
+            required_companions=required_companions,
+        )
 
     async def _read_external_refs(
         self,
@@ -712,6 +1263,8 @@ class Retriever:
         document_numbers: tuple[str, ...] = (),
         unit_labels: tuple[str, ...] = (),
         top_k: int | None = None,
+        event_date: date | None = None,
+        as_of_source: AsOfSource = "question_date",
     ) -> HybridSearchResult:
         """4-channel retrieval (Exact, Vector, Full-text, 1-step Traversal) -> RRF -> readback at as_of."""
         per_channel = budget.max_candidates_per_channel
@@ -810,8 +1363,18 @@ class Retriever:
         candidates_by_channel = {name: len(hits) for name, hits in ranked_lists.items()}
         fused_limit = top_k if top_k is not None else self.config.rrf_top_k
         fused = fuse_rrf(ranked_lists, k=self.config.rrf_k, top_k=fused_limit)
+        matched_versions = _matched_versions_by_unit(exact_hits, fulltext_hits, vector_hits)
 
-        evidences = await self._read_units_at_as_of(driver, release, fused, args.as_of, budget)
+        resolutions = await self.resolve_units(
+            release,
+            unit_ids=fused,
+            as_of=args.as_of,
+            budget=budget,
+            event_date=event_date,
+            as_of_source=as_of_source,
+            matched_versions=matched_versions,
+        )
+        evidences, required_companions = _collect_resolved_evidences(resolutions)
         evidences, reranker_used, reranker_fallback = await self._maybe_rerank(
             args.query, evidences, budget
         )
@@ -828,6 +1391,8 @@ class Retriever:
             fulltext_variant=variant,
             reranker_used=reranker_used,
             reranker_fallback=reranker_fallback,
+            resolutions=resolutions,
+            required_companions=required_companions,
         )
 
     async def targeted_retrieve(
@@ -840,6 +1405,8 @@ class Retriever:
         budget: Budget,
         document_numbers: tuple[str, ...] = (),
         unit_labels: tuple[str, ...] = (),
+        event_date: date | None = None,
+        as_of_source: AsOfSource = "question_date",
     ) -> HybridSearchResult:
         """Targeted follow-up retrieval triggered by Decision Policy RETRIEVE_MORE."""
         per_channel = budget.max_candidates_per_channel
@@ -934,7 +1501,19 @@ class Retriever:
             for name, hits in ranked_lists.items()
         }
         fused = fuse_rrf(filtered_lists, k=self.config.rrf_k, top_k=per_channel)
-        evidences = await self._read_units_at_as_of(driver, release, fused, as_of, budget)
+        matched_versions = _matched_versions_by_unit(
+            filtered_lists["exact"], filtered_lists["fulltext"], filtered_lists["vector"]
+        )
+        resolutions = await self.resolve_units(
+            release,
+            unit_ids=fused,
+            as_of=as_of,
+            budget=budget,
+            event_date=event_date,
+            as_of_source=as_of_source,
+            matched_versions=matched_versions,
+        )
+        evidences, required_companions = _collect_resolved_evidences(resolutions)
         all_units = list(dict.fromkeys([*seed_list, *(ev.unit_id for ev in evidences)]))
         external_refs = await self._read_external_refs(driver, release, all_units, as_of, budget)
         return HybridSearchResult(
@@ -945,6 +1524,8 @@ class Retriever:
             fused_unit_count=len(fused),
             allowlist_version=queries.TRAVERSAL_ALLOWLIST_VERSION,
             fulltext_variant=variant,
+            resolutions=resolutions,
+            required_companions=required_companions,
         )
 
     async def read_versions(
@@ -954,25 +1535,44 @@ class Retriever:
         version_ids: tuple[str, ...],
         as_of: date,
         budget: Budget,
+        event_date: date | None = None,
+        as_of_source: AsOfSource = "question_date",
     ) -> dict[str, tuple[EvidenceItem, bool]]:
         args = ReadVersionsInput(version_ids=version_ids, as_of=as_of)
         driver = self._driver(release)
-        rows = await self._read(
+        release_id = str(release.release_id)
+        version_rows, dossiers = await self._read(
             budget,
-            lambda timeout: queries.read_version_evidence(
+            lambda timeout: queries.read_versions_temporal(
                 driver,
-                release_id=str(release.release_id),
+                release_id=release_id,
                 version_ids=list(args.version_ids),
                 as_of=args.as_of.isoformat(),
                 timeout=timeout,
             ),
         )
 
+        unit_resolutions: dict[str, TemporalResolution] = {}
+        for dossier in dossiers:
+            uid = str(dossier["unit_id"])
+            if uid in unit_resolutions:
+                continue
+            unit_input, _ = _dossier_to_temporal_input(dossier)
+            unit_resolutions[uid] = resolve_unit_version(
+                unit_input,
+                question_date=args.as_of,
+                explicit_as_of=args.as_of if as_of_source == "explicit_as_of" else None,
+                event_date=event_date,
+            )
+
         result: dict[str, tuple[EvidenceItem, bool]] = {}
-        for row in rows:
-            ev = _row_to_evidence(row, str(release.release_id))
-            active = bool(row.get("active_at_as_of")) and _is_valid_at(
-                ev.valid_from, ev.valid_to, args.as_of
+        for row in version_rows:
+            ev = _row_to_evidence(row, release_id)
+            res = unit_resolutions.get(ev.unit_id)
+            active = (
+                res is not None
+                and res.status in ("ACTIVE", "UNVERIFIED_MERGE", "TRANSITION_APPLIED")
+                and res.selected_version_id == ev.version_id
             )
             result[ev.version_id] = (ev, active)
         return result
