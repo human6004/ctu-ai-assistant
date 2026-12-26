@@ -65,6 +65,7 @@ class Citation(BaseModel):
     quote: str
     source_ref: str
     source: CitationSource
+    note: str | None = None
 
 
 class RunTrace(BaseModel):
@@ -72,6 +73,8 @@ class RunTrace(BaseModel):
 
     model_config = ConfigDict(frozen=True, extra="forbid")
     route_path: str | None = None
+    as_of_source: str | None = None
+    temporal_rules_version: str | None = None
     channels_used: list[str] = Field(default_factory=list)
     allowlist_version: str | None = None
     fulltext_variant: str | None = None
@@ -114,6 +117,8 @@ class Run:
     question: str
     as_of: date
     release: GraphRelease | None = None
+    submission_date: date | None = None
+    as_of_source: Literal["explicit_as_of", "event_date", "question_date"] = "question_date"
 
     @property
     def thread_id(self) -> UUID:
@@ -136,6 +141,10 @@ class Answer:
 
 class Assistant(Protocol):
     def explicit_as_of(self, text: str) -> date | None: ...
+
+    def resolve_dates(
+        self, text: str, *, question_date: date
+    ) -> tuple[date, date | None, Literal["explicit_as_of", "event_date", "question_date"]]: ...
 
     def start_run(self, run: Run) -> AsyncIterator[Stage | Answer]: ...
 

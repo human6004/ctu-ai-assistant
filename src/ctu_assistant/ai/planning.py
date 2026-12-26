@@ -15,6 +15,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_valida
 from ctu_assistant.models import ChatMessage, ChatModelPort
 
 from .retrieval import Budget, BudgetExceededError
+from .rules import AsOfSource, resolve_as_of
 
 type TaskIntent = Literal[
     "meta",
@@ -74,9 +75,45 @@ MULTI_INTENT_CUE = re.compile(
 )
 DATE_ISO = re.compile(r"\b(\d{4})-(\d{2})-(\d{2})\b")
 DATE_DMY = re.compile(r"\b(\d{1,2})[/.-](\d{1,2})[/.-](\d{4})\b")
+DATE_TOKEN = r"(?:\d{4}-\d{2}-\d{2}|\d{1,2}[/.-]\d{1,2}[/.-]\d{4})"
 AS_OF_CUE = re.compile(
-    r"\b(?:tại|vào|tính đến|áp dụng từ|tính tới)\s+(?:ngày\s+)?(?=\d)", re.IGNORECASE
+    r"\b(?:tại|vào|tính đến|tính tới|xét(?:\s+tại|\s+vào)?|"
+    r"áp dụng(?:\s+tại|\s+vào|\s+từ)?|(?:có\s+)?hiệu lực(?:\s+tại|\s+vào)?)\s+"
+    r"(?:ngày\s+)?(?=\d)",
+    re.IGNORECASE,
 )
+NON_LEGAL_DATE_PHRASE = re.compile(
+    r"(?:\b(?:ngày\s+)?(?:ban hành|ký(?:\s+ban\s+hành)?|ghi nhận|cập nhật|"
+    r"kích hoạt(?:\s+release)?|phát hành)\s*:?\s*(?:(?:vào|lúc|là)\s+)?(?:ngày\s+)?"
+    + DATE_TOKEN
+    + r"|(?:\bsố\s+\d+|[0-9A-Za-zÀ-ỹĐđ]+[/-][0-9A-Za-zÀ-ỹĐđ/.-]+)\s+ngày\s+"
+    + DATE_TOKEN
+    + r")",
+    re.IGNORECASE,
+)
+NON_SUBMISSION_DATE = re.compile(
+    r"\b(?:chưa|không|phải|cần|sẽ|dự kiến|dự định|hạn(?: cuối)?(?: để)?)\s+"
+    r"(?:được\s+)?nộp(?:\s+hồ\s+sơ)?\s*(?:(?:là|vào|trước|đến|tới|chậm nhất)\s+)?"
+    r"(?:ngày\s+)?" + DATE_TOKEN,
+    re.IGNORECASE,
+)
+EVENT_DATE_PHRASE = re.compile(
+    r"\b(?:(?:(?:đã\s+)?nộp(?:\s+hồ\s+sơ)?|hồ\s+sơ(?:\s+đã)?\s+nộp|"
+    r"sự\s+việc(?:\s+xảy\s+ra)?|xảy\s+ra|phát\s+sinh|"
+    r"đi\s+công\s+tác|công\s+tác|bắt\s+đầu(?:\s+nghỉ\s+phép)?|nghỉ\s+phép|"
+    r"kết\s+thúc(?:\s+đợt\s+công\s+tác)?|thực\s+hiện)"
+    r"\s+(?:từ\s+|vào\s+|tại\s+)?(?:ngày\s+)?|"
+    r"ngày\s+(?:nộp(?:\s+hồ\s+sơ)?|xảy\s+ra|phát\s+sinh|sự\s+việc)\s*(?:là\s+)?)"
+    r"(" + DATE_TOKEN + r")",
+    re.IGNORECASE,
+)
+EXPLICIT_AS_OF_PHRASE = re.compile(
+    r"\b(?:tại|tính đến|tính tới|xét(?:\s+tại|\s+vào)?|"
+    r"áp dụng(?:\s+tại|\s+vào|\s+từ)?|(?:có\s+)?hiệu lực(?:\s+tại|\s+vào)?|vào)"
+    r"\s+(?:ngày\s+)?(" + DATE_TOKEN + r")",
+    re.IGNORECASE,
+)
+CURRENT_DAY_CUE = re.compile(r"\b(?:hiện nay|hiện tại|hôm nay)\b", re.IGNORECASE)
 
 
 ROUTER_SYSTEM = (
@@ -97,6 +134,7 @@ class QuestionSlots(BaseModel):
     clause: str | None = None
     point: str | None = None
     as_of: date | None = None
+    event_date: date | None = None
     subject: str | None = None
     organization: str | None = None
 
@@ -139,26 +177,84 @@ def extract_document_numbers(text: str) -> list[str]:
     return found
 
 
-def explicit_as_of(text: str) -> date | None:
-    text = re.sub(
+def _parse_date_token(token: str) -> date | None:
+    try:
+        if m := DATE_ISO.fullmatch(token):
+            return date(int(m[1]), int(m[2]), int(m[3]))
+        if m := DATE_DMY.fullmatch(token):
+            return date(int(m[3]), int(m[2]), int(m[1]))
+    except ValueError:
+        return None
+    return None
+
+
+@dataclass(frozen=True)
+class ExtractedDates:
+    explicit_as_of: date | None = None
+    event_date: date | None = None
+    invalid_date: bool = False
+    submission_date: date | None = None
+
+
+def extract_temporal_dates(text: str, *, question_date: date | None = None) -> ExtractedDates:
+    """Extract explicit applicability date and event/submission date; ignore non-legal dates."""
+    normalized = re.sub(
         r"\b(\d{1,2}) tháng (\d{1,2}) năm (\d{4})\b",
         r"\1/\2/\3",
         normalize_text(text),
         flags=re.IGNORECASE,
     )
-    if cue := AS_OF_CUE.search(text):
-        text = text[cue.end() :].split(" ", 1)[0]
-    else:
-        # Issue dates identify documents, not the requested date of applicability.
-        text = re.sub(r"\b(?:ban hành|ký)\s+(?:ngày\s+)?[\d./-]+", "", text, flags=re.IGNORECASE)
-    try:
-        if m := DATE_ISO.search(text):
-            return date(int(m[1]), int(m[2]), int(m[3]))
-        if m := DATE_DMY.search(text):
-            return date(int(m[3]), int(m[2]), int(m[1]))
-    except ValueError:
+    cleaned = NON_SUBMISSION_DATE.sub(" ", NON_LEGAL_DATE_PHRASE.sub(" ", normalized))
+
+    events = list(EVENT_DATE_PHRASE.finditer(cleaned))
+    filings = [m for m in events if "nộp" in m[0].casefold()]
+    dates = {_parse_date_token(m[1]) for m in filings or events}
+    invalid = None in dates or len(dates) > 1
+    event_val = next(iter(dates), None)
+    cleaned = EVENT_DATE_PHRASE.sub(" ", cleaned)
+
+    explicit_val: date | None = None
+    if as_of_match := EXPLICIT_AS_OF_PHRASE.search(cleaned):
+        parsed = _parse_date_token(as_of_match.group(1))
+        if parsed is None:
+            invalid = True
+        else:
+            explicit_val = parsed
+    elif event_val is not None and question_date is not None and CURRENT_DAY_CUE.search(cleaned):
+        explicit_val = question_date
+    elif AS_OF_CUE.search(cleaned):
+        invalid = True
+    elif event_val is None and ((m := DATE_ISO.search(cleaned)) or (m := DATE_DMY.search(cleaned))):
+        explicit_val = _parse_date_token(m.group(0))
+        invalid = explicit_val is None
+
+    return ExtractedDates(
+        explicit_as_of=explicit_val,
+        event_date=event_val,
+        invalid_date=invalid,
+        submission_date=event_val if filings else None,
+    )
+
+
+def explicit_as_of(text: str) -> date | None:
+    extracted = extract_temporal_dates(text)
+    if extracted.invalid_date:
         return None
-    return None
+    return extracted.explicit_as_of or extracted.event_date
+
+
+def resolve_dates(text: str, *, question_date: date) -> tuple[date, date | None, AsOfSource]:
+    extracted = extract_temporal_dates(text, question_date=question_date)
+    if extracted.invalid_date:
+        return question_date, None, "question_date"
+    as_of, source = resolve_as_of(
+        question_date=question_date,
+        explicit_as_of=extracted.explicit_as_of,
+        event_date=extracted.event_date,
+    )
+    # The structured cutoff in this ticket concerns filing. An event can set as_of
+    # without establishing that a submission took place.
+    return as_of, extracted.submission_date, source
 
 
 def _extract_unit_matches(text: str) -> list[tuple[str | None, str | None, str, str]]:
@@ -232,19 +328,21 @@ def extract_exact_cues(text: str) -> tuple[tuple[str, ...], tuple[str, ...]]:
     return docs, tuple(labels)
 
 
-def _extract_rule_slots(question: str) -> tuple[QuestionSlots, int, int]:
+def _extract_rule_slots(question: str) -> tuple[QuestionSlots, int, int, bool]:
     docs = extract_document_numbers(question)
     units = _extract_unit_matches(question)
     point, clause, article, unit_ref = units[0] if len(units) == 1 else (None, None, None, None)
+    dates = extract_temporal_dates(question)
     slots = QuestionSlots(
         document_number=docs[0] if len(docs) == 1 else None,
         unit_ref=unit_ref,
         article=article,
         clause=clause,
         point=point,
-        as_of=explicit_as_of(question),
+        as_of=dates.explicit_as_of,
+        event_date=dates.event_date,
     )
-    return slots, len(docs), len(units)
+    return slots, len(docs), len(units), dates.invalid_date
 
 
 def _is_multi_intent_by_rules(question: str, doc_count: int, unit_count: int) -> bool:
@@ -269,6 +367,7 @@ def _merge_slots(primary: QuestionSlots, fallback: QuestionSlots) -> QuestionSlo
         clause=primary.clause or fallback.clause,
         point=primary.point or fallback.point,
         as_of=primary.as_of or fallback.as_of,
+        event_date=primary.event_date or fallback.event_date,
         subject=primary.subject or fallback.subject,
         organization=primary.organization or fallback.organization,
     )
@@ -312,9 +411,9 @@ async def route_question(
         )
 
     # 3. Rule-based slot extraction and exact lookup shortcut (no LLM call needed).
-    rule_slots, doc_count, unit_count = _extract_rule_slots(normalized)
+    rule_slots, doc_count, unit_count, invalid_date = _extract_rule_slots(normalized)
     multi_cue = _is_multi_intent_by_rules(normalized, doc_count, unit_count)
-    if AS_OF_CUE.search(normalized) and rule_slots.as_of is None:
+    if invalid_date:
         multi_cue = True
     if unit_count and re.search(
         r"(?:\b(?:và|hoặc)\b|[,;])\s*(?:ai|cho biết|giải thích|hướng dẫn|khi nào|ở đâu|nêu|xem|trích)\b"

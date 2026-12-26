@@ -1104,11 +1104,13 @@ export function ChatMain({ controller }: { controller: ChatController }) {
                         ? "Ngoài phạm vi hỗ trợ"
                         : line.abstain_reason === "needs_planner"
                           ? "Câu hỏi nhiều ý định, cần tách riêng"
-                          : line.abstain_reason === "missing_data"
-                            ? "Thiếu văn bản được dẫn chiếu trong dữ liệu hiện hành"
-                            : line.abstain_reason === "unresolved_reference"
-                              ? "Dẫn chiếu chưa xác định được văn bản hoặc điều khoản đích"
-                              : "Chưa đủ căn cứ để kết luận"}
+                          : line.abstain_reason === "missing_fact"
+                            ? "Cần làm rõ thêm mốc thời gian để xác định quy định áp dụng"
+                            : line.abstain_reason === "missing_data"
+                              ? "Thiếu văn bản được dẫn chiếu trong dữ liệu hiện hành"
+                              : line.abstain_reason === "unresolved_reference"
+                                ? "Dẫn chiếu chưa xác định được văn bản hoặc điều khoản đích"
+                                : "Chưa đủ căn cứ để kết luận"}
                     </small>
                   )}
                   {line.status === "UNAVAILABLE" && line.role === "assistant" && (

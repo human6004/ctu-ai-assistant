@@ -4,8 +4,9 @@ import logging
 import os
 import re
 from base64 import b64decode
-from collections.abc import AsyncIterator, Mapping
+from collections.abc import AsyncIterator, Callable, Mapping
 from contextlib import ExitStack, asynccontextmanager
+from datetime import date
 from http import HTTPStatus
 from pathlib import Path
 from typing import Any
@@ -120,6 +121,7 @@ def create_app(
     heartbeat_seconds: float = DEFAULT_HEARTBEAT_SECONDS,
     model_timeout: float = DEFAULT_MODEL_TIMEOUT,
     timezone: str = conversations.DEFAULT_TIMEZONE,
+    clock: Callable[[], date] | None = None,
     limits: Limits | None = None,
 ) -> FastAPI:
     if len(session_key) != 32 or session_key == message_key:
@@ -225,6 +227,7 @@ def create_app(
     app.state.session_key = session_key
     app.state.cipher = AESGCM(message_key)
     app.state.timezone = tz
+    app.state.clock = clock
 
     @app.middleware("http")
     async def trace(request: Request, call_next: RequestResponseEndpoint) -> Response:

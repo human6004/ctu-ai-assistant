@@ -602,6 +602,7 @@ def test_rel_effects(owner: str, graph: Driver, tmp_path: Path) -> None:
     ]
     rows = graph.execute_query("""
         MATCH (e:LegalEffect)-[:TARGETS]->(t), (e)-[:SOURCED_FROM]->(:SourceFragment)
+        WHERE e.verification_status = 'VERIFIED'
         OPTIONAL MATCH (d:LegalDocument)-[:CAUSES]->(e)
         RETURN e.type,e.scope,t:LegalUnit,d.number,e.effective_from
         ORDER BY e.effective_from""").records
@@ -625,6 +626,10 @@ def test_rel_effects(owner: str, graph: Driver, tmp_path: Path) -> None:
         (r[1], r[2]) == ("UNIT", True) for r in rows if r[0] in ("AMEND", "SUPPLEMENT", "CORRECT")
     )
     assert [r[1] for r in rows[-5:]] == ["UNIT", "UNIT", "DOCUMENT", "DOCUMENT", "DOCUMENT"]
+    assert graph.execute_query("""
+        MATCH (e:LegalEffect {verification_status: 'PENDING'})-[:TARGETS]->(:LegalDocument)
+        RETURN e.type, e.scope, e.effective_from
+    """).records[0].values() == ["REPEAL", "UNDETERMINED", "2026-07-01"]
     assert not graph.execute_query(
         "MATCH (:LegalEffect)-[:PRODUCES|TERMINATES]->(v) RETURN v"
     ).records
@@ -941,6 +946,7 @@ def test_rel_unresolved(owner: str, graph: Driver, tmp_path: Path) -> None:
     other["relations"] = [
         relation("Sửa đổi bổ sung", unit="a"),
         relation("Bãi bỏ một phần", location="Mục", effective_from="2026-05-01"),
+        relation("Tạm ngưng", scope="UNIT", effective_from="2026-06-01"),
         relation("Dẫn chiếu điều khoản"),
         relation("Thay thế", effective_from="2026-05-01", effect="REPEAL"),
     ]
@@ -948,10 +954,21 @@ def test_rel_unresolved(owner: str, graph: Driver, tmp_path: Path) -> None:
     assert [(r["reason"], r["scope"]) for r in report["pending"]] == [
         ("unclassified", "UNIT"),
         ("unmatched_target", "UNDETERMINED"),
+        ("undetermined_scope", "UNDETERMINED"),
         ("unmatched_target", "UNDETERMINED"),
         ("conflicting_effect", "DOCUMENT"),
     ]
     assert not report["derived"] and not report["sourced"]
+    assert [
+        r.values()
+        for r in graph.execute_query("""
+        MATCH (e:LegalEffect)-[:TARGETS]->(:LegalDocument)
+        RETURN e.type, e.scope, e.verification_status ORDER BY e.type
+    """).records
+    ] == [
+        ["REPEAL", "UNDETERMINED", "PENDING"],
+        ["SUSPEND", "UNDETERMINED", "PENDING"],
+    ]
     assert graph.execute_query("""
         MATCH (:LegalDocument)-[r:UNCLASSIFIED]->(:LegalUnit)
         RETURN r.source_label,r.verification_status,r.direct_basis

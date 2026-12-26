@@ -642,6 +642,11 @@ async def send(
 ) -> Accepted:
     runs: Runs = request.app.state.runs
     timezone: ZoneInfo = request.app.state.timezone
+    clock = getattr(request.app.state, "clock", None)
+    question_date = clock() if clock is not None else datetime.now(timezone).date()
+    as_of, submission_date, as_of_source = runs.ai.resolve_dates(
+        body.question, question_date=question_date
+    )
     run = public.Run(
         request.state.request_id,
         uuid4(),
@@ -653,7 +658,9 @@ async def send(
             form_of_address=user.form_of_address,
         ),
         body.question,
-        runs.ai.explicit_as_of(body.question) or datetime.now(timezone).date(),
+        as_of,
+        submission_date=submission_date,
+        as_of_source=as_of_source,
     )
     return Accepted(
         run_id=await runs.submit(run, identity.digest(idempotency_key), user.login_session_id)

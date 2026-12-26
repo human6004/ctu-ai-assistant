@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import AsyncIterator, Mapping
+from collections.abc import AsyncIterator, Mapping, Sequence
 from dataclasses import replace
 from typing import Any, Literal, TypedDict
 from uuid import UUID
@@ -16,7 +16,7 @@ from ctu_assistant.models import ChatModelPort, EmbeddingPort, RerankerPort
 
 from . import answer as answer_mod
 from . import planning
-from .public import Answer, PolicyAction, Run, RunTrace, Stage
+from .public import Answer, Citation, PolicyAction, Run, RunTrace, Stage
 from .retrieval import (
     Budget,
     BudgetConfig,
@@ -24,11 +24,20 @@ from .retrieval import (
     EvidenceItem,
     ExternalRef,
     HybridSearchResult,
+    ResolvedUnitEvidence,
     RetrievalConfig,
     Retriever,
     SourceUnavailableError,
+    merge_evidences,
 )
-from .rules import ClaimSignal, Decision, PolicySignals, SourceGap, decide
+from .rules import (
+    TEMPORAL_RULES_VERSION,
+    ClaimSignal,
+    Decision,
+    PolicySignals,
+    SourceGap,
+    decide,
+)
 
 INTRO = (
     "Xin chào Anh/Chị! Trợ lý AI của Đại học Cần Thơ hỗ trợ cán bộ, giảng viên "
@@ -74,6 +83,8 @@ class State(TypedDict, total=False):
     decision: planning.RouteDecision
     evidences: list[EvidenceItem]
     external_refs: list[ExternalRef]
+    resolutions: list[ResolvedUnitEvidence]
+    required_companions: dict[str, tuple[str, ...]]
     channels_used: list[str]
     candidates_by_channel: dict[str, int]
     fused_unit_count: int
@@ -196,16 +207,82 @@ def _norm_target(target: str) -> str:
     return " ".join(target.casefold().split())
 
 
-def _merge_evidences(
-    existing: list[EvidenceItem], incoming: list[EvidenceItem]
-) -> list[EvidenceItem]:
+def _merge_resolutions(
+    existing: list[ResolvedUnitEvidence], incoming: list[ResolvedUnitEvidence]
+) -> list[ResolvedUnitEvidence]:
     merged = list(existing)
-    seen = {ev.unit_id for ev in existing}
-    for ev in incoming:
-        if ev.unit_id not in seen:
-            seen.add(ev.unit_id)
-            merged.append(ev)
+    seen = {item.resolution.unit_id for item in existing}
+    for item in incoming:
+        if item.resolution.unit_id not in seen:
+            seen.add(item.resolution.unit_id)
+            merged.append(item)
     return merged
+
+
+def _cited_temporal_notes(
+    resolutions: Sequence[ResolvedUnitEvidence],
+    citations: Sequence[Citation],
+) -> list[str]:
+    cited_versions = {cit.version.version_id for cit in citations}
+    notes: list[str] = []
+    for item in resolutions:
+        sel = item.resolution.selected_version_id
+        if sel and sel in cited_versions:
+            for note in item.system_notes:
+                if note and note not in notes:
+                    notes.append(note)
+    return notes
+
+
+def _find_primary_clarification(
+    resolutions: Sequence[ResolvedUnitEvidence],
+) -> ResolvedUnitEvidence | None:
+    if not resolutions:
+        return None
+    top = resolutions[0]
+    if top.resolution.status == "NEEDS_CLARIFICATION" and top.resolution.missing_fact is not None:
+        return top
+    top_vid = top.resolution.selected_version_id
+    if top_vid:
+        for item in resolutions[1:]:
+            if (
+                item.resolution.status == "NEEDS_CLARIFICATION"
+                and item.resolution.missing_fact is not None
+                and top_vid in item.resolution.companion_version_ids
+            ):
+                return item
+    return None
+
+
+def _matching_unresolved_temporal(
+    resolutions: Sequence[ResolvedUnitEvidence],
+    gaps: Sequence[answer_mod.EvidenceGap],
+) -> list[ResolvedUnitEvidence]:
+    """Identify UNKNOWN / NEEDS_CLARIFICATION units relevant to the question or declared gaps."""
+    matched: list[ResolvedUnitEvidence] = []
+    seen: set[str] = set()
+
+    def add(item: ResolvedUnitEvidence) -> None:
+        uid = item.resolution.unit_id
+        if uid not in seen:
+            seen.add(uid)
+            matched.append(item)
+
+    if resolutions and resolutions[0].resolution.status in ("UNKNOWN", "NEEDS_CLARIFICATION"):
+        add(resolutions[0])
+    for gap in gaps:
+        haystack = f"{gap.description} {gap.retrieval_target or ''}".casefold()
+        for item in resolutions:
+            if item.resolution.status not in ("UNKNOWN", "NEEDS_CLARIFICATION"):
+                continue
+            cues = (
+                item.resolution.unit_id.casefold(),
+                item.unit_label.casefold(),
+                item.doc_label.casefold(),
+            )
+            if any(cue and len(cue) >= 3 and cue in haystack for cue in cues):
+                add(item)
+    return matched
 
 
 def _merge_external_refs(
@@ -261,6 +338,7 @@ def _build_gap_note(
 
 class Runtime:
     explicit_as_of = staticmethod(planning.explicit_as_of)
+    resolve_dates = staticmethod(planning.resolve_dates)
 
     def __init__(
         self,
@@ -346,8 +424,11 @@ class Runtime:
 
     def _trace(self, state: State) -> RunTrace:
         budget = state.get("budget")
+        run = state.get("run")
         return RunTrace(
             route_path=state.get("route"),
+            as_of_source=run.as_of_source if run else None,
+            temporal_rules_version=TEMPORAL_RULES_VERSION,
             channels_used=list(state.get("channels_used", ())),
             allowlist_version=state.get("allowlist_version"),
             fulltext_variant=state.get("fulltext_variant"),
@@ -412,6 +493,109 @@ class Runtime:
             decision=pol,
         )
 
+    def _temporal_abstain(
+        self,
+        state: State,
+        items: Sequence[ResolvedUnitEvidence],
+        *,
+        profile: str,
+    ) -> Answer:
+        pol = decide(
+            PolicySignals(
+                claims=(
+                    ClaimSignal(
+                        "temporal",
+                        "UNKNOWN",
+                        rules_passed=False,
+                        citations_passed=False,
+                        source_gap="insufficient_evidence",
+                    ),
+                )
+            )
+        )
+        unknown_notes = [
+            note
+            for item in items
+            if item.resolution.status == "UNKNOWN"
+            for note in item.system_notes
+        ]
+        notes = list(dict.fromkeys(unknown_notes))
+        text = "\n".join(notes) if notes else INSUFFICIENT
+        return self._with_policy(
+            state,
+            text=text,
+            status="ABSTAINED",
+            profile=profile,
+            reason=pol.reason,
+            decision=pol,
+        )
+
+    async def _clarify_missing_temporal_fact(
+        self,
+        state: State,
+        item: ResolvedUnitEvidence,
+        *,
+        profile: str,
+    ) -> Answer:
+        run = state["run"]
+        release = run.release
+        budget = state["budget"]
+        req = item.resolution.missing_fact
+        assert req is not None
+        pol = decide(
+            PolicySignals(
+                claims=(
+                    ClaimSignal(
+                        f"temporal:{item.resolution.unit_id}",
+                        "UNKNOWN",
+                        rules_passed=False,
+                        citations_passed=False,
+                        requirements=(req,),
+                    ),
+                ),
+                clarifications_left=budget.clarifications_remaining(),
+            )
+        )
+        if pol.action == "CLARIFY":
+            try:
+                budget.consume_clarification()
+            except BudgetExceededError:
+                return self._insufficient(state, profile=profile)
+        if release is None or not item.companions:
+            return self._source_unavailable(state)
+        try:
+            checked = await answer_mod.verify_draft(
+                answer_mod.build_exact_draft(item.companions),
+                release=release,
+                as_of=run.as_of,
+                event_date=run.submission_date,
+                as_of_source=run.as_of_source,
+                evidences=item.companions,
+                retriever=self.retriever,
+                model=self.model,
+                budget=budget,
+                model_timeout=self.model_timeout,
+                exact_verbatim=True,
+            )
+        except SourceUnavailableError:
+            return self._source_unavailable(state)
+        except BudgetExceededError:
+            return self._insufficient(state, profile=profile)
+        if not checked.passed:
+            return self._insufficient(state, profile=profile)
+        citations = checked.citations
+
+        text = "\n".join(item.system_notes) if item.system_notes else INSUFFICIENT
+        return self._with_policy(
+            state,
+            text=text,
+            status="ABSTAINED",
+            profile=profile,
+            reason=pol.reason,
+            decision=pol,
+            citations=citations,
+        )
+
     async def understand(self, state: State) -> State:
         get_stream_writer()("understanding")
         run = state["run"]
@@ -429,6 +613,8 @@ class Runtime:
             "budget": budget,
             "evidences": [],
             "external_refs": [],
+            "resolutions": [],
+            "required_companions": {},
             "channels_used": [],
             "candidates_by_channel": {},
             "fused_unit_count": 0,
@@ -532,11 +718,13 @@ class Runtime:
         if not doc_number or len(doc_number) > 128 or not decision.unit_labels:
             return {"fixed": self._insufficient(state, profile=TEMPLATES)}
         try:
-            evidences = await self.retriever.exact_lookup(
+            lookup = await self.retriever.exact_lookup(
                 release,
                 document_number=doc_number,
                 unit_labels=decision.unit_labels,
                 as_of=run.as_of,
+                event_date=run.submission_date,
+                as_of_source=run.as_of_source,
                 budget=state["budget"],
             )
         except SourceUnavailableError:
@@ -545,35 +733,64 @@ class Runtime:
             return {"fixed": self._insufficient(state, profile=TEMPLATES)}
 
         write("checking_validity")
-        updated_channels = ["exact"] if evidences else []
+        updated_channels = ["exact"] if lookup.resolutions else []
         state_view: State = {
             **state,
-            "evidences": evidences,
+            "evidences": lookup.evidences,
+            "resolutions": lookup.resolutions,
+            "required_companions": lookup.required_companions,
             "channels_used": updated_channels,
-            "candidates_by_channel": {"exact": len(evidences)},
-            "fused_unit_count": len(evidences),
+            "candidates_by_channel": {"exact": len(lookup.resolutions)},
+            "fused_unit_count": len(lookup.resolutions),
         }
-        if len(evidences) != 1:
+        if not lookup.resolutions:
             return {"fixed": self._insufficient(state_view, profile=TEMPLATES)}
-        return {
-            "evidences": evidences,
-            "channels_used": updated_channels,
-            "candidates_by_channel": {"exact": len(evidences)},
-            "fused_unit_count": len(evidences),
-            "generated_draft": answer_mod.build_exact_draft(evidences[0]),
-            "exact_verbatim": True,
-        }
+        if len(lookup.resolutions) == 1:
+            item = lookup.resolutions[0]
+            if item.resolution.status == "NEEDS_CLARIFICATION" and item.resolution.missing_fact:
+                return {
+                    **state_view,
+                    "fixed": await self._clarify_missing_temporal_fact(
+                        state_view, item, profile=TEMPLATES
+                    ),
+                }
+            if item.resolution.status in ("UNKNOWN", "INACTIVE") or item.evidence is None:
+                return {
+                    **state_view,
+                    "fixed": self._temporal_abstain(state_view, [item], profile=TEMPLATES),
+                }
+            exact_evs = [item.evidence, *item.companions]
+            if len(exact_evs) > answer_mod.MAX_CLAIMS:
+                return {"fixed": self._insufficient(state_view, profile=TEMPLATES)}
+            return {
+                "evidences": exact_evs,
+                "resolutions": lookup.resolutions,
+                "required_companions": lookup.required_companions,
+                "channels_used": updated_channels,
+                "candidates_by_channel": {"exact": len(lookup.resolutions)},
+                "fused_unit_count": len(lookup.resolutions),
+                "generated_draft": answer_mod.build_exact_draft(exact_evs),
+                "exact_verbatim": True,
+            }
+        # Multiple matched units: disambiguate only if a single unit is resolved; otherwise abstain safely.
+        return {"fixed": self._insufficient(state_view, profile=TEMPLATES)}
 
     def _record_search_result(self, state: State, res: HybridSearchResult) -> State:
         channels = list(dict.fromkeys([*state.get("channels_used", ()), *res.channels_used]))
         counts = dict(state.get("candidates_by_channel", {}))
         for ch, num in res.candidates_by_channel.items():
             counts[ch] = counts.get(ch, 0) + num
-        evidences = _merge_evidences(state.get("evidences", []), res.evidences)
+        evidences = merge_evidences([*state.get("evidences", []), *res.evidences])
         external_refs = _merge_external_refs(state.get("external_refs", []), res.external_refs)
+        resolutions = _merge_resolutions(state.get("resolutions", []), res.resolutions)
+        req_comp = dict(state.get("required_companions", {}))
+        for vid, companions in res.required_companions.items():
+            req_comp[vid] = tuple(dict.fromkeys((*req_comp.get(vid, ()), *companions)))
         return State(
             evidences=evidences,
             external_refs=external_refs,
+            resolutions=resolutions,
+            required_companions=req_comp,
             channels_used=channels,
             candidates_by_channel=counts,
             fused_unit_count=max(state.get("fused_unit_count", 0), res.fused_unit_count),
@@ -599,6 +816,8 @@ class Runtime:
                 release,
                 query=run.question,
                 as_of=run.as_of,
+                event_date=run.submission_date,
+                as_of_source=run.as_of_source,
                 budget=state["budget"],
                 document_numbers=doc_numbers,
                 unit_labels=unit_labels,
@@ -611,7 +830,36 @@ class Runtime:
         write("checking_validity")
         updates = self._record_search_result(state, res)
         merged_state: State = {**state, **updates}
+        resolutions = updates.get("resolutions", [])
+        if primary_clarify := _find_primary_clarification(resolutions):
+            return {
+                **updates,
+                "fixed": await self._clarify_missing_temporal_fact(
+                    merged_state, primary_clarify, profile=TEMPLATES
+                ),
+            }
         if not updates.get("evidences"):
+            clarify_item = next(
+                (
+                    r
+                    for r in resolutions
+                    if r.resolution.status == "NEEDS_CLARIFICATION"
+                    and r.resolution.missing_fact is not None
+                ),
+                None,
+            )
+            if clarify_item is not None:
+                return {
+                    **updates,
+                    "fixed": await self._clarify_missing_temporal_fact(
+                        merged_state, clarify_item, profile=TEMPLATES
+                    ),
+                }
+            if resolutions:
+                return {
+                    **updates,
+                    "fixed": self._temporal_abstain(merged_state, resolutions, profile=TEMPLATES),
+                }
             return {**updates, "fixed": self._insufficient(merged_state, profile=TEMPLATES)}
         return {**updates, "exact_verbatim": False}
 
@@ -634,6 +882,8 @@ class Runtime:
                 target=target,
                 seed_unit_ids=[ev.unit_id for ev in state.get("evidences", ())],
                 as_of=run.as_of,
+                event_date=run.submission_date,
+                as_of_source=run.as_of_source,
                 budget=state["budget"],
                 document_numbers=doc_numbers,
                 unit_labels=unit_labels,
@@ -694,6 +944,7 @@ class Runtime:
                 state["run"].question,
                 state["evidences"],
                 as_of=state["run"].as_of,
+                event_date=state["run"].submission_date,
                 model=self.model,
                 budget=state["budget"],
                 model_timeout=self.model_timeout,
@@ -739,12 +990,15 @@ class Runtime:
                     draft,
                     release=release,
                     as_of=run.as_of,
+                    event_date=run.submission_date,
+                    as_of_source=run.as_of_source,
                     evidences=state["evidences"],
                     retriever=self.retriever,
                     model=self.model,
                     budget=budget,
                     model_timeout=self.model_timeout,
                     exact_verbatim=exact_verbatim,
+                    required_companions=state.get("required_companions"),
                 )
             except SourceUnavailableError:
                 write(self._source_unavailable(state))
@@ -819,7 +1073,33 @@ class Runtime:
             elif budget.is_expired():
                 budget.mark_exhausted("deadline_ms")
 
-        all_signals = (*result.claim_signals, *gap_signals)
+        unresolved_temporal = _matching_unresolved_temporal(
+            state.get("resolutions", []), draft.gaps
+        )
+        temporal_signals: list[ClaimSignal] = []
+        for idx, item in enumerate(unresolved_temporal, start=1):
+            if item.resolution.status == "NEEDS_CLARIFICATION" and item.resolution.missing_fact:
+                temporal_signals.append(
+                    ClaimSignal(
+                        claim_id=f"temporal:{idx}:{item.resolution.unit_id}",
+                        support_status="UNKNOWN",
+                        rules_passed=False,
+                        citations_passed=False,
+                        requirements=(item.resolution.missing_fact,),
+                    )
+                )
+            elif item.resolution.status == "UNKNOWN":
+                temporal_signals.append(
+                    ClaimSignal(
+                        claim_id=f"temporal:{idx}:{item.resolution.unit_id}",
+                        support_status="UNKNOWN",
+                        rules_passed=False,
+                        citations_passed=False,
+                        source_gap="insufficient_evidence",
+                    )
+                )
+
+        all_signals = (*result.claim_signals, *gap_signals, *temporal_signals)
         pol = decide(
             PolicySignals(
                 claims=all_signals,
@@ -827,6 +1107,22 @@ class Runtime:
                 retrievals_left=retrievals_left,
             )
         )
+
+        if pol.action == "CLARIFY":
+            clarify_item = next(
+                (
+                    item
+                    for item in unresolved_temporal
+                    if item.resolution.status == "NEEDS_CLARIFICATION"
+                    and item.resolution.missing_fact is not None
+                ),
+                None,
+            )
+            if clarify_item is not None:
+                write(
+                    await self._clarify_missing_temporal_fact(state, clarify_item, profile=profile)
+                )
+                return {"next_step": "__end__"}
 
         if pol.action == "RETRIEVE_MORE" and pol.retrieval_target:
             return {
@@ -836,10 +1132,14 @@ class Runtime:
             }
 
         if pol.action == "ANSWER":
+            cited_notes = _cited_temporal_notes(state.get("resolutions", []), result.citations)
+            final_text = (
+                f"{result.text}\n\n" + "\n".join(cited_notes) if cited_notes else result.text
+            )
             write(
                 self._with_policy(
                     state,
-                    text=result.text,
+                    text=final_text,
                     status="ANSWERED",
                     profile=profile,
                     reason=None,
@@ -851,19 +1151,33 @@ class Runtime:
             return {"next_step": "__end__"}
 
         address = run.user_context.form_of_address
-        note = _build_gap_note(
-            pol.reason,
-            relevant_refs,
-            partial=(pol.action == "PARTIAL"),
-            address=address,
+        unknown_notes = list(
+            dict.fromkeys(
+                note
+                for item in unresolved_temporal
+                if item.resolution.status == "UNKNOWN"
+                for note in item.system_notes
+            )
+        )
+        note = (
+            "\n".join(unknown_notes)
+            if unknown_notes and not relevant_refs
+            else _build_gap_note(
+                pol.reason,
+                relevant_refs,
+                partial=(pol.action == "PARTIAL"),
+                address=address,
+            )
         )
 
         if pol.action == "PARTIAL":
             allowed_ids = set(pol.supported_claims)
             kept_claims = tuple(c for c in result.claims if c.claim_id in allowed_ids)
             kept_citations = tuple(c for c in result.citations if c.claim_id in allowed_ids)
+            cited_notes = _cited_temporal_notes(state.get("resolutions", []), kept_citations)
             body = "\n".join(c.text for c in kept_claims)
-            combined = f"{body}\n\n{note}" if body else note
+            extra = [*cited_notes, note] if note else cited_notes
+            combined = f"{body}\n\n" + "\n".join(extra) if body and extra else (body or note)
             write(
                 self._with_policy(
                     state,

@@ -52,6 +52,7 @@ export function CitationCards({
               <div className="citation-doc-title">{item.document.title}</div>
               <div className="citation-issuer">{item.document.issuer}</div>
               <blockquote className="citation-quote">{item.quote}</blockquote>
+              {item.note && <div className="citation-note">{item.note}</div>}
               <details className="citation-details">
                 <summary>Đối chiếu nguồn và phiên bản</summary>
                 <dl>
