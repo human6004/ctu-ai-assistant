@@ -3,7 +3,17 @@ import * as api from "./generated";
 import { QuestionSchema } from "./generated/schemas.gen";
 import { authorizedChat as authorized, requestError } from "./session";
 
-export type { Citation, Claim, Conversation, Message, Stage, StreamEvent } from "./generated";
+export type {
+  Citation,
+  Claim,
+  ClarificationReply,
+  Clarify,
+  Conversation,
+  Message,
+  Resumed,
+  Stage,
+  StreamEvent,
+} from "./generated";
 export const maxQuestion = QuestionSchema.properties.question.maxLength;
 
 // Keep the verified retry inside the session lock, but bound the wait for other tabs.
@@ -36,22 +46,43 @@ export function send(owner: string, conversation_id: string, question: string, k
   })).data);
 }
 
+export function clarify(
+  owner: string,
+  run_id: string,
+  clarification_id: string,
+  answer: string,
+  signal: AbortSignal,
+) {
+  return authorized(owner, async (auth, retry) => (await api.submitClarification({
+    auth,
+    signal: retrySignal(signal, retry),
+    path: { run_id },
+    body: { clarification_id, answer },
+    throwOnError: true,
+  })).data);
+}
+
 export function getRun(owner: string, run_id: string, signal: AbortSignal) {
   return authorized(owner, async (auth, retry) => (await api.getRun({
     auth, signal: retrySignal(signal, retry), path: {run_id}, throwOnError:true,
   })).data);
 }
 
-export async function follow(owner: string, run_id: string, signal: AbortSignal,
-  receive: (event: api.StreamEvent) => void) {
-  let cursor = 0;
+export async function follow(
+  owner: string,
+  run_id: string,
+  signal: AbortSignal,
+  receive: (event: api.StreamEvent) => void,
+  initialCursor = 0,
+) {
+  let cursor = initialCursor;
   for (let attempt = 0; attempt < 2; attempt++) {
     let failure: unknown;
     let expired = false;
     let id = 0;
     const { stream } = await api.runEvents({
       path: { run_id }, signal, sseMaxRetryAttempts: 1,
-      headers: cursor ? {"last-event-id":String(cursor)} : {},
+      headers: cursor ? { "last-event-id": String(cursor) } : {},
       onSseEvent: frame => { id = Number(frame.id); },
       fetch: request => authorized(owner, async (auth, retry) => {
         const headers = new Headers((request as Request).headers);
@@ -84,8 +115,8 @@ export async function follow(owner: string, run_id: string, signal: AbortSignal,
     if (signal.aborted) return;
     if (expired) return "history";
     if (failure instanceof Error && !(failure instanceof TypeError)) throw failure;
-    if (!cursor) break;
-    if ((await getRun(owner,run_id,signal)).execution !== "running") return "history";
+    if (cursor === initialCursor) break;
+    if ((await getRun(owner, run_id, signal)).execution !== "running") return "history";
   }
   throw new Error("Mất kết nối khi nhận câu trả lời. Hãy tải lại hội thoại để xem kết quả đã lưu.");
 }
@@ -101,8 +132,9 @@ export function reconcile(owner: string, key: string, signal: AbortSignal, conve
   })).data);
 }
 
-export function cancel(owner: string, run_id: string, signal: AbortSignal) {
+export function cancel(owner: string, run_id: string, signal: AbortSignal, clarification_id?: string) {
   return authorized(owner, async (auth, retry) => (await api.cancelRun({
+    query: { clarification_id },
     auth, signal: retrySignal(signal, retry), path: {run_id}, throwOnError:true,
   })).data);
 }

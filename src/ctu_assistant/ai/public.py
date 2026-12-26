@@ -10,7 +10,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from ctu_assistant.models import EmbeddingProfile
 
-type Status = Literal["ANSWERED", "PARTIAL", "ABSTAINED", "UNAVAILABLE"]
+type Status = Literal["ANSWERED", "PARTIAL", "CLARIFY", "ABSTAINED", "UNAVAILABLE"]
 type PolicyAction = Literal[
     "UNAVAILABLE", "ABSTAIN", "CLARIFY", "RETRIEVE_MORE", "PARTIAL", "ANSWER"
 ]
@@ -145,6 +145,19 @@ class Answer:
     trace: RunTrace | None = None
 
 
+@dataclass(frozen=True)
+class ClarificationRequest:
+    question: str
+    missing_facts: tuple[str, ...]
+    options: tuple[str, ...] = ()
+    model_profile: str = "ctu-templates-v1"
+    reason: str = "missing_fact"
+    citations: tuple[Citation, ...] = ()
+    policy_version: str | None = None
+    policy_action: PolicyAction = "CLARIFY"
+    trace: RunTrace | None = None
+
+
 class Assistant(Protocol):
     def explicit_as_of(self, text: str) -> date | None: ...
 
@@ -152,6 +165,12 @@ class Assistant(Protocol):
         self, text: str, *, question_date: date
     ) -> tuple[date, date | None, Literal["explicit_as_of", "event_date", "question_date"]]: ...
 
-    def start_run(self, run: Run) -> AsyncIterator[Stage | Answer]: ...
+    def start_run(self, run: Run) -> AsyncIterator[Stage | ClarificationRequest | Answer]: ...
+
+    def resume_run(
+        self, run: Run, reply: str
+    ) -> AsyncIterator[Stage | ClarificationRequest | Answer]: ...
+
+    async def has_pending_clarification(self, thread_id: UUID, run_id: UUID) -> bool: ...
 
     def cancel_run(self, run_id: UUID) -> None: ...

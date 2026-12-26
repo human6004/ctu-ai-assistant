@@ -718,19 +718,30 @@ _ASKING_FOR_OTHER_CUE = re.compile(
     r"bạn\s+đồng\s+nghiệp)\b",
     re.IGNORECASE,
 )
+_TENURE_DURATION = r"(?:(dưới|chưa đủ|ít hơn|từ đủ|đủ|từ|trên|hơn) )?(\d{1,2})\s*năm\b( trở lên)?"
 _TENURE_YEARS_CUE = re.compile(
-    r"\b(?:thâm\s+niên|công\s+tác(?:\s+được)?|làm\s+việc(?:\s+được)?)\s*(?:là\s+|đủ\s+|từ\s+)?"
-    r"(\d{1,2})\s*năm\b",
-    re.IGNORECASE,
+    r"\b(?:thâm niên|(?:công tác|làm việc)(?: tại trường)?(?: được)?) (?:là )?" + _TENURE_DURATION
 )
-_NOT_PROBATION_CUE = re.compile(
-    r"\b(?:không(?:\s+còn)?|đã\s+hết|hết|qua)\s+tập\s+sự\b", re.IGNORECASE
+_BARE_TENURE_CUE = re.compile(
+    r"(?:^|[,;] )"
+    + _TENURE_DURATION
+    + r"(?=$|[,.!?;]| (?:và|nhưng|đã|chưa|không|đang|công tác|làm việc)\b)"
 )
-_ON_PROBATION_CUE = re.compile(r"\b(?:đang\s+)?tập\s+sự\b", re.IGNORECASE)
+_TENURE_BOUND = re.compile(r"(<|>|>=)(\d{1,2})")
+_BOUND_OPS: dict[str, ConditionOp] = {"<": "lt", ">": "gt", ">=": "gte"}
+_PROBATION_CUE = re.compile(
+    r"\b(?:(?P<active>đang|chưa hết|chưa qua|trong thời gian|còn)|"
+    r"không(?: còn| đang| trong thời gian)?|đã hết|hết|qua) tập sự\b"
+)
 _HAS_PHD_CUE = re.compile(
-    r"\b(?:có\s+bằng\s+tiến\s+sĩ|học\s+vị\s+tiến\s+sĩ|là\s+tiến\s+sĩ)\b", re.IGNORECASE
+    r"\b(?:có\s+(?:bằng\s+)?tiến\s+sĩ|học\s+vị\s+tiến\s+sĩ|là\s+tiến\s+sĩ)\b", re.IGNORECASE
 )
-_NO_PHD_CUE = re.compile(r"\b(?:chưa|không)\s+có\s+bằng\s+tiến\s+sĩ\b", re.IGNORECASE)
+_NO_PHD_CUE = re.compile(r"\b(?:chưa|không)\s+có\s+(?:bằng\s+)?tiến\s+sĩ\b", re.IGNORECASE)
+_CLARIFY_DATE_VN = re.compile(
+    r"\b(?:ngày\s+)?(\d{1,2})\s+tháng\s+(\d{1,2})\s+năm\s+(\d{4})\b", re.IGNORECASE
+)
+_CLARIFY_DATE_ISO = re.compile(r"\b(\d{4})-(\d{2})-(\d{2})\b")
+_CLARIFY_DATE_DMY = re.compile(r"\b(\d{1,2})[/.-](\d{1,2})[/.-](\d{4})\b")
 
 
 @dataclass(frozen=True)
@@ -743,6 +754,8 @@ class QuestionApplicability:
 def _extract_facts_from_clause(
     clause: str,
     org_aliases: tuple[tuple[str, str], ...],
+    *,
+    asked_tenure: bool = False,
 ) -> tuple[dict[str, SourcedFact], list[tuple[str, str]]]:
     lowered = clause.casefold()
     facts: dict[str, SourcedFact] = {}
@@ -774,17 +787,142 @@ def _extract_facts_from_clause(
         if "organization" in facts:
             break
 
-    if m := _TENURE_YEARS_CUE.search(clause):
-        facts["years_of_service"] = SourcedFact("years_of_service", int(m.group(1)), "question")
-    if _NOT_PROBATION_CUE.search(clause):
-        facts["on_probation"] = SourcedFact("on_probation", False, "question")
-    elif _ON_PROBATION_CUE.search(clause):
-        facts["on_probation"] = SourcedFact("on_probation", True, "question")
+    tenure = _TENURE_YEARS_CUE.search(lowered)
+    if tenure is None and asked_tenure:
+        tenure = _BARE_TENURE_CUE.search(lowered)
+    if tenure:
+        prefix, years, suffix = tenure.groups()
+        negated = re.search(r"\b(?:chưa|không)(?: có)? $", lowered[: tenure.start()])
+        if negated or prefix in ("dưới", "chưa đủ", "ít hơn"):
+            bound = "<"
+        elif prefix in ("trên", "hơn"):
+            bound = ">"
+        else:
+            bound = ">=" if prefix or suffix else ""
+        if not negated or prefix == "đủ":
+            facts["years_of_service"] = SourcedFact(
+                "years_of_service", bound + years if bound else int(years), "question"
+            )
+    if m := _PROBATION_CUE.search(lowered):
+        facts["on_probation"] = SourcedFact("on_probation", bool(m["active"]), "question")
     if _NO_PHD_CUE.search(clause):
         facts["has_phd"] = SourcedFact("has_phd", False, "question")
     elif _HAS_PHD_CUE.search(clause):
         facts["has_phd"] = SourcedFact("has_phd", True, "question")
     return facts, excluded
+
+
+def _parse_clarify_date(text: str) -> date | None:
+    cleaned = _CLARIFY_DATE_VN.sub(r"\1/\2/\3", text)
+    found: set[date | None] = set()
+    for match in _CLARIFY_DATE_ISO.finditer(cleaned):
+        try:
+            found.add(date(int(match[1]), int(match[2]), int(match[3])))
+        except ValueError:
+            found.add(None)
+    for match in _CLARIFY_DATE_DMY.finditer(cleaned):
+        try:
+            found.add(date(int(match[3]), int(match[2]), int(match[1])))
+        except ValueError:
+            found.add(None)
+    if None in found or len(found) != 1:
+        return None
+    return next(iter(found))
+
+
+def extract_clarification_facts(
+    reply: str,
+    *,
+    asked_facts: Sequence[str],
+    org_aliases: Sequence[tuple[str, str]] = (),
+) -> tuple[tuple[SourcedFact, ...], tuple[tuple[str, str], ...], date | None]:
+    """Deterministically extract user_facts and optional filing date from a clarification reply."""
+    normalized = " ".join(unicodedata.normalize("NFC", reply).split())
+    masked_dates = _CLARIFY_DATE_VN.sub(" ", normalized)
+    asked = set(asked_facts)
+    raw_facts, excluded = _extract_facts_from_clause(
+        masked_dates, tuple(org_aliases), asked_tenure="years_of_service" in asked
+    )
+    if "on_probation" in asked:
+        short = normalized.casefold().rstrip(".!")
+        if short in ("tập sự", "chính thức"):
+            raw_facts["on_probation"] = SourcedFact("on_probation", short == "tập sự", "state")
+
+    event_date = _parse_clarify_date(normalized) if "event_date" in asked else None
+    state_facts = tuple(
+        SourcedFact(f.key, f.value, "state", label=f.label) for f in raw_facts.values()
+    )
+    return state_facts, tuple(excluded), event_date
+
+
+def _collect_predicates(expr: ConditionExpr) -> list[FactPredicate]:
+    if isinstance(expr, FactPredicate):
+        return [expr]
+    if isinstance(expr, (AllOf, AnyOf)):
+        out: list[FactPredicate] = []
+        for item in expr.items:
+            out.extend(_collect_predicates(item))
+        return out
+    return [*_collect_predicates(expr.base), *_collect_predicates(expr.exception)]
+
+
+def build_clarification_options(
+    missing_keys: Sequence[str],
+    *,
+    units: Sequence[ApplicabilityUnitInput] = (),
+) -> tuple[str, ...]:
+    """Derive suggested clarification options strictly from verified graph metadata/conditions."""
+    keys = list(dict.fromkeys(missing_keys))
+    if not keys:
+        return ()
+    options: list[str] = []
+
+    def add(value: str) -> None:
+        if value and value not in options:
+            options.append(value)
+
+    key_set = set(keys)
+    if "years_of_service" in key_set:
+        thresholds: set[int] = set()
+        for unit in units:
+            for cond in unit.conditions:
+                if not cond.verified or not cond.source_fragment_id or cond.expression is None:
+                    continue
+                for pred in _collect_predicates(cond.expression):
+                    if pred.fact_key != "years_of_service":
+                        continue
+                    value = pred.value
+                    if pred.op not in ("gte", "lt") or not _is_number(value):
+                        return ()
+                    if not 0 < value < 100 or int(value) != value:
+                        return ()
+                    thresholds.add(int(value))
+        if len(thresholds) != 1:
+            return ()
+        n = thresholds.pop()
+        under = f"Thâm niên dưới {n} năm"
+        if "on_probation" in key_set:
+            return (f"Thâm niên từ đủ {n} năm, đã hết tập sự", under, "Đang tập sự")
+        return (f"Thâm niên từ đủ {n} năm trở lên", under)
+
+    primary = keys[0]
+    if primary == "on_probation":
+        return ("Đã hết tập sự", "Đang tập sự")
+    if primary == "has_phd":
+        return ("Có bằng tiến sĩ", "Chưa có bằng tiến sĩ")
+    if primary == "organization":
+        for unit in units:
+            for org in unit.organizations:
+                if org.verified and org.source_fragment_id and not org.is_general:
+                    add(org.org_name)
+        return tuple(options)
+    if primary in ("occupation", "employment", "title", "position"):
+        for unit in units:
+            for subj in unit.subjects:
+                if subj.verified and subj.source_fragment_id and subj.dimension == primary:
+                    add(subj.name)
+        return tuple(options)
+    return ()
 
 
 def extract_question_applicability(
@@ -1025,6 +1163,18 @@ def resolve_effective_facts(ctx: ApplicabilityContext) -> dict[str, SourcedFact]
                     ):
                         effective.pop(dim, None)
             for normalized in normalized_q:
+                # A more precise reply may refine, but never contradict, the original bound.
+                if (
+                    normalized.key == "years_of_service"
+                    and isinstance(normalized.value, str)
+                    and (bound := _TENURE_BOUND.fullmatch(normalized.value))
+                    and (reply := effective.get(normalized.key))
+                    and reply.source == "state"
+                ):
+                    original = FactPredicate(normalized.key, _BOUND_OPS[bound[1]], int(bound[2]))
+                    status, _, missing = _eval_predicate(original, effective)
+                    if status == "SATISFIED" or missing:
+                        continue
                 effective[normalized.key] = normalized
             for ex_key, ex_val in ctx.excluded_facts:
                 resolved_val = (
@@ -1086,7 +1236,21 @@ def _eval_predicate(
     actual = fact.value
     target = pred.value
     matched: bool | None = None
-    if pred.op == "eq":
+    if pred.fact_key == "years_of_service" and isinstance(actual, str):
+        # A stated bound determines a result only if all possible tenures agree.
+        bound = _TENURE_BOUND.fullmatch(actual)
+        if not bound or not _is_number(target):
+            return "UNKNOWN", (), ()
+        limit = int(bound[2])
+        if bound[1] == "<" and limit <= target:
+            matched = pred.op in ("lt", "lte", "neq")
+        elif bound[1] != "<" and (limit > target or (limit == target and bound[1] == ">")):
+            matched = pred.op in ("gt", "gte", "neq")
+        elif bound[1] == ">=" and limit == target and pred.op in ("gte", "lt"):
+            matched = pred.op == "gte"
+        else:
+            return "UNKNOWN", (), (pred.fact_key,)
+    elif pred.op == "eq":
         if isinstance(actual, str) and isinstance(target, str):
             matched = _norm_key(actual) == _norm_key(target)
         elif isinstance(actual, bool) or isinstance(target, bool):
@@ -1287,27 +1451,23 @@ def evaluate_applicability(
         condition_status: ApplicabilityStatus = "SATISFIED"
     else:
         cond_results: list[ApplicabilityStatus] = []
+        missing_source = False
         for cond in unit.conditions:
-            if not cond.verified or not cond.source_fragment_id:
+            if not cond.verified or not cond.source_fragment_id or cond.expression is None:
                 cond_results.append("UNKNOWN")
+                missing_source = True
                 continue
-            if cond.expression is not None:
-                c_st, c_used, c_missing = _eval_condition_expr(cond.expression, effective)
-                cond_results.append(c_st)
-                for used_fact in c_used:
-                    _record_assumption(used_fact, assumptions)
-                if c_st == "UNKNOWN":
-                    for key in c_missing:
-                        cond_missing.append(
-                            FactRequirement(
-                                key=key,
-                                source_ref=cond.source_fragment_id,
-                                changes_conclusion=True,
-                            )
-                        )
-            else:
-                # Unencoded free-text condition: never guess SATISFIED deterministically (E-05).
-                cond_results.append("UNKNOWN")
+            c_st, c_used, c_missing = _eval_condition_expr(cond.expression, effective)
+            cond_results.append(c_st)
+            for used_fact in c_used:
+                _record_assumption(used_fact, assumptions)
+            if c_st == "UNKNOWN":
+                if not c_missing:
+                    missing_source = True
+                for key in c_missing:
+                    cond_missing.append(
+                        FactRequirement(key, cond.source_fragment_id, changes_conclusion=True)
+                    )
         if "NOT_SATISFIED" in cond_results:
             condition_status = "NOT_SATISFIED"
             cond_missing.clear()
@@ -1315,6 +1475,8 @@ def evaluate_applicability(
             condition_status = "SATISFIED"
         else:
             condition_status = "UNKNOWN"
+            if missing_source:
+                cond_missing.clear()
 
     # 4. Combine with 3-valued AND.
     if "NOT_SATISFIED" in (subject_status, org_status, condition_status):

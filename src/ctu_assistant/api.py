@@ -27,6 +27,7 @@ from starlette.exceptions import HTTPException
 from starlette.middleware.base import RequestResponseEndpoint
 from starlette.middleware.cors import CORSMiddleware
 
+from ctu_assistant.ai import memory
 from ctu_assistant.ai.retrieval import BudgetConfig, RetrievalConfig
 from ctu_assistant.ai.runtime import DEFAULT_MODEL_TIMEOUT, Runtime
 from ctu_assistant.backend import accounts, conversations, identity, operations, releases
@@ -120,6 +121,7 @@ def create_app(
     queue_timeout: float = 30,
     heartbeat_seconds: float = DEFAULT_HEARTBEAT_SECONDS,
     model_timeout: float = DEFAULT_MODEL_TIMEOUT,
+    clarify_timeout: float = conversations.DEFAULT_CLARIFY_TIMEOUT,
     timezone: str = conversations.DEFAULT_TIMEZONE,
     clock: Callable[[], date] | None = None,
     limits: Limits | None = None,
@@ -134,6 +136,8 @@ def create_app(
         raise ValueError("Chu kỳ heartbeat phải lớn hơn 0.")
     if model_timeout <= 0:
         raise ValueError("Thời gian chờ mô hình phải lớn hơn 0.")
+    if not 0 < clarify_timeout < float("inf"):
+        raise ValueError("Thời gian chờ làm rõ không hợp lệ.")
     tz = ZoneInfo(timezone)
 
     async def reconcile_graphs(pool: identity.Pool) -> None:
@@ -170,7 +174,10 @@ def create_app(
                                 )
                             )
                     resolved_graphs = configured
-                async with asyncio.TaskGroup() as tasks:
+                async with (
+                    memory.open_checkpointer(dsn, message_key=message_key) as checkpointer,
+                    asyncio.TaskGroup() as tasks,
+                ):
                     app.state.runs = conversations.Runs(
                         pool,
                         app.state.cipher,
@@ -182,6 +189,7 @@ def create_app(
                             retrieval_config=retrieval_config,
                             budget_config=budget_config,
                             model_timeout=model_timeout,
+                            checkpointer=checkpointer,
                         ),
                         tasks,
                         event_ttl,
@@ -189,7 +197,10 @@ def create_app(
                         concurrency,
                         queue_size,
                         queue_timeout,
+                        clarify_timeout,
                     )
+                    # Recover unexpired waiting clarifications BEFORE background cleanup or requests.
+                    await app.state.runs.recover_waiting()
                     cleanup = (
                         tasks.create_task(reconcile_graphs(pool))
                         if os.getenv("CTU_GRAPH_CONTROL")
@@ -198,6 +209,7 @@ def create_app(
                     try:
                         yield
                     finally:
+                        app.state.runs.close()
                         if cleanup:
                             cleanup.cancel()
 
@@ -306,6 +318,9 @@ def from_env(
             os.environ.get("SSE_HEARTBEAT_SECONDS", str(DEFAULT_HEARTBEAT_SECONDS))
         ),
         model_timeout=float(os.environ.get("MODEL_TIMEOUT_SECONDS", str(DEFAULT_MODEL_TIMEOUT))),
+        clarify_timeout=float(
+            os.environ.get("CLARIFY_TIMEOUT_SECONDS", str(conversations.DEFAULT_CLARIFY_TIMEOUT))
+        ),
         timezone=os.environ.get("APP_TIMEZONE", conversations.DEFAULT_TIMEZONE),
         session_key=b64decode(Path("/run/secrets/session_key").read_text().strip(), validate=True),
         message_key=b64decode(Path("/run/secrets/message_key").read_text().strip(), validate=True),

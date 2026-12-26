@@ -4,6 +4,7 @@ import os
 from pathlib import Path
 
 import psycopg
+from langgraph.checkpoint.postgres import PostgresSaver
 from psycopg import sql
 from psycopg.conninfo import make_conninfo
 
@@ -26,6 +27,7 @@ def install(dsn: str, api_password: str, admin_email: str, admin_password: str) 
         db.execute(Path("migrations/008_verification.sql").read_text(encoding="utf-8"))
         db.execute(Path("migrations/009_release.sql").read_text(encoding="utf-8"))
         db.execute(Path("migrations/010_hybrid_retrieval.sql").read_text(encoding="utf-8"))
+        db.execute(Path("migrations/011_clarification.sql").read_text(encoding="utf-8"))
         if not db.execute("SELECT 1 FROM app.users WHERE role = 'ADMIN'").fetchone():
             email = normalized_email(admin_email)
             if email is None:
@@ -38,6 +40,18 @@ def install(dsn: str, api_password: str, admin_email: str, admin_password: str) 
                 "INSERT INTO app.users (email, password_hash, role) VALUES (%s, %s, 'ADMIN')",
                 (email, hasher.hash(admin_password)),
             )
+    # LangGraph manages its own checkpoint tables inside schema ai; ctu_api gets DML only.
+    with PostgresSaver.from_conn_string(
+        make_conninfo(dsn, options="-c search_path=ai")
+    ) as checkpointer:
+        checkpointer.setup()
+    with psycopg.connect(dsn) as db:
+        db.execute(
+            """GRANT SELECT, INSERT, UPDATE, DELETE
+                   ON ai.checkpoints, ai.checkpoint_blobs, ai.checkpoint_writes
+                   TO ctu_api;
+               GRANT SELECT ON ai.checkpoint_migrations TO ctu_api;"""
+        )
 
 
 if __name__ == "__main__":

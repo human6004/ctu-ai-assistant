@@ -177,11 +177,17 @@ Run tiếp tục ở phía server khi client mất kết nối. Lưu sự kiện
 
 **Điều phối đã duyệt cho 04.** API giữ 202 với run đã tiếp nhận. Mặc định một lượt chạy, bốn lượt chờ tối đa 30 giây, cấu hình được, không là SLA. Đầy hoặc quá hạn kết thúc bằng `UNAVAILABLE` với thông báo bận đã lưu, không gọi model. Giữ riêng 429 cho rate limit. Bộ đệm trong RAM giữ suốt lượt và mặc định 30 giây sau khi kết thúc. Thiếu bộ đệm trả 410 để đọc trạng thái và lịch sử. Khởi động lại chuyển lượt dở mất tác vụ thành `interrupted`. Hủy thành công ghi `cancelled`. Cả hai là trạng thái thực thi, không phải quyết định pháp lý.
 
-`GET /api/v1/runs/{run_id}` và `POST /api/v1/runs/{run_id}/cancel` (không body) trả 200 `RunInfo` của chủ hoặc 404. Trường `execution` nhận `running`, `completed`, `cancelled`, `interrupted` hoặc `failed`. `queued` cho biết lượt đang chờ. Chỉ lượt hoàn tất có quyết định `status`. Hàng đầy và hết hạn chờ có `abstain_reason` lần lượt là `queue_full` và `queue_timeout`. Hủy lặp hoặc sau hoàn tất trả kết quả hiện có. Đóng SSE không hủy tác vụ.
+`GET /api/v1/runs/{run_id}` và `POST /api/v1/runs/{run_id}/cancel` (không body) trả 200 `RunInfo` của chủ hoặc 404. Trường `execution` nhận `running`, `waiting_clarification`, `completed`, `cancelled`, `expired`, `interrupted` hoặc `failed`. `queued` cho biết lượt đang chờ suất xử lý. Hàng đầy và hết hạn xếp hàng có `abstain_reason` lần lượt là `queue_full` và `queue_timeout`. Hủy cả run lặp hoặc sau hoàn tất trả kết quả hiện có. Đóng SSE không hủy tác vụ.
+
+**Hỏi làm rõ (Ticket 19).** Khi cần người dùng bổ sung, API lưu câu hỏi và phát `clarify`, có thể kèm `citations`, rồi kết thúc đợt SSE bằng `run.completed` với `status=CLARIFY`. Run chuyển sang `waiting_clarification`, giữ release và nhả suất xử lý. Khi tải lại, client lấy `clarification_id` và `clarify_expires_at` của câu còn hiệu lực trong lịch sử.
+
+- `POST /api/v1/runs/{run_id}/clarification` nhận đúng hai trường chuỗi `clarification_id` và `answer`. HTTP 202 trả `run_id` cùng `last_event_id` để nối đợt mới bằng `Last-Event-ID`. ID cũ ngoài bộ đệm trả 410. Client đọc lại lịch sử.
+- Nút dừng lượt chờ gửi `POST /api/v1/runs/{run_id}/cancel?clarification_id=…`. API chỉ hủy đúng vòng còn hạn. Trả lời hoặc dừng nhầm vòng trả 409. Hủy và hết hạn giữ lịch sử.
+- Gửi câu mới khi đang chờ bổ sung trả 409. Nếu câu đã được nhận vào hàng trước khi lượt trước dừng để hỏi, API giữ biên nhận và kết thúc câu xếp hàng bằng `UNAVAILABLE` với `clarification_pending` để bảo vệ checkpoint.
 
 ### 4.3. Các loại sự kiện
 
-Bảng mô tả cả luồng đích. Ticket 11 bổ sung hai giai đoạn `retrieving` và `checking_validity`, sự kiện `citations` sau `answer.delta` đã kiểm chứng, cùng `claims` và `citations` mã hóa trong `Message` của `GET /conversations/{id}/messages`. Chưa có bước hỏi làm rõ hoặc mở chi tiết tệp nguồn (Ticket 19, 32). Xem schema `StreamEvent` trong OpenAPI do API sinh.
+Bảng mô tả cả luồng đích. Ticket 11 bổ sung hai giai đoạn `retrieving` và `checking_validity`, sự kiện `citations` sau `answer.delta` đã kiểm chứng, cùng `claims` và `citations` mã hóa trong `Message` của `GET /conversations/{id}/messages`. Mở chi tiết tệp nguồn thuộc Ticket 32. Xem schema `StreamEvent` trong OpenAPI do API sinh.
 
 | Sự kiện | Khi nào | Dữ liệu chính |
 |---|---|---|

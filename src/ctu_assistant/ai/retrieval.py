@@ -45,6 +45,7 @@ from .rules import (
     PrecedenceStrategy,
     ProfileHint,
     RegulationResolution,
+    SourcedFact,
     SubjectRequirement,
     TemporalDocument,
     TemporalEffect,
@@ -360,6 +361,8 @@ class HybridSearchResult:
     conflicting_version_ids: frozenset[str] = frozenset()
     conflicting_evidences: list[EvidenceItem] = field(default_factory=list)
     clarify_evidences: list[EvidenceItem] = field(default_factory=list)
+    clarify_units: tuple[ApplicabilityUnitInput, ...] = ()
+    org_aliases: tuple[tuple[str, str], ...] = ()
 
 
 def valid_vector(vector: object, dimension: int) -> bool:
@@ -1631,6 +1634,8 @@ class Retriever:
         event_date: date | None = None,
         as_of_source: AsOfSource = "question_date",
         user_context: UserContext | None = None,
+        state_facts: Sequence[SourcedFact] = (),
+        excluded_state_facts: Sequence[tuple[str, str]] = (),
     ) -> HybridSearchResult:
         """4-channel retrieval (Exact, Vector, Full-text, 1-step Traversal) -> RRF -> readback at as_of."""
         per_channel = budget.max_candidates_per_channel
@@ -1707,12 +1712,23 @@ class Retriever:
         vector_hits = [(u, v) for u, v, _ in vector_scored]
         fulltext_hits = [(u, v) for u, v, _ in fulltext_scored]
 
-        # Seed 1-step allowlisted graph traversal from top units returned by the first three channels.
-        seed_units = fuse_rrf(
+        top_ft = max((s for _, _, s in fulltext_scored), default=0.0)
+        top_vec = max((s for _, _, s in vector_scored), default=0.0)
+        strong_units: set[str] = {uid for uid, _ in exact_hits}
+        if top_ft > 0:
+            strong_units.update(uid for uid, _, s in fulltext_scored if s >= 0.55 * top_ft)
+        if top_vec >= 0.55:
+            strong_units.update(
+                uid for uid, _, s in vector_scored if s >= max(0.55, 0.75 * top_vec)
+            )
+
+        # Seed 1-step allowlisted graph traversal from strong matches (never low-score tail noise).
+        initial_fused = fuse_rrf(
             {"exact": exact_hits, "vector": vector_hits, "fulltext": fulltext_hits},
             k=self.config.rrf_k,
             top_k=per_channel,
         )
+        seed_units = [uid for uid in initial_fused if uid in strong_units] or initial_fused[:1]
         traversal_hits: list[tuple[str, str]] = []
         if seed_units and self.config.traversal_relations:
             budget.check_graph_depth(1)
@@ -1740,16 +1756,6 @@ class Retriever:
         fused_limit = top_k if top_k is not None else self.config.rrf_top_k
         fused = fuse_rrf(ranked_lists, k=self.config.rrf_k, top_k=fused_limit)
         matched_versions = _matched_versions_by_unit(exact_hits, fulltext_hits, vector_hits)
-
-        top_ft = max((s for _, _, s in fulltext_scored), default=0.0)
-        top_vec = max((s for _, _, s in vector_scored), default=0.0)
-        strong_units: set[str] = {uid for uid, _ in exact_hits}
-        if top_ft > 0:
-            strong_units.update(uid for uid, _, s in fulltext_scored if s >= 0.55 * top_ft)
-        if top_vec >= 0.55:
-            strong_units.update(
-                uid for uid, _, s in vector_scored if s >= max(0.55, 0.75 * top_vec)
-            )
         if not strong_units and fused:
             strong_units.add(fused[0])
         return await self._resolve_candidates(
@@ -1763,6 +1769,8 @@ class Retriever:
             event_date,
             as_of_source,
             user_context,
+            state_facts=state_facts,
+            excluded_state_facts=excluded_state_facts,
         )
 
     async def _resolve_candidates(
@@ -1777,6 +1785,9 @@ class Retriever:
         event_date: date | None,
         as_of_source: AsOfSource,
         user_context: UserContext | None,
+        *,
+        state_facts: Sequence[SourcedFact] = (),
+        excluded_state_facts: Sequence[tuple[str, str]] = (),
     ) -> HybridSearchResult:
         """Apply the same release, temporal and scope checks after every retrieval."""
         driver = self._driver(release)
@@ -1852,7 +1863,11 @@ class Retriever:
                 and r.resolution.unit_id in strong_units
             )
         )
-        if not relevant_topics and resolutions:
+        if (
+            not relevant_topics
+            and resolutions
+            and not any(r.resolution.unit_id in strong_units for r in resolutions)
+        ):
             first_topic = next(
                 (
                     r.applicability_input.topic
@@ -1972,7 +1987,8 @@ class Retriever:
         )
         app_ctx = ApplicabilityContext(
             question_facts=q_app.facts,
-            excluded_facts=q_app.excluded_facts,
+            excluded_facts=(*q_app.excluded_facts, *excluded_state_facts),
+            state_facts=tuple(state_facts),
             profile=profile_hint,
             asking_for_other=q_app.asking_for_other,
             organization_parents=org_parents,
@@ -1990,8 +2006,8 @@ class Retriever:
                 for v in by_unit[r.resolution.unit_id]["versions"]
             )
             and (
-                not relevant_topics
-                or r.applicability_input.topic in relevant_topics
+                (not relevant_topics and r.resolution.unit_id in strong_units)
+                or (bool(relevant_topics) and r.applicability_input.topic in relevant_topics)
                 or (r.applicability_input.topic is None and r.resolution.unit_id in strong_units)
             )
         ]
@@ -2132,6 +2148,11 @@ class Retriever:
             for vid, ev_res in eval_by_vid.items()
             if ev_res.status == "UNKNOWN" and ev_res.missing_facts and vid in all_by_vid
         ]
+        clarify_units = tuple(
+            ev.unit
+            for ev in evaluated
+            if ev.applicability.status == "UNKNOWN" and ev.applicability.missing_facts
+        )
         external_refs = await self._read_external_refs(
             driver,
             release,
@@ -2156,6 +2177,8 @@ class Retriever:
             conflicting_version_ids=conflicting_set,
             conflicting_evidences=conflicting_evidences,
             clarify_evidences=clarify_evidences,
+            clarify_units=clarify_units,
+            org_aliases=unit_org_aliases,
         )
 
     async def targeted_retrieve(
@@ -2172,6 +2195,8 @@ class Retriever:
         unit_labels: tuple[str, ...] = (),
         event_date: date | None = None,
         as_of_source: AsOfSource = "question_date",
+        state_facts: Sequence[SourcedFact] = (),
+        excluded_state_facts: Sequence[tuple[str, str]] = (),
     ) -> HybridSearchResult:
         """Targeted follow-up retrieval triggered by Decision Policy RETRIEVE_MORE."""
         per_channel = budget.max_candidates_per_channel
@@ -2281,6 +2306,8 @@ class Retriever:
             event_date,
             as_of_source,
             user_context,
+            state_facts=state_facts,
+            excluded_state_facts=excluded_state_facts,
         )
 
     async def read_versions(

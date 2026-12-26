@@ -1,4 +1,5 @@
 import { expect, type Page } from "@playwright/test";
+import type { Message } from "../src/transport/chat";
 import { requestFailed, enterAccount, password, provision, signIn, signInAndAccept, test } from "./browser";
 
 const input = (page: Page) => page.getByRole("textbox", { name: "Câu hỏi" });
@@ -36,6 +37,140 @@ test("Hỏi, nhận SSE và đọc lại đúng hội thoại", async ({ page, e
   await expect(thread(page)).toContainText("chưa thể kiểm tra căn cứ");
 });
 
+
+// The web stack has no active graph. Simulate a waiting turn from another tab at the HTTP boundary.
+async function waitingInAnotherTab(page: Page, email: string) {
+  await openChat(page, email);
+  await input(page).fill("Xin chào!");
+  await input(page).press("Enter");
+  await expect(thread(page)).toContainText("Đại học Cần Thơ");
+  const question: Message = {
+    run_id: crypto.randomUUID(), message_id: crypto.randomUUID(), created_at: new Date().toISOString(),
+    role: "user", text: "Tôi có được hưởng phụ cấp?", message_kind: "question",
+    execution: "waiting_clarification", status: "CLARIFY", abstain_reason: "missing_fact",
+    model_profile: null, release_id: crypto.randomUUID(), as_of: "2026-01-01",
+  };
+  const prompt: Message = {
+    ...question, message_id: crypto.randomUUID(), role: "assistant", message_kind: "clarify",
+    clarification_id: "5", text: "Thâm niên của bạn là bao lâu?",
+    missing_facts: ["years_of_service"], clarify_expires_at: new Date(Date.now() + 300_000).toISOString(),
+  };
+  const rows = [question, prompt];
+  await page.route("**/conversations/*/messages", async route => {
+    if (route.request().method() === "POST") {
+      return route.fulfill({ status: 409, json: { detail: "Hội thoại đang có lượt chờ bổ sung dữ kiện." } });
+    }
+    const saved = await route.fetch().catch(requestFailed);
+    await route.fulfill({ json: [...await saved.json(), ...rows] });
+  });
+  const run = {
+    run_id: prompt.run_id, request_id: crypto.randomUUID(), as_of: prompt.as_of,
+    release_id: prompt.release_id, status: null, abstain_reason: null, model_profile: null,
+    first_progress_ms: 10, first_content_ms: null, duration_ms: null, last_event_id: 6,
+  };
+  return { prompt, rows, run };
+}
+
+test("19 · tab cũ gặp 409 khi gửi câu mới mở lượt chờ, không giữ giao dịch chưa rõ", async ({ page, email }) => {
+  const { prompt } = await waitingInAnotherTab(page, email);
+  await input(page).fill("Tôi được nghỉ phép mấy ngày?");
+  await input(page).press("Enter");
+  await expect(thread(page)).toContainText(prompt.text);
+  await expect(page.getByRole("button", { name: "Dừng lượt chờ" })).toBeVisible();
+  await expect(input(page)).toHaveValue("");
+  await expect(page.getByText(/Chưa xác nhận/)).toHaveCount(0);
+  await page.reload();
+  await expect(thread(page)).toContainText(prompt.text);
+  await expect(page.getByRole("button", { name: "Gửi dữ kiện bổ sung" })).toBeDisabled();
+  await expect(page.getByText(/Chưa xác nhận/)).toHaveCount(0);
+});
+
+test("19 · dừng lượt chờ khôi phục câu hỏi bị từ chối, không gửi nháp bổ sung thành câu mới", async ({ page, email }) => {
+  const { prompt, rows, run } = await waitingInAnotherTab(page, email);
+  await page.route(`**/runs/${prompt.run_id}/cancel*`, async route => {
+    expect(new URL(route.request().url()).searchParams.get("clarification_id")).toBe("5");
+    for (const row of rows) row.execution = "cancelled";
+    prompt.clarify_expires_at = null;
+    await route.fulfill({ json: { ...run, execution: "cancelled" } });
+  });
+  const question = "Tôi được nghỉ phép mấy ngày?";
+  await input(page).fill(question);
+  await input(page).press("Enter");
+  await expect(thread(page)).toContainText(prompt.text);
+  await input(page).fill("7 năm");
+  await page.getByRole("button", { name: "Dừng lượt chờ" }).click();
+  await expect(page.getByRole("button", { name: "Gửi câu hỏi" })).toBeEnabled();
+  await expect(input(page)).toHaveValue(question);
+});
+
+for (const action of ["clarification", "cancel"]) {
+test(`19 · ${action} muộn gặp 409 không dùng lại nháp cho vòng sau của cùng lượt`, async ({ page, email }) => {
+  const { prompt, rows } = await waitingInAnotherTab(page, email);
+  await page.reload();
+  await expect(thread(page)).toContainText(prompt.text);
+  const next: Message = {
+    ...prompt, message_id: crypto.randomUUID(), clarification_id: "10",
+    text: "Bạn đã hết tập sự chưa?", missing_facts: ["on_probation"],
+  };
+  await page.route(`**/runs/${prompt.run_id}/${action}*`, async route => {
+    prompt.clarify_expires_at = null;
+    rows.push({
+      ...prompt, message_id: crypto.randomUUID(), role: "user", message_kind: "clarification_reply",
+      text: "6 năm", missing_facts: [],
+    }, next);
+    await route.fulfill({ status: 409, json: { detail: "Yêu cầu làm rõ không còn hiệu lực hoặc đã được tiếp tục." } });
+  });
+  await input(page).fill("7 năm");
+  if (action === "cancel") await page.getByRole("button", { name: "Dừng lượt chờ" }).click();
+  else await input(page).press("Enter");
+  await expect(thread(page)).toContainText(next.text);
+  await expect(input(page)).toHaveValue("");
+  await expect(page.getByRole("button", { name: "Gửi dữ kiện bổ sung" })).toBeDisabled();
+});
+}
+
+test("19 · nối SSE sau bổ sung từ đúng ID, 410 đọc lịch sử không nhân đôi tin", async ({ page, email }) => {
+  const { prompt, rows, run } = await waitingInAnotherTab(page, email);
+  const path = `**/runs/${run.run_id}`;
+  const replies: unknown[] = [];
+  const cursors: string[] = [];
+  await page.route(`${path}/clarification`, async route => {
+    replies.push(route.request().postDataJSON());
+    await route.fulfill({ status: 202, json: { run_id: run.run_id, last_event_id: 6 } });
+  });
+  await page.route(path, route => route.fulfill({ json: { ...run, execution: "running" } }));
+  await page.route(`${path}/events`, async route => {
+    cursors.push(route.request().headers()["last-event-id"]);
+    if (cursors.length === 1) {
+      return route.fulfill({ contentType: "text/event-stream",
+        body: 'id: 7\nevent: progress\ndata: {"event":"progress","stage":"understanding"}\n\n' });
+    }
+    for (const row of rows) row.execution = "completed";
+    prompt.clarify_expires_at = null;
+    rows.push({
+      ...prompt, message_id: crypto.randomUUID(), role: "user", message_kind: "clarification_reply",
+      text: "7 năm", missing_facts: [],
+    }, {
+      ...prompt, message_id: crypto.randomUUID(), message_kind: "answer", clarification_id: null,
+      status: "ABSTAINED", text: "Chưa đủ thông tin về tình trạng tập sự.", missing_facts: [],
+    });
+    await route.fulfill({ status: 410, json: { detail: "Không thể nối lại luồng." } });
+  });
+  await page.reload();
+  await expect(thread(page)).toContainText(prompt.text);
+  await input(page).fill("7 năm");
+  await input(page).press("Enter");
+  await expect(thread(page)).toContainText("Chưa đủ thông tin về tình trạng tập sự.");
+  await expect(thread(page).getByText("7 năm", { exact: true })).toHaveCount(1);
+  await expect(page.getByRole("button", { name: "Gửi câu hỏi" })).toBeDisabled();
+  expect(replies).toEqual([{ clarification_id: "5", answer: "7 năm" }]);
+  expect(cursors).toEqual(["6", "7"]);
+  const answer = thread(page).getByRole("article").filter({ hasText: "Chưa đủ thông tin về tình trạng tập sự." });
+  await answer.getByRole("button", { name: "Báo sai" }).click();
+  const dialog = page.getByRole("dialog", { name: /phản hồi/i });
+  await expect(dialog).toContainText("Tôi có được hưởng phụ cấp?");
+  await expect(dialog).toContainText("Chưa đủ thông tin về tình trạng tập sự.");
+});
 
 test("Đọc tin nhắn an toàn trên tablet và điện thoại", async ({ page, email }) => {
   await page.setViewportSize({ width: 390, height: 844 });

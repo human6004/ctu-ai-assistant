@@ -352,6 +352,8 @@ def test_slow_generation_is_live_through_the_proxy_and_serial_per_thread(
     assert resumed[0]["id"] == 2 and all(item["event"] != "run.started" for item in resumed)
     history = web.get(f"conversations/{cid}/messages").json()
     assert [m["run_id"] for m in history] == [run, run, second, second]
+    # Turn order keeps each pair together even when the next question arrived first.
+    assert history[2]["created_at"] < history[1]["created_at"]
     assert history[1]["created_at"] < history[3]["created_at"]
 
 
@@ -461,11 +463,14 @@ def test_missing_final_measurements_cannot_be_reported_as_success(
 def test_reload_shows_the_latest_turns_of_a_long_conversation(web: http.Client) -> None:
     cid = create(web)
     turns = [f"Câu hỏi số {n}" for n in range(1, 101)] + ["Hôm nay thời tiết thế nào?"]
-    runs = [
-        ask(web, cid, question, f"turn-{n}").json()["run_id"] for n, question in enumerate(turns)
-    ]
-    # Runs on one thread finish in order, so the last completion means every turn is saved.
-    assert events(web, runs[-1])[-1]["status"] == "ABSTAINED"
+    runs = []
+    # For a chronological history, submit each question after the preceding answer.
+    for n, question in enumerate(turns):
+        run = ask(web, cid, question, f"turn-{n}").json()["run_id"]
+        runs.append(run)
+        completed = events(web, run)[-1]
+        assert completed["event"] == "run.completed"
+    assert completed["status"] == "ABSTAINED"
     history = web.get(f"conversations/{cid}/messages").json()
     assert len(history) == 200
     expected = [(run, role) for run in runs[1:] for role in ("user", "assistant")]
@@ -1356,7 +1361,7 @@ def test_runtime_receives_distinct_account_only_hints(monkeypatch: pytest.Monkey
 
     async def capture(
         self: Runtime, run: public.Run
-    ) -> AsyncIterator[public.Stage | public.Answer]:
+    ) -> AsyncIterator[public.Stage | public.ClarificationRequest | public.Answer]:
         observed.append(run.user_context)
         async for event in original(self, run):
             yield event

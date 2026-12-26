@@ -1504,7 +1504,7 @@ def test_ac5_transition_rule_citation_clarification_and_shared_independent_looku
         )
         assert sse_cl[-1] == {
             "event": "run.completed",
-            "status": "ABSTAINED",
+            "status": "CLARIFY",
             "abstain_reason": "missing_fact",
         }
         assert r_cl["policy_action"] == "CLARIFY"

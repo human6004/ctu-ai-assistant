@@ -173,6 +173,8 @@ def stop_idle(
         with pool.connection() as db:
             if run_id:
                 registry.release_run(db, run_id)
+            if registry.expire_clarifications(db):
+                db.commit()
             target = registry.idle_target(db, release_id)
             if target:
                 control(target["target"], "stop", target["database_id"])

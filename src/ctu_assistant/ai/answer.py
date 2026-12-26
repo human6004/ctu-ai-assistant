@@ -486,6 +486,7 @@ async def generate_short_draft(
     external_refs: Sequence[ExternalRef] = (),
     event_date: date | None = None,
     regulation_resolution: RegulationResolution | None = None,
+    user_facts: Mapping[str, object] | None = None,
 ) -> GeneratedDraft:
     payload: dict[str, object] = {
         "question": question,
@@ -509,6 +510,8 @@ async def generate_short_draft(
     }
     if event_date is not None:
         payload["event_date"] = event_date.isoformat()
+    if user_facts:
+        payload["user_facts"] = dict(user_facts)
     if regulation_resolution is not None:
         payload["applicability_and_conflicts"] = {
             "kind": regulation_resolution.kind,

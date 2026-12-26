@@ -93,7 +93,7 @@ export function requestError(error: unknown, response?: Response) {
     return new Error(`Quá nhiều lần thử. Vui lòng thử lại sau ${wait} giây.`);
   }
   if (response && typeof error === "object" && error && "detail" in error) {
-    return new Error(String(error.detail));
+    return Object.assign(new Error(String(error.detail)), { status: response.status });
   }
   return new Error("Không thể kết nối đến hệ thống. Vui lòng thử lại.");
 }
