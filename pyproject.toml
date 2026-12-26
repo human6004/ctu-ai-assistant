@@ -19,7 +19,7 @@ dev = [
     "httpx2>=2.18.1",
     "mypy>=1.16",
     "pytest>=8.4",
-    "ruff>=0.12",
+    "ruff>=0.17.8",
     "testcontainers[postgres]>=4.12",
 ]
 
