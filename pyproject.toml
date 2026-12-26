@@ -17,7 +17,7 @@ dependencies = [
 [dependency-groups]
 dev = [
     "httpx2>=2.18.1",
-    "mypy>=1.16",
+    "mypy>=2.5.0",
     "pytest>=8.4",
     "ruff>=0.12",
     "testcontainers[postgres]>=4.12",
