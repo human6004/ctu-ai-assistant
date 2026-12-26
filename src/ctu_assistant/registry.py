@@ -61,6 +61,7 @@ class BuildJob(BaseModel):
 
 def enqueue(db: DB, snapshot_id: UUID) -> BuildJob | None:
     db.execute("SELECT app.hold_pointer()")
+    expire_clarifications(db)
     row = db.execute(
         """INSERT INTO app.build_jobs (snapshot_id, snapshot_hash, target, version, embedding)
            SELECT s.snapshot_id, s.snapshot_hash,
@@ -200,6 +201,51 @@ def pin(db: DB) -> DictRow | None:
         raise ValueError("Active release unavailable")
     db.execute("SELECT pg_advisory_xact_lock_shared(707,hashtext(%s))", (row["target"],))
     return row
+
+
+def pinned_release(db: DB, release_id: UUID) -> DictRow | None:
+    """Resolve a previously pinned release (even if Retired) and hold a shared GraphLock."""
+    row = db.execute(
+        """SELECT j.release_id, j.target, j.embedding
+           FROM app.build_jobs j
+           JOIN app.graph_targets t USING (target, job_id)
+           WHERE j.release_id=%s""",
+        (release_id,),
+    ).fetchone()
+    if not row:
+        return None
+    db.execute("SELECT pg_advisory_xact_lock_shared(707,hashtext(%s))", (row["target"],))
+    return row
+
+
+def expire_clarifications(
+    db: DB,
+    *,
+    conversation_id: UUID | None = None,
+    run_id: UUID | None = None,
+    user_id: UUID | None = None,
+) -> list[tuple[UUID, UUID | None]]:
+    """Conditionally transition overdue waiting_clarification runs to expired."""
+    rows = db.execute(
+        """UPDATE app.runs
+           SET execution='expired',
+               status=NULL,
+               abstain_reason=NULL,
+               clarify_event_id=NULL,
+               clarify_expires_at=NULL,
+               draining=false,
+               duration_ms=EXTRACT(EPOCH FROM clock_timestamp()-started_at)*1000
+           WHERE execution='waiting_clarification'
+             AND (clarify_expires_at IS NULL OR clarify_expires_at <= clock_timestamp())
+             AND (%s::uuid IS NULL OR conversation_id=%s)
+             AND (%s::uuid IS NULL OR run_id=%s)
+             AND (%s::uuid IS NULL OR conversation_id IN (
+                 SELECT conversation_id FROM app.conversations WHERE user_id=%s
+             ))
+           RETURNING run_id, release_id""",
+        (conversation_id, conversation_id, run_id, run_id, user_id, user_id),
+    ).fetchall()
+    return [(row["run_id"], row["release_id"]) for row in rows]
 
 
 def release_run(db: DB, run_id: UUID) -> None:

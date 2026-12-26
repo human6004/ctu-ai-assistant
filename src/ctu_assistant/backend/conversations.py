@@ -28,6 +28,7 @@ from .events import (
     DEFAULT_HEARTBEAT_SECONDS,
     Cancelled,
     Citations,
+    Clarify,
     Completed,
     Delta,
     Failure,
@@ -42,6 +43,7 @@ router = APIRouter(dependencies=[Depends(check_ip)])
 logger = logging.getLogger("ctu.requests")
 Owner = Annotated[identity.UserProfile, Depends(identity.require_consent)]
 DEFAULT_TIMEZONE = "Asia/Ho_Chi_Minh"
+DEFAULT_CLARIFY_TIMEOUT = 300.0
 # ponytail: fixed P1 cap; cursor pagination arrives in Ticket 22 (history & export).
 CONVERSATIONS_LIMIT = 100
 MESSAGES_LIMIT = 200
@@ -66,15 +68,39 @@ class Accepted(BaseModel):
     run_id: UUID
 
 
+ClarificationId = Annotated[str, Field(min_length=1, max_length=64, pattern=r"^[0-9]+$")]
+
+
+class ClarificationReply(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    clarification_id: ClarificationId
+    answer: str = Field(min_length=1, max_length=2000)
+
+
+class Resumed(BaseModel):
+    run_id: UUID
+    last_event_id: int
+
+
 class Content(BaseModel):
     text: str
     question_standalone: str | None = None
     claims: list[public.Claim] = Field(default_factory=list)
     citations: list[public.Citation] = Field(default_factory=list)
+    missing_facts: list[str] = Field(default_factory=list)
+    clarify_options: list[str] = Field(default_factory=list)
 
 
 class Outcome(BaseModel):
-    execution: Literal["running", "completed", "failed", "cancelled", "interrupted"]
+    execution: Literal[
+        "running",
+        "waiting_clarification",
+        "completed",
+        "failed",
+        "cancelled",
+        "interrupted",
+        "expired",
+    ]
     status: public.Status | None
     abstain_reason: str | None
     model_profile: str | None
@@ -88,6 +114,9 @@ class Message(Content, Outcome):
     message_id: UUID
     run_id: UUID
     role: Literal["user", "assistant"]
+    message_kind: Literal["question", "clarify", "clarification_reply", "answer"] = "question"
+    clarification_id: str | None = None
+    clarify_expires_at: datetime | None = None
     created_at: datetime
 
 
@@ -97,13 +126,32 @@ class RunInfo(Outcome):
     request_id: UUID
     policy_action: public.PolicyAction | None = None
     trace: public.RunTrace | None = None
+    clarification_id: str | None = None
+    clarify_expires_at: datetime | None = None
+    last_event_id: int = 0
     first_progress_ms: float | None
     first_content_ms: float | None
     duration_ms: float | None
 
 
-def message_context(user_id: UUID, conversation_id: UUID, run_id: UUID, role: str) -> bytes:
-    return f"{user_id}/{conversation_id}/{run_id}/{role}".encode()
+def message_context(
+    user_id: UUID,
+    conversation_id: UUID,
+    run_id: UUID,
+    role: str,
+    *,
+    turn_seq: int = 1,
+    message_kind: str = "question",
+    clarification_id: str | None = None,
+) -> bytes:
+    if (message_kind == "question" and turn_seq == 1) or (
+        message_kind == "answer" and turn_seq == 2
+    ):
+        return f"{user_id}/{conversation_id}/{run_id}/{role}".encode()
+    return (
+        f"{user_id}/{conversation_id}/{run_id}/{role}/{turn_seq}/{message_kind}/"
+        f"{clarification_id or ''}"
+    ).encode()
 
 
 def seal(cipher: AESGCM, context: bytes, content: Content) -> bytes:
@@ -206,6 +254,7 @@ def conversations(request: Request, user: Owner) -> list[Conversation]:
                FROM app.conversations c LEFT JOIN LATERAL (
                   SELECT r.run_id, m.content FROM app.runs r JOIN app.messages m USING (run_id)
                   WHERE r.conversation_id=c.conversation_id AND m.role='user'
+                    AND m.message_kind='question'
                   ORDER BY r.started_at, r.run_id LIMIT 1
                ) first ON true WHERE c.user_id=%s
                ORDER BY c.updated_at DESC, c.conversation_id LIMIT %s""",
@@ -243,38 +292,62 @@ def history(request: Request, user: Owner, conversation_id: UUID) -> list[Messag
     runs.reconcile_failed(user.id)
     with pool.connection() as db:
         check_owner(db, user.id, conversation_id)
+        expired = registry.expire_clarifications(db, conversation_id=conversation_id)
         rows = db.execute(
-            """SELECT message_id, run_id, role, content, created_at, execution, status,
-                      abstain_reason, model_profile, as_of, release_id, policy_version,
+            """SELECT message_id, run_id, role, message_kind, clarification_id, turn_seq, content,
+                      created_at, execution, status, abstain_reason, model_profile, as_of,
+                      release_id, policy_version, clarify_expires_at,
                       role='assistant' AND EXISTS (
                           SELECT 1 FROM app.build_jobs j WHERE j.release_id=latest.release_id
                           AND j.staging @> '{"needs_review":true}'
                       ) AS needs_review
-               FROM (SELECT m.message_id, m.run_id, m.role, m.content, m.created_at,
-                            r.execution, r.status, r.abstain_reason, r.model_profile, r.as_of,
-                            r.release_id, r.policy_version, r.started_at,
-                            CASE m.role WHEN 'user' THEN 0 ELSE 1 END AS turn_order
+               FROM (SELECT m.message_id, m.run_id, m.role, m.message_kind, m.clarification_id,
+                            m.turn_seq, m.content, m.created_at, r.execution,
+                            CASE WHEN m.message_kind='clarify' THEN 'CLARIFY'
+                                 ELSE r.status END AS status,
+                            CASE WHEN m.message_kind='clarify' THEN 'missing_fact'
+                                 ELSE r.abstain_reason END AS abstain_reason,
+                            r.model_profile, r.as_of, r.release_id, r.policy_version,
+                            CASE WHEN m.message_kind='clarify'
+                                      AND r.execution='waiting_clarification'
+                                      AND r.clarify_event_id=m.clarification_id
+                                 THEN r.clarify_expires_at ELSE NULL END AS clarify_expires_at,
+                            r.started_at
                      FROM app.messages m JOIN app.runs r USING (run_id)
                      JOIN app.conversations c USING (conversation_id)
                      WHERE c.user_id=%s AND c.conversation_id=%s
-                     AND (m.role='user' OR r.execution='completed')
-                     ORDER BY r.started_at DESC, r.run_id DESC, turn_order DESC
+                     AND (m.role='user' OR m.message_kind='clarify' OR r.execution='completed')
+                     ORDER BY r.started_at DESC, r.run_id DESC, m.turn_seq DESC
                      LIMIT %s) latest
-               ORDER BY started_at, run_id, turn_order""",
+               ORDER BY started_at, run_id, turn_seq""",
             (user.id, conversation_id, MESSAGES_LIMIT),
         )
         messages = []
         for row in rows:
-            context = message_context(user.id, conversation_id, row["run_id"], row["role"])
+            turn_seq = row.pop("turn_seq")
+            context = message_context(
+                user.id,
+                conversation_id,
+                row["run_id"],
+                row["role"],
+                turn_seq=turn_seq,
+                message_kind=row["message_kind"],
+                clarification_id=row["clarification_id"],
+            )
             content = read(request.app.state.cipher, context, row.pop("content"))
             messages.append(Message(**row, **content.model_dump()))
-        return messages
+    for run_id, release_id in expired:
+        runs.clear_expiry(run_id)
+        if release_id:
+            stop_idle(pool, request.state.request_id, release_id)
+    return messages
 
 
 def record_question(
     pool: identity.Pool, cipher: AESGCM, run: public.Run, key: bytes, login_session_id: UUID
 ) -> public.Run:
     user, conversation_id, run_id = run.user_context, run.conversation_id, run.run_id
+    expired: list[tuple[UUID, UUID | None]] = []
     with pool.connection() as db:
         if not db.execute(
             """SELECT 1 FROM app.conversations WHERE user_id=%s AND conversation_id=%s
@@ -291,7 +364,8 @@ def record_question(
         previous = db.execute(
             """SELECT run_id, content FROM app.runs JOIN app.messages USING (run_id)
                JOIN app.conversations USING (conversation_id)
-               WHERE user_id=%s AND conversation_id=%s AND key_hash=%s AND role='user'""",
+               WHERE user_id=%s AND conversation_id=%s AND key_hash=%s
+                 AND role='user' AND message_kind='question'""",
             (user.user_id, conversation_id, key),
         ).fetchone()
         if previous:
@@ -300,6 +374,17 @@ def record_question(
                 raise HTTPException(409, "Khóa gửi đã dùng cho câu hỏi khác.")
             identity.guard_write(db, user.user_id, login_session_id)
             return replace(run, run_id=previous["run_id"])
+        expired = registry.expire_clarifications(db, conversation_id=conversation_id)
+        if db.execute(
+            """SELECT 1 FROM app.runs
+               WHERE conversation_id=%s AND execution='waiting_clarification'""",
+            (conversation_id,),
+        ).fetchone():
+            raise HTTPException(
+                409,
+                "Hội thoại đang có lượt chờ bổ sung dữ kiện. "
+                "Vui lòng trả lời yêu cầu đang chờ hoặc dừng lượt cũ.",
+            )
         try:
             graph = registry.pin(db)
             if graph:
@@ -327,7 +412,8 @@ def record_question(
         )
         context = message_context(user.user_id, conversation_id, run_id, "user")
         db.execute(
-            "INSERT INTO app.messages (run_id, role, content) VALUES (%s, 'user', %s)",
+            """INSERT INTO app.messages (run_id, role, turn_seq, message_kind, content)
+               VALUES (%s, 'user', 1, 'question', %s)""",
             (run_id, seal(cipher, context, Content(text=run.question))),
         )
         db.execute(
@@ -336,7 +422,141 @@ def record_question(
             (user.user_id, conversation_id),
         )
         identity.guard_write(db, user.user_id, login_session_id)
+    for _, exp_rel in expired:
+        if exp_rel is not None:
+            stop_idle(pool, run.request_id, exp_rel)
     return run
+
+
+def lock_owned_run(db: identity.DB, run_id: UUID, user_id: UUID) -> UUID:
+    # Re-evaluate the deadline only after any competing command releases the row.
+    row = db.execute(
+        """SELECT r.conversation_id FROM app.runs r
+           JOIN app.conversations c USING (conversation_id)
+           WHERE r.run_id=%s AND c.user_id=%s FOR UPDATE OF c,r""",
+        (run_id, user_id),
+    ).fetchone()
+    if not row:
+        raise HTTPException(404, "Không tìm thấy lượt hỏi.")
+    conversation_id: UUID = row["conversation_id"]
+    return conversation_id
+
+
+def record_clarification_reply(
+    pool: identity.Pool,
+    cipher: AESGCM,
+    *,
+    owner: identity.UserProfile,
+    run_id: UUID,
+    request_id: str,
+    reply: ClarificationReply,
+) -> tuple[public.Run, int, float]:
+    with pool.connection() as db:
+        conversation_id = lock_owned_run(db, run_id, owner.id)
+        expired = registry.expire_clarifications(db, run_id=run_id)
+        updated = db.execute(
+            """UPDATE app.runs r
+               SET execution='running',
+                   status=NULL,
+                   abstain_reason=NULL,
+                   clarify_event_id=NULL,
+                   clarify_expires_at=NULL
+               FROM app.conversations c
+               WHERE r.conversation_id=c.conversation_id
+                 AND r.run_id=%s AND c.user_id=%s
+                 AND r.execution='waiting_clarification'
+                 AND r.clarify_event_id=%s
+                 AND r.clarify_expires_at > clock_timestamp()
+               RETURNING r.as_of, r.release_id, r.last_event_id,
+                         EXTRACT(EPOCH FROM clock_timestamp()-r.started_at) AS elapsed""",
+            (run_id, owner.id, reply.clarification_id),
+        ).fetchone()
+        if not updated:
+            # Commit any lazy expiration before rejecting the stale or racing reply.
+            db.commit()
+            resumed_result = None
+        else:
+            start = perf_counter() - float(updated["elapsed"])
+            release_obj: public.GraphRelease | None = None
+            if updated["release_id"] is not None:
+                graph = registry.pinned_release(db, updated["release_id"])
+                if not graph:
+                    raise HTTPException(
+                        503, "Graph Release đã gắn với lượt chờ không còn khả dụng."
+                    )
+                release_obj = public.GraphRelease(
+                    graph["release_id"],
+                    graph["target"],
+                    EmbeddingProfile.model_validate(graph["embedding"]),
+                )
+            original_row = db.execute(
+                """SELECT content FROM app.messages
+                   WHERE run_id=%s AND role='user' AND message_kind='question'""",
+                (run_id,),
+            ).fetchone()
+            assert original_row
+            question = read(
+                cipher,
+                message_context(owner.id, conversation_id, run_id, "user"),
+                original_row["content"],
+            ).text
+            seq_row = db.execute(
+                "SELECT COALESCE(MAX(turn_seq), 0) + 1 AS next_seq FROM app.messages WHERE run_id=%s",
+                (run_id,),
+            ).fetchone()
+            assert seq_row
+            next_seq = int(seq_row["next_seq"])
+            context = message_context(
+                owner.id,
+                conversation_id,
+                run_id,
+                "user",
+                turn_seq=next_seq,
+                message_kind="clarification_reply",
+                clarification_id=reply.clarification_id,
+            )
+            db.execute(
+                """INSERT INTO app.messages
+                       (run_id, role, turn_seq, message_kind, clarification_id, content)
+                   VALUES (%s, 'user', %s, 'clarification_reply', %s, %s)""",
+                (
+                    run_id,
+                    next_seq,
+                    reply.clarification_id,
+                    seal(cipher, context, Content(text=reply.answer)),
+                ),
+            )
+            db.execute(
+                """UPDATE app.conversations SET updated_at=clock_timestamp()
+                   WHERE user_id=%s AND conversation_id=%s""",
+                (owner.id, conversation_id),
+            )
+            identity.guard_write(db, owner.id, owner.login_session_id)
+            resumed_result = (
+                public.Run(
+                    request_id=request_id,
+                    run_id=run_id,
+                    conversation_id=conversation_id,
+                    user_context=public.UserContext(
+                        owner.id,
+                        position=owner.position,
+                        account_unit_id=owner.unit.id if owner.unit else None,
+                        account_unit_name=owner.unit.name if owner.unit else None,
+                        form_of_address=owner.form_of_address,
+                    ),
+                    question=question,
+                    as_of=updated["as_of"],
+                    release=release_obj,
+                ),
+                int(updated["last_event_id"]),
+                start,
+            )
+    if resumed_result is None:
+        for _, exp_rel in expired:
+            if exp_rel is not None:
+                stop_idle(pool, request_id, exp_rel)
+        raise HTTPException(409, "Yêu cầu làm rõ không còn hiệu lực hoặc đã được tiếp tục.")
+    return resumed_result
 
 
 class Runs:
@@ -353,6 +573,7 @@ class Runs:
         concurrency: int = 1,
         queue_size: int = 4,
         queue_timeout: float = 30,
+        clarify_timeout: float = DEFAULT_CLARIFY_TIMEOUT,
     ):
         self.pool = pool
         self.cipher = cipher
@@ -365,9 +586,92 @@ class Runs:
         self.concurrency = concurrency
         self.queue_size = queue_size
         self.queue_timeout = queue_timeout
+        self.clarify_timeout = clarify_timeout
         self.active: dict[UUID, UUID] = {}
         self.waiting: dict[UUID, tuple[UUID, asyncio.Event, float]] = {}
         self.pending_failures: dict[UUID, tuple[UUID, float | None, float]] = {}
+        self.expiry_timers: dict[UUID, asyncio.TimerHandle] = {}
+
+    def close(self) -> None:
+        for handle in list(self.expiry_timers.values()):
+            handle.cancel()
+        self.expiry_timers.clear()
+
+    def clear_expiry(self, run_id: UUID) -> None:
+        if handle := self.expiry_timers.pop(run_id, None):
+            handle.cancel()
+
+    def schedule_expiry(self, run_id: UUID, release_id: UUID | None, delay: float) -> None:
+        self.clear_expiry(run_id)
+        loop = asyncio.get_running_loop()
+
+        def trigger() -> None:
+            self.expiry_timers.pop(run_id, None)
+            self.tasks.create_task(self._expire_waiting(run_id, release_id))
+
+        self.expiry_timers[run_id] = loop.call_later(max(0.0, delay), trigger)
+
+    async def _expire_waiting(self, run_id: UUID, release_id: UUID | None) -> None:
+        def expire_once() -> list[tuple[UUID, UUID | None]]:
+            with self.pool.connection() as db:
+                return registry.expire_clarifications(db, run_id=run_id)
+
+        try:
+            expired = await run_in_threadpool(expire_once)
+            if expired and release_id is not None:
+                await run_in_threadpool(stop_idle, self.pool, str(uuid4()), release_id)
+        except Exception:  # noqa: BLE001 - background timer must never break TaskGroup
+            logger.error(json.dumps({"event": "clarify_expiry_failed"}))
+
+    async def recover_waiting(self) -> None:
+        """Recover unexpired waiting clarifications after API restart before any target reuse."""
+
+        def load_waiting() -> tuple[list[dict[str, object]], list[tuple[UUID, UUID | None]]]:
+            with self.pool.connection() as db:
+                expired = registry.expire_clarifications(db)
+                rows = db.execute(
+                    """SELECT run_id, conversation_id, release_id,
+                              EXTRACT(EPOCH FROM clarify_expires_at - clock_timestamp())::float8 AS rem_s
+                       FROM app.runs
+                       WHERE execution='waiting_clarification'"""
+                ).fetchall()
+                return [dict(r) for r in rows], expired
+
+        rows, expired = await run_in_threadpool(load_waiting)
+        loaded_at = perf_counter()
+        for _, rel_id in expired:
+            if rel_id is not None:
+                await run_in_threadpool(stop_idle, self.pool, str(uuid4()), rel_id)
+        for row in rows:
+            run_id = row["run_id"]
+            conversation_id = row["conversation_id"]
+            release_id = row["release_id"]
+            rem_s = row["rem_s"]
+            assert isinstance(run_id, UUID) and isinstance(conversation_id, UUID)
+            assert isinstance(rem_s, float)
+            assert release_id is None or isinstance(release_id, UUID)
+            valid = await self.ai.has_pending_clarification(conversation_id, run_id)
+            if valid:
+                self.schedule_expiry(run_id, release_id, rem_s - (perf_counter() - loaded_at))
+            else:
+
+                def mark_orphan(target_run: UUID = run_id) -> None:
+                    with self.pool.connection() as db:
+                        db.execute(
+                            """UPDATE app.runs
+                               SET execution='interrupted',
+                                   status=NULL,
+                                   abstain_reason=NULL,
+                                   clarify_event_id=NULL,
+                                   clarify_expires_at=NULL,
+                                   duration_ms=EXTRACT(EPOCH FROM clock_timestamp()-started_at)*1000
+                               WHERE run_id=%s AND execution='waiting_clarification'""",
+                            (target_run,),
+                        )
+
+                await run_in_threadpool(mark_orphan)
+                if release_id is not None:
+                    await run_in_threadpool(stop_idle, self.pool, str(uuid4()), release_id)
 
     async def submit(self, run: public.Run, key: bytes, login_session_id: UUID) -> UUID:
         start = perf_counter()
@@ -382,7 +686,7 @@ class Runs:
                 )
             finally:
                 if existing is None or existing.run_id != run.run_id:
-                    self.streams.pop(run.run_id, None)
+                    self._drop_stream(run.run_id, stream)
             if existing.run_id != run.run_id:
                 return existing.run_id
             stream.emit(
@@ -393,6 +697,24 @@ class Runs:
             )
             self.tasks.create_task(self.dispatch(existing, stream, start))
         return run.run_id
+
+    async def resume(
+        self, owner: identity.UserProfile, run_id: UUID, request_id: str, reply: ClarificationReply
+    ) -> Resumed:
+        resumed_run, last_event_id, start = await run_in_threadpool(
+            record_clarification_reply,
+            self.pool,
+            self.cipher,
+            owner=owner,
+            run_id=run_id,
+            request_id=request_id,
+            reply=reply,
+        )
+        self.clear_expiry(run_id)
+        stream = Stream(self.heartbeat_seconds, base_id=last_event_id)
+        self.streams[run_id] = stream
+        self.tasks.create_task(self.dispatch(resumed_run, stream, start, reply=reply.answer))
+        return Resumed(run_id=run_id, last_event_id=last_event_id)
 
     def available(self, thread: UUID) -> bool:
         return len(self.active) < self.concurrency and thread not in self.active
@@ -413,25 +735,36 @@ class Runs:
             entry[1].set()
         self.ai.cancel_run(run_id)
 
-    async def dispatch(self, run: public.Run, stream: Stream, start: float) -> None:
+    async def dispatch(
+        self, run: public.Run, stream: Stream, start: float, *, reply: str | None = None
+    ) -> None:
         try:
-            await self.schedule(run, stream, start)
+            await self.schedule(run, stream, start, reply=reply)
         finally:
             if run.release:
+                # Only the cancelled producer owns draining. Earlier clarification
+                # waves share its run_id and may finish cleanup after it resumes.
+                cancelled = stream.items and stream.items[-1].event == "run.cancelled"
                 await run_in_threadpool(
-                    stop_idle, self.pool, run.request_id, run.release.release_id, run.run_id
+                    stop_idle,
+                    self.pool,
+                    run.request_id,
+                    run.release.release_id,
+                    run.run_id if cancelled else None,
                 )
 
-    async def schedule(self, run: public.Run, stream: Stream, start: float) -> None:
+    async def schedule(
+        self, run: public.Run, stream: Stream, start: float, *, reply: str | None = None
+    ) -> None:
         if stream.closed:
-            self.expire(run.run_id)
+            self.expire(run.run_id, stream)
             return
         thread = run.thread_id
         deadline = None
         if self.available(thread):
             self.active[thread] = run.run_id
         elif len(self.waiting) >= self.queue_size:
-            await self.produce(run, stream, start, "queue_full")
+            await self.produce(run, stream, start, "queue_full", reply=reply)
             return
         else:
             ready = asyncio.Event()
@@ -443,28 +776,36 @@ class Runs:
                     await ready.wait()
             except TimeoutError:
                 if self.waiting.pop(run.run_id, None):
-                    await self.produce(run, stream, start, "queue_timeout")
+                    await self.produce(run, stream, start, "queue_timeout", reply=reply)
                     return
             if self.active.get(thread) != run.run_id:
-                self.expire(run.run_id)
+                self.expire(run.run_id, stream)
                 return
         try:
             # A cancellation may be committing while a predecessor releases the slot.
             async with stream.transition:
                 expired = deadline is not None and asyncio.get_running_loop().time() >= deadline
-            await self.produce(run, stream, start, "queue_timeout" if expired else None)
+            await self.produce(
+                run, stream, start, "queue_timeout" if expired else None, reply=reply
+            )
         finally:
             self.release(thread)
 
-    def expire(self, run_id: UUID) -> None:
-        asyncio.get_running_loop().call_later(self.event_ttl, self.streams.pop, run_id, None)
+    def _drop_stream(self, run_id: UUID, stream: Stream) -> None:
+        if self.streams.get(run_id) is stream:
+            self.streams.pop(run_id, None)
+
+    def expire(self, run_id: UUID, stream: Stream) -> None:
+        asyncio.get_running_loop().call_later(self.event_ttl, self._drop_stream, run_id, stream)
 
     def record_cancel(
         self, run_id: UUID, owner: identity.UserProfile, progress: float | None
     ) -> Started | None:
         with self.pool.connection() as db:
             result = db.execute(
-                """UPDATE app.runs r SET execution='cancelled', first_progress_ms=%s,
+                """UPDATE app.runs r SET execution='cancelled', status=NULL, abstain_reason=NULL,
+                          clarify_event_id=NULL, clarify_expires_at=NULL,
+                          first_progress_ms=COALESCE(r.first_progress_ms, %s),
                           draining=(r.release_id IS NOT NULL),
                           duration_ms=EXTRACT(EPOCH FROM clock_timestamp()-started_at)*1000
                    FROM app.conversations c WHERE r.conversation_id=c.conversation_id
@@ -475,24 +816,153 @@ class Runs:
             identity.guard_write(db, owner.id, owner.login_session_id)
             return Started(**result) if result else None
 
+    def record_cancel_waiting(
+        self, run_id: UUID, owner: identity.UserProfile, clarification_id: str | None
+    ) -> tuple[bool, UUID | None, list[tuple[UUID, UUID | None]]]:
+        with self.pool.connection() as db:
+            lock_owned_run(db, run_id, owner.id)
+            expired = registry.expire_clarifications(db, run_id=run_id)
+            result = db.execute(
+                """UPDATE app.runs r
+                   SET execution='cancelled',
+                       status=NULL,
+                       abstain_reason=NULL,
+                       clarify_event_id=NULL,
+                       clarify_expires_at=NULL,
+                       draining=false,
+                       duration_ms=EXTRACT(EPOCH FROM clock_timestamp()-started_at)*1000
+                   FROM app.conversations c
+                   WHERE r.conversation_id=c.conversation_id
+                     AND r.run_id=%s AND c.user_id=%s
+                     AND r.execution='waiting_clarification'
+                     AND (%s::text IS NULL OR r.clarify_event_id=%s)
+                     AND r.clarify_expires_at > clock_timestamp()
+                   RETURNING r.release_id""",
+                (run_id, owner.id, clarification_id, clarification_id),
+            ).fetchone()
+            identity.guard_write(db, owner.id, owner.login_session_id)
+            return (result is not None), (result["release_id"] if result else None), expired
+
+    def save_clarification(
+        self,
+        run: public.Run,
+        clarify: public.ClarificationRequest,
+        clarify_event_id: int,
+        final_event_id: int,
+        progress: float | None,
+    ) -> datetime:
+        user_id = run.user_context.user_id
+        content = Content(
+            text=clarify.question,
+            citations=list(clarify.citations),
+            missing_facts=list(clarify.missing_facts),
+            clarify_options=list(clarify.options),
+        )
+        clarify_id = str(clarify_event_id)
+        with self.pool.connection() as db:
+            seq_row = db.execute(
+                "SELECT COALESCE(MAX(turn_seq), 0) + 1 AS next_seq FROM app.messages WHERE run_id=%s",
+                (run.run_id,),
+            ).fetchone()
+            assert seq_row
+            next_seq = int(seq_row["next_seq"])
+            context = message_context(
+                user_id,
+                run.conversation_id,
+                run.run_id,
+                "assistant",
+                turn_seq=next_seq,
+                message_kind="clarify",
+                clarification_id=clarify_id,
+            )
+            inserted = db.execute(
+                """INSERT INTO app.messages
+                       (run_id, role, turn_seq, message_kind, clarification_id, content)
+                   SELECT r.run_id, 'assistant', %s, 'clarify', %s, %s FROM app.runs r
+                   JOIN app.conversations c USING (conversation_id)
+                   WHERE r.run_id=%s AND c.user_id=%s AND r.execution='running'""",
+                (next_seq, clarify_id, seal(self.cipher, context, content), run.run_id, user_id),
+            )
+            if inserted.rowcount != 1:
+                raise ValueError("Lượt hỏi không còn hiệu lực.")
+            db.execute("SET CONSTRAINTS ALL IMMEDIATE")
+            row = db.execute(
+                """UPDATE app.runs r
+                   SET execution='waiting_clarification',
+                       status='CLARIFY',
+                       abstain_reason=%s,
+                       model_profile=%s,
+                       policy_version=%s,
+                       policy_action=%s,
+                       trace=%s,
+                       clarify_event_id=%s,
+                       clarify_expires_at=clock_timestamp() + make_interval(secs => %s),
+                       last_event_id=%s,
+                       first_progress_ms=COALESCE(r.first_progress_ms, %s),
+                       duration_ms=EXTRACT(EPOCH FROM clock_timestamp()-started_at)*1000
+                   FROM app.conversations c
+                   WHERE r.conversation_id=c.conversation_id
+                     AND r.run_id=%s AND c.user_id=%s AND r.execution='running'
+                   RETURNING r.clarify_expires_at""",
+                (
+                    clarify.reason,
+                    clarify.model_profile,
+                    clarify.policy_version,
+                    clarify.policy_action,
+                    Jsonb(clarify.trace.model_dump()) if clarify.trace is not None else None,
+                    clarify_id,
+                    self.clarify_timeout,
+                    final_event_id,
+                    progress,
+                    run.run_id,
+                    user_id,
+                ),
+            ).fetchone()
+            if not row or row["clarify_expires_at"] is None:
+                raise ValueError("Không ghi được yêu cầu làm rõ.")
+            db.execute(
+                """UPDATE app.conversations SET updated_at=clock_timestamp()
+                   WHERE user_id=%s AND conversation_id=%s""",
+                (user_id, run.conversation_id),
+            )
+            expires_at: datetime = row["clarify_expires_at"]
+            return expires_at
+
     def save(
         self, run: public.Run, answer: public.Answer, progress: float | None, start: float
     ) -> None:
         user_id = run.user_context.user_id
-        context = message_context(user_id, run.conversation_id, run.run_id, "assistant")
         content = Content(
             text=answer.text,
             question_standalone=answer.question_standalone,
             claims=list(answer.claims),
             citations=list(answer.citations),
         )
+        stream = self.streams.get(run.run_id)
+        final_event_id = (
+            stream.next_id + (2 if answer.citations else 1) if stream is not None else 0
+        )
         with self.pool.connection() as db:
+            seq_row = db.execute(
+                "SELECT COALESCE(MAX(turn_seq), 0) + 1 AS next_seq FROM app.messages WHERE run_id=%s",
+                (run.run_id,),
+            ).fetchone()
+            assert seq_row
+            next_seq = int(seq_row["next_seq"])
+            context = message_context(
+                user_id,
+                run.conversation_id,
+                run.run_id,
+                "assistant",
+                turn_seq=next_seq,
+                message_kind="answer",
+            )
             inserted = db.execute(
-                """INSERT INTO app.messages (run_id, role, content)
-                   SELECT r.run_id, 'assistant', %s FROM app.runs r
+                """INSERT INTO app.messages (run_id, role, turn_seq, message_kind, content)
+                   SELECT r.run_id, 'assistant', %s, 'answer', %s FROM app.runs r
                    JOIN app.conversations c USING (conversation_id)
                    WHERE r.run_id=%s AND c.user_id=%s AND r.execution='running'""",
-                (seal(self.cipher, context, content), run.run_id, user_id),
+                (next_seq, seal(self.cipher, context, content), run.run_id, user_id),
             )
             if inserted.rowcount != 1:
                 raise ValueError("Lượt hỏi không còn hiệu lực.")
@@ -503,7 +973,10 @@ class Runs:
             finished = db.execute(
                 """UPDATE app.runs r SET execution='completed', status=%s, abstain_reason=%s,
                           model_profile=%s, policy_version=%s, policy_action=%s, trace=%s,
-                          first_progress_ms=%s, first_content_ms=%s, duration_ms=%s
+                          clarify_event_id=NULL, clarify_expires_at=NULL,
+                          last_event_id=GREATEST(r.last_event_id, %s),
+                          first_progress_ms=COALESCE(r.first_progress_ms, %s),
+                          first_content_ms=%s, duration_ms=%s
                    FROM app.conversations c WHERE r.conversation_id=c.conversation_id
                    AND r.run_id=%s AND c.user_id=%s AND r.execution='running'""",
                 (
@@ -513,6 +986,7 @@ class Runs:
                     answer.policy_version,
                     answer.policy_action,
                     Jsonb(answer.trace.model_dump()) if answer.trace is not None else None,
+                    final_event_id,
                     progress,
                     first_content,
                     (perf_counter() - start) * 1000,
@@ -532,7 +1006,8 @@ class Runs:
         self, db: identity.DB, run_id: UUID, user_id: UUID, progress: float | None, duration: float
     ) -> None:
         db.execute(
-            """UPDATE app.runs r SET execution='failed', first_progress_ms=%s, duration_ms=%s
+            """UPDATE app.runs r SET execution='failed',
+                      first_progress_ms=COALESCE(r.first_progress_ms,%s), duration_ms=%s
                FROM app.conversations c WHERE r.conversation_id=c.conversation_id
                AND r.run_id=%s AND c.user_id=%s AND r.execution='running'""",
             (progress, duration, run_id, user_id),
@@ -555,12 +1030,41 @@ class Runs:
                 return  # Keep it pending; the owner's next read retries.
             self.pending_failures.pop(run_id, None)
 
+    def has_unfinished_clarification(self, run: public.Run) -> bool:
+        # Another turn can enter the queue before the preceding turn interrupts.
+        with self.pool.connection() as db:
+            return (
+                db.execute(
+                    """SELECT 1 FROM app.runs r JOIN app.conversations c USING (conversation_id)
+                   WHERE c.user_id=%s AND r.conversation_id=%s AND r.run_id<>%s
+                     AND r.execution IN ('waiting_clarification', 'running')
+                     AND r.last_event_id > 0""",
+                    (run.user_context.user_id, run.conversation_id, run.run_id),
+                ).fetchone()
+                is not None
+            )
+
     async def produce(
-        self, run: public.Run, stream: Stream, start: float, busy: str | None = None
+        self,
+        run: public.Run,
+        stream: Stream,
+        start: float,
+        busy: str | None = None,
+        *,
+        reply: str | None = None,
     ) -> None:
         try:
-            answer = None
+            answer: public.Answer | None = None
+            clarify: public.ClarificationRequest | None = None
             if stream.closed:
+                return
+            if (
+                not busy
+                and reply is None
+                and await run_in_threadpool(self.has_unfinished_clarification, run)
+            ):
+                busy = "clarification_pending"
+            if stream.closed:  # Cancellation can commit during the admission read.
                 return
             if busy:
                 address = run.user_context.form_of_address
@@ -572,24 +1076,59 @@ class Runs:
                     busy,
                 )
             else:
-                async for event in self.ai.start_run(run):
+                events = (
+                    self.ai.resume_run(run, reply) if reply is not None else self.ai.start_run(run)
+                )
+                async for event in events:
                     if isinstance(event, public.Answer):
                         answer = event
+                    elif isinstance(event, public.ClarificationRequest):
+                        clarify = event
                     else:
                         stream.progress(event, start)
-            if answer is None or (not busy and stream.first_progress is None):
+            if (answer is None and clarify is None) or (not busy and stream.first_progress is None):
                 raise ValueError("Thiếu kết quả.")
-            await run_in_threadpool(self.save, run, answer, stream.first_progress, start)
-            stream.emit(
-                Delta(
-                    text=answer.text,
-                    segment_id="s1",
-                    claim_ids=[c.claim_id for c in answer.claims],
+            if clarify is not None:
+                clarify_event_id = stream.next_id
+                final_event_id = clarify_event_id + (2 if clarify.citations else 1)
+                expires_at = await run_in_threadpool(
+                    self.save_clarification,
+                    run,
+                    clarify,
+                    clarify_event_id,
+                    final_event_id,
+                    stream.first_progress,
                 )
-            )
-            if answer.citations:
-                stream.emit(Citations(as_of=run.as_of, citations=list(answer.citations)))
-            stream.emit(Completed(status=answer.status, abstain_reason=answer.reason))
+                stream.emit(
+                    Clarify(
+                        clarification_id=str(clarify_event_id),
+                        question=clarify.question,
+                        missing_facts=list(clarify.missing_facts),
+                        options=list(clarify.options),
+                        expires_at=expires_at,
+                    )
+                )
+                if clarify.citations:
+                    stream.emit(Citations(as_of=run.as_of, citations=list(clarify.citations)))
+                stream.emit(Completed(status="CLARIFY", abstain_reason=clarify.reason))
+                self.schedule_expiry(
+                    run.run_id,
+                    run.release.release_id if run.release else None,
+                    self.clarify_timeout,
+                )
+            else:
+                assert answer is not None
+                await run_in_threadpool(self.save, run, answer, stream.first_progress, start)
+                stream.emit(
+                    Delta(
+                        text=answer.text,
+                        segment_id="s1",
+                        claim_ids=[c.claim_id for c in answer.claims],
+                    )
+                )
+                if answer.citations:
+                    stream.emit(Citations(as_of=run.as_of, citations=list(answer.citations)))
+                stream.emit(Completed(status=answer.status, abstain_reason=answer.reason))
         except asyncio.CancelledError:
             if stream.closed:
                 raise
@@ -627,7 +1166,7 @@ class Runs:
                 )
         finally:
             stream.close()
-            self.expire(run.run_id)
+            self.expire(run.run_id, stream)
 
 
 @router.post(
@@ -668,41 +1207,73 @@ async def send(
     )
 
 
+@router.post("/runs/{run_id}/clarification", operation_id="submitClarification", status_code=202)
+async def submit_clarification(
+    request: Request, user: Owner, run_id: UUID, body: ClarificationReply
+) -> Resumed:
+    runs: Runs = request.app.state.runs
+    return await runs.resume(user, run_id, request.state.request_id, body)
+
+
 @router.get("/runs/{run_id}", operation_id="getRun")
 def get_run(request: Request, user: Owner, run_id: UUID) -> RunInfo:
     pool: identity.Pool = request.app.state.pool
     runs: Runs = request.app.state.runs
     runs.reconcile_failed(user.id)
     with pool.connection() as db:
+        expired = registry.expire_clarifications(db, run_id=run_id, user_id=user.id)
         row = db.execute(
             """SELECT r.run_id, r.request_id, r.execution, r.status, r.abstain_reason,
                       r.model_profile, r.as_of, r.release_id, r.policy_version,
-                      r.policy_action, r.trace, r.first_progress_ms,
+                      r.policy_action, r.trace, r.clarify_event_id AS clarification_id,
+                      r.clarify_expires_at, r.last_event_id, r.first_progress_ms,
                       r.first_content_ms, r.duration_ms
                FROM app.runs r JOIN app.conversations c USING (conversation_id)
                WHERE c.user_id=%s AND r.run_id=%s""",
             (user.id, run_id),
         ).fetchone()
-        if not row:
-            raise HTTPException(404, "Không tìm thấy lượt hỏi.")
-        return RunInfo(**row, queued=run_id in runs.waiting)
+    for exp_run, exp_rel in expired:
+        runs.clear_expiry(exp_run)
+        if exp_rel is not None:
+            stop_idle(pool, request.state.request_id, exp_rel)
+    if not row:
+        raise HTTPException(404, "Không tìm thấy lượt hỏi.")
+    return RunInfo(**row, queued=run_id in runs.waiting)
 
 
 @router.post("/runs/{run_id}/cancel", operation_id="cancelRun")
-async def cancel(request: Request, user: Owner, run_id: UUID) -> RunInfo:
+async def cancel(
+    request: Request, user: Owner, run_id: UUID, clarification_id: ClarificationId | None = None
+) -> RunInfo:
     runs: Runs = request.app.state.runs
     stream = runs.streams.get(run_id)
-    if stream:
+    cancelled_running = False
+    if clarification_id is None and stream and not stream.closed:
         async with stream.transition:
             if not stream.closed:
                 started = await run_in_threadpool(
                     runs.record_cancel, run_id, user, stream.first_progress
                 )
                 if started:
+                    cancelled_running = True
                     # Reconciliation may see the committed run before submit resumes.
-                    if not stream.items:
+                    if not stream.items and stream.base_id == 0:
                         stream.emit(started)
                     runs.cancel(run_id)
+    if not cancelled_running:
+        cancelled_waiting, release_id, expired = await run_in_threadpool(
+            runs.record_cancel_waiting, run_id, user, clarification_id
+        )
+        for exp_run, exp_rel in expired:
+            runs.clear_expiry(exp_run)
+            if exp_rel is not None:
+                await run_in_threadpool(stop_idle, runs.pool, request.state.request_id, exp_rel)
+        if not cancelled_waiting and clarification_id is not None:
+            raise HTTPException(409, "Yêu cầu làm rõ không còn hiệu lực hoặc đã được tiếp tục.")
+        if cancelled_waiting:
+            runs.clear_expiry(run_id)
+            if release_id is not None:
+                await run_in_threadpool(stop_idle, runs.pool, request.state.request_id, release_id)
     return await run_in_threadpool(get_run, request, user, run_id)
 
 
@@ -715,7 +1286,7 @@ def require_stream(
     stream = runs.streams.get(run.run_id)
     raw = last_event_id or ""
     after_id = int(raw) if raw.isascii() and raw.isdigit() and len(raw) <= 9 else 0
-    if stream is None or after_id > len(stream.items):
+    if stream is None or after_id > stream.last_id or (raw and after_id < stream.base_id):
         raise HTTPException(410, "Không thể nối lại luồng. Vui lòng tải lại hội thoại.")
     return stream, after_id
 

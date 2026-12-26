@@ -1,6 +1,6 @@
 ALTER TABLE app.runs DROP CONSTRAINT IF EXISTS runs_status_check;
 ALTER TABLE app.runs ADD CONSTRAINT runs_status_check
-    CHECK (status IN ('ANSWERED', 'PARTIAL', 'ABSTAINED', 'UNAVAILABLE'));
+    CHECK (status IN ('ANSWERED', 'PARTIAL', 'ABSTAINED', 'UNAVAILABLE')) NOT VALID;
 
 ALTER TABLE app.runs
     ADD COLUMN IF NOT EXISTS policy_version text,

@@ -201,7 +201,9 @@ class ObservedRuntime(Runtime):
         super().__init__(model)
         self.observed: list[public.Run] = []
 
-    async def start_run(self, run: public.Run) -> AsyncIterator[public.Stage | public.Answer]:
+    async def start_run(
+        self, run: public.Run
+    ) -> AsyncIterator[public.Stage | public.ClarificationRequest | public.Answer]:
         self.observed.append(run)
         async for event in super().start_run(run):
             yield event

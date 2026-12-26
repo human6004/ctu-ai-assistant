@@ -415,6 +415,21 @@ def install_legacy(db: psycopg.Connection[tuple[Any, ...]], versions: tuple[str,
         db.execute(next(Path("migrations").glob(f"{number}_*.sql")).read_text())
 
 
+def test_reinstall_preserves_waiting_and_expired_runs(empty_database: str) -> None:
+    install(empty_database, DB_PASSWORD, ADMIN, PASSWORD)
+    with psycopg.connect(empty_database) as db:
+        db.execute("INSERT INTO app.conversations(user_id) SELECT id FROM app.users")
+        db.execute("""INSERT INTO app.runs
+                     (run_id,conversation_id,request_id,key_hash,as_of,execution,status)
+                     SELECT gen_random_uuid(),conversation_id,gen_random_uuid(),sha256(state::bytea),
+                            current_date,state,outcome FROM app.conversations CROSS JOIN
+                     (VALUES ('waiting_clarification','CLARIFY'),('expired',NULL)) v(state,outcome)""")
+        before = db.execute("TABLE app.runs ORDER BY run_id").fetchall()
+    install(empty_database, DB_PASSWORD, ADMIN, PASSWORD)
+    with psycopg.connect(empty_database) as db:
+        assert db.execute("TABLE app.runs ORDER BY run_id").fetchall() == before
+
+
 def test_upgrade_preserves_003_and_rolls_back_failed_ddl(empty_database: str) -> None:
     owner = empty_database
     with psycopg.connect(owner) as db:
@@ -439,9 +454,12 @@ def test_upgrade_preserves_003_and_rolls_back_failed_ddl(empty_database: str) ->
                       SELECT run_id,'user','ciphertext' FROM app.runs""")
         tables = ["audit_log", "conversations", "runs", "messages"]
         snapshot = [db.execute(f"TABLE app.{t}").fetchall() for t in tables]
-        # Existing runs have no cancellation in flight or policy/trace metadata when upgrading.
+        # Existing runs have no cancellation, policy/trace, or clarification metadata when upgrading.
         snapshot[tables.index("runs")] = [
-            (*row, False, None, None, None) for row in snapshot[tables.index("runs")]
+            (*row, False, None, None, None, None, None, 0) for row in snapshot[tables.index("runs")]
+        ]
+        snapshot[tables.index("messages")] = [
+            (*row, 1, "question", None) for row in snapshot[tables.index("messages")]
         ]
         sessions = db.execute("TABLE app.sessions ORDER BY access_hash").fetchall()
         db.execute("CREATE TABLE app.account_units (bad_column text)")

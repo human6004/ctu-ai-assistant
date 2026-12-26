@@ -815,7 +815,7 @@ def test_s1_two_accounts_isolation_assumptions_colleague_override_and_adr0002(
         )
         assert sse_noleak[-1] == {
             "event": "run.completed",
-            "status": "ABSTAINED",
+            "status": "CLARIFY",
             "abstain_reason": "missing_fact",
         }
         assert info_noleak["policy_action"] == "CLARIFY"
@@ -921,7 +921,7 @@ def test_s1_conditions_clarify_materiality_freetext_and_account_only_unit(
         )
         assert sse_cl[-1] == {
             "event": "run.completed",
-            "status": "ABSTAINED",
+            "status": "CLARIFY",
             "abstain_reason": "missing_fact",
         }
         assert info_cl["policy_action"] == "CLARIFY"
@@ -1004,7 +1004,7 @@ def test_s1_conditions_clarify_materiality_freetext_and_account_only_unit(
         )
         assert sse_loc[-1] == {
             "event": "run.completed",
-            "status": "ABSTAINED",
+            "status": "CLARIFY",
             "abstain_reason": "missing_fact",
         }
         assert info_loc["policy_action"] == "CLARIFY"

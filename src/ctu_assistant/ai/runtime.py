@@ -5,18 +5,24 @@ from __future__ import annotations
 import asyncio
 from collections.abc import AsyncIterator, Mapping, Sequence
 from dataclasses import replace
+from datetime import date
+from time import monotonic
 from typing import Any, Literal, TypedDict
 from uuid import UUID
 
+from cryptography.exceptions import InvalidTag
+from langgraph.checkpoint.base import BaseCheckpointSaver
+from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.config import get_stream_writer
 from langgraph.graph import END, START, StateGraph
+from langgraph.types import Command, Interrupt, interrupt
 from neo4j import Driver
 
 from ctu_assistant.models import ChatModelPort, EmbeddingPort, RerankerPort
 
 from . import answer as answer_mod
 from . import planning
-from .public import Answer, Citation, PolicyAction, Run, RunTrace, Stage
+from .public import Answer, Citation, ClarificationRequest, PolicyAction, Run, RunTrace, Stage
 from .retrieval import (
     Budget,
     BudgetConfig,
@@ -34,12 +40,16 @@ from .rules import (
     APPLICABILITY_RULES_VERSION,
     CONFLICT_RULES_VERSION,
     TEMPORAL_RULES_VERSION,
+    ApplicabilityUnitInput,
     ClaimSignal,
     Decision,
     PolicySignals,
     RegulationResolution,
+    SourcedFact,
     SourceGap,
+    build_clarification_options,
     decide,
+    extract_clarification_facts,
 )
 
 INTRO = (
@@ -77,10 +87,24 @@ STATIC_TEMPLATES = (
     NEEDS_PLANNER,
 )
 
+_STAGES: dict[str, Stage] = {
+    "queued": "queued",
+    "understanding": "understanding",
+    "retrieving": "retrieving",
+    "checking_validity": "checking_validity",
+    "generating": "generating",
+    "verifying": "verifying",
+}
+
 
 class State(TypedDict, total=False):
     run: Run
-    budget: Budget
+    user_facts: dict[str, dict[str, Any]]
+    excluded_state_facts: list[tuple[str, str]]
+    clarify_replies: list[str]
+    clarify_event_date: str | None
+    preserve_as_of: bool
+    pending_clarification: dict[str, Any] | None
     draft: str | None
     route: planning.RoutePath
     decision: planning.RouteDecision
@@ -93,6 +117,8 @@ class State(TypedDict, total=False):
     conflicting_version_ids: frozenset[str]
     conflicting_evidences: list[EvidenceItem]
     clarify_evidences: list[EvidenceItem]
+    clarify_units: tuple[ApplicabilityUnitInput, ...]
+    org_aliases: tuple[tuple[str, str], ...]
     channels_used: list[str]
     candidates_by_channel: dict[str, int]
     fused_unit_count: int
@@ -102,13 +128,15 @@ class State(TypedDict, total=False):
     reranker_fallback: bool
     tried_targets: list[str]
     pending_target: str | None
-    generated_draft: answer_mod.GeneratedDraft
+    generated_draft: answer_mod.GeneratedDraft | None
     last_verified: answer_mod.VerifiedResult | None
     exact_verbatim: bool
     feedback: str | None
-    next_step: Literal["generate_legal", "retrieve_targeted", "__end__"]
-    after_targeted: Literal["generate_legal", "verify_legal", "respond_fixed"]
-    fixed: Answer
+    next_step: Literal["generate_legal", "retrieve_targeted", "await_clarification", "__end__"]
+    after_targeted: Literal[
+        "generate_legal", "verify_legal", "respond_fixed", "await_clarification"
+    ]
+    fixed: Answer | None
 
 
 def address_template(text: str, address: str) -> str:
@@ -133,29 +161,39 @@ def route_after_understand(state: State) -> str:
     return "respond_fixed"
 
 
-def route_after_retrieve_exact(state: State) -> Literal["verify_legal", "respond_fixed"]:
-    return "respond_fixed" if "fixed" in state else "verify_legal"
+def route_after_retrieve_exact(
+    state: State,
+) -> Literal["verify_legal", "respond_fixed", "await_clarification"]:
+    if state.get("pending_clarification") is not None:
+        return "await_clarification"
+    return "respond_fixed" if state.get("fixed") is not None else "verify_legal"
 
 
-def route_after_retrieve_hybrid(state: State) -> Literal["generate_legal", "respond_fixed"]:
-    return "respond_fixed" if "fixed" in state else "generate_legal"
+def route_after_retrieve_hybrid(
+    state: State,
+) -> Literal["generate_legal", "respond_fixed", "await_clarification"]:
+    if state.get("pending_clarification") is not None:
+        return "await_clarification"
+    return "respond_fixed" if state.get("fixed") is not None else "generate_legal"
 
 
 def route_after_retrieve_targeted(
     state: State,
-) -> Literal["generate_legal", "verify_legal", "respond_fixed"]:
-    if "fixed" in state:
+) -> Literal["generate_legal", "verify_legal", "respond_fixed", "await_clarification"]:
+    if state.get("pending_clarification") is not None:
+        return "await_clarification"
+    if state.get("fixed") is not None:
         return "respond_fixed"
     return state.get("after_targeted", "generate_legal")
 
 
 def route_after_generate_legal(state: State) -> Literal["verify_legal", "respond_fixed"]:
-    return "respond_fixed" if "fixed" in state else "verify_legal"
+    return "respond_fixed" if state.get("fixed") is not None else "verify_legal"
 
 
 def route_after_verify_legal(
     state: State,
-) -> Literal["generate_legal", "retrieve_targeted", "__end__"]:
+) -> Literal["generate_legal", "retrieve_targeted", "await_clarification", "__end__"]:
     return state.get("next_step", "__end__")
 
 
@@ -358,10 +396,12 @@ class Runtime:
         retrieval_config: RetrievalConfig | None = None,
         budget_config: BudgetConfig | None = None,
         model_timeout: float = DEFAULT_MODEL_TIMEOUT,
+        checkpointer: BaseCheckpointSaver[Any] | None = None,
     ):
         if model_timeout <= 0:
             raise ValueError("Thời gian chờ mô hình phải lớn hơn 0.")
         self.active: dict[UUID, asyncio.Task[Any]] = {}
+        self._budgets: dict[UUID, Budget] = {}
         self.model = model
         self.retrieval_config = retrieval_config or RetrievalConfig()
         self.budget_config = budget_config or BudgetConfig()
@@ -369,6 +409,7 @@ class Runtime:
             graphs, embeddings, reranker=reranker, config=self.retrieval_config
         )
         self.model_timeout = model_timeout
+        self.checkpointer: BaseCheckpointSaver[Any] = checkpointer or InMemorySaver()
 
         graph = StateGraph(State)
         graph.add_node("understand", self.understand)
@@ -380,6 +421,7 @@ class Runtime:
         graph.add_node("retrieve_targeted", self.retrieve_targeted)
         graph.add_node("generate_legal", self.generate_legal)
         graph.add_node("verify_legal", self.verify_legal)
+        graph.add_node("await_clarification", self.await_clarification)
 
         graph.add_edge(START, "understand")
         graph.add_conditional_edges(
@@ -398,12 +440,20 @@ class Runtime:
         graph.add_conditional_edges(
             "retrieve_exact",
             route_after_retrieve_exact,
-            {"verify_legal": "verify_legal", "respond_fixed": "respond_fixed"},
+            {
+                "verify_legal": "verify_legal",
+                "respond_fixed": "respond_fixed",
+                "await_clarification": "await_clarification",
+            },
         )
         graph.add_conditional_edges(
             "retrieve_hybrid",
             route_after_retrieve_hybrid,
-            {"generate_legal": "generate_legal", "respond_fixed": "respond_fixed"},
+            {
+                "generate_legal": "generate_legal",
+                "respond_fixed": "respond_fixed",
+                "await_clarification": "await_clarification",
+            },
         )
         graph.add_conditional_edges(
             "retrieve_targeted",
@@ -412,6 +462,7 @@ class Runtime:
                 "generate_legal": "generate_legal",
                 "verify_legal": "verify_legal",
                 "respond_fixed": "respond_fixed",
+                "await_clarification": "await_clarification",
             },
         )
         graph.add_conditional_edges(
@@ -425,18 +476,71 @@ class Runtime:
             {
                 "generate_legal": "generate_legal",
                 "retrieve_targeted": "retrieve_targeted",
+                "await_clarification": "await_clarification",
                 "__end__": END,
             },
         )
-        self.graph = graph.compile()
+        graph.add_edge("await_clarification", "understand")
+        self.graph = graph.compile(checkpointer=self.checkpointer)
+
+    def _budget(self, state: State) -> Budget:
+        run_id = state["run"].run_id
+        budget = self._budgets.get(run_id)
+        if budget is None:
+            budget = self.budget_config.create(deadline_seconds=self.model_timeout)
+            self._budgets[run_id] = budget
+        return budget
+
+    @staticmethod
+    def _state_facts(state: State) -> tuple[SourcedFact, ...]:
+        raw = state.get("user_facts") or {}
+        return tuple(
+            SourcedFact(key, entry["value"], "state", label=entry.get("label"))
+            for key, entry in raw.items()
+            if isinstance(entry, dict) and "value" in entry
+        )
+
+    @staticmethod
+    def _user_facts_payload(state: State) -> dict[str, object]:
+        raw = state.get("user_facts") or {}
+        payload: dict[str, object] = {
+            key: entry["value"]
+            for key, entry in raw.items()
+            if isinstance(entry, dict) and "value" in entry
+        }
+        if ev := state.get("clarify_event_date"):
+            payload["event_date"] = ev
+        return payload
+
+    @staticmethod
+    def _effective_dates(
+        state: State,
+    ) -> tuple[date, date | None, Literal["explicit_as_of", "event_date", "question_date"]]:
+        run = state["run"]
+        ev_raw = state.get("clarify_event_date")
+        ev_date = date.fromisoformat(ev_raw) if ev_raw else run.submission_date
+        source: Literal["explicit_as_of", "event_date", "question_date"] = (
+            "explicit_as_of" if state.get("preserve_as_of") else run.as_of_source
+        )
+        return run.as_of, ev_date, source
+
+    @staticmethod
+    def _question_standalone(state: State) -> str | None:
+        replies = state.get("clarify_replies") or ()
+        if not replies:
+            return None
+        return f"{state['run'].question} (Bổ sung: {'; '.join(replies)})"
 
     def _trace(self, state: State) -> RunTrace:
-        budget = state.get("budget")
         run = state.get("run")
+        budget = self._budgets.get(run.run_id) if run is not None else None
         reg_res = state.get("regulation_resolution")
+        as_of_source = (
+            "explicit_as_of" if state.get("preserve_as_of") else (run.as_of_source if run else None)
+        )
         return RunTrace(
             route_path=state.get("route"),
-            as_of_source=run.as_of_source if run else None,
+            as_of_source=as_of_source,
             temporal_rules_version=TEMPORAL_RULES_VERSION,
             applicability_rules_version=APPLICABILITY_RULES_VERSION,
             conflict_rules_version=CONFLICT_RULES_VERSION,
@@ -484,6 +588,7 @@ class Runtime:
             status=status,
             model_profile=profile,
             reason=reason,
+            question_standalone=self._question_standalone(state),
             claims=claims,
             citations=citations,
             policy_version=version,
@@ -550,18 +655,54 @@ class Runtime:
             decision=pol,
         )
 
+    def _clarify_checkpoint_update(
+        self,
+        state: State,
+        *,
+        request: ClarificationRequest,
+        asks_event_date: bool,
+    ) -> State:
+        budget = self._budget(state)
+        return State(
+            pending_clarification={
+                "clarifications": budget.clarifications,
+                "elapsed": monotonic() - budget.started,
+                "request": request,
+                "org_aliases": list(state.get("org_aliases", ())),
+                "asks_event_date": asks_event_date,
+                "run_id": str(state["run"].run_id),
+            },
+            fixed=None,
+            evidences=[],
+            external_refs=[],
+            resolutions=[],
+            required_companions={},
+            regulation_resolution=None,
+            disallowed_version_ids=frozenset(),
+            conflicting_version_ids=frozenset(),
+            conflicting_evidences=[],
+            clarify_evidences=[],
+            clarify_units=(),
+            generated_draft=None,
+            last_verified=None,
+            feedback=None,
+            pending_target=None,
+        )
+
     async def _clarify_missing_temporal_fact(
         self,
         state: State,
         item: ResolvedUnitEvidence,
         *,
         profile: str,
-    ) -> Answer:
+    ) -> State:
         run = state["run"]
         release = run.release
-        budget = state["budget"]
+        budget = self._budget(state)
+        as_of, event_date, as_of_source = self._effective_dates(state)
         req = item.resolution.missing_fact
         assert req is not None
+        known_state = frozenset({"event_date"}) if event_date is not None else frozenset()
         pol = decide(
             PolicySignals(
                 claims=(
@@ -574,22 +715,18 @@ class Runtime:
                     ),
                 ),
                 clarifications_left=budget.clarifications_remaining(),
+                state_facts=known_state,
             )
         )
-        if pol.action == "CLARIFY":
-            try:
-                budget.consume_clarification()
-            except BudgetExceededError:
-                return self._insufficient(state, profile=profile)
         if release is None or not item.companions:
-            return self._source_unavailable(state)
+            return {"fixed": self._source_unavailable(state)}
         try:
             checked = await answer_mod.verify_draft(
                 answer_mod.build_exact_draft(item.companions),
                 release=release,
-                as_of=run.as_of,
-                event_date=run.submission_date,
-                as_of_source=run.as_of_source,
+                as_of=as_of,
+                event_date=event_date,
+                as_of_source=as_of_source,
                 evidences=item.companions,
                 retriever=self.retriever,
                 model=self.model,
@@ -598,22 +735,53 @@ class Runtime:
                 exact_verbatim=True,
             )
         except SourceUnavailableError:
-            return self._source_unavailable(state)
+            return {"fixed": self._source_unavailable(state)}
         except BudgetExceededError:
-            return self._insufficient(state, profile=profile)
+            return {"fixed": self._insufficient(state, profile=profile)}
         if not checked.passed:
-            return self._insufficient(state, profile=profile)
+            return {"fixed": self._insufficient(state, profile=profile)}
         citations = checked.citations
-
         text = "\n".join(item.system_notes) if item.system_notes else INSUFFICIENT
-        return self._with_policy(
-            state,
-            text=text,
-            status="ABSTAINED",
-            profile=profile,
-            reason=pol.reason,
-            decision=pol,
+
+        if pol.action != "CLARIFY":
+            if budget.clarifications >= budget.max_clarify_per_turn:
+                budget.mark_exhausted("max_clarify_per_turn")
+            exhausted_note = address_template(
+                "Đã hết lượt hỏi làm rõ nhưng vẫn chưa đủ dữ kiện thời điểm để xác định "
+                "quy định áp dụng. Trợ lý không suy đoán; Anh/Chị vui lòng đặt câu hỏi mới "
+                "kèm đầy đủ ngày nộp hồ sơ hoặc liên hệ đơn vị phụ trách.",
+                run.user_context.form_of_address,
+            )
+            return {
+                "fixed": self._with_policy(
+                    state,
+                    text=exhausted_note,
+                    status="ABSTAINED",
+                    profile=profile,
+                    reason=pol.reason or "insufficient_evidence",
+                    decision=pol,
+                    citations=citations,
+                )
+            }
+        try:
+            budget.consume_clarification()
+        except BudgetExceededError:
+            return {"fixed": self._insufficient(state, profile=profile)}
+
+        missing_keys = (req.key,)
+        clarify_req = ClarificationRequest(
+            question=text,
+            missing_facts=missing_keys,
+            options=build_clarification_options(missing_keys),
+            model_profile=profile,
+            reason=pol.reason or "missing_fact",
             citations=citations,
+            policy_version=pol.version,
+            policy_action="CLARIFY",
+            trace=self._trace(state),
+        )
+        return self._clarify_checkpoint_update(
+            state, request=clarify_req, asks_event_date=(req.key == "event_date")
         )
 
     async def _clarify_missing_applicability_fact(
@@ -622,10 +790,12 @@ class Runtime:
         reg_res: RegulationResolution,
         *,
         profile: str,
-    ) -> Answer:
+    ) -> State:
         run = state["run"]
         release = run.release
-        budget = state["budget"]
+        budget = self._budget(state)
+        as_of, event_date, as_of_source = self._effective_dates(state)
+        # Applicability already evaluated state. A range may leave a threshold unresolved.
         pol = decide(
             PolicySignals(
                 claims=(
@@ -640,11 +810,6 @@ class Runtime:
                 clarifications_left=budget.clarifications_remaining(),
             )
         )
-        if pol.action == "CLARIFY":
-            try:
-                budget.consume_clarification()
-            except BudgetExceededError:
-                return self._insufficient(state, profile=profile)
         clarify_evs = state.get("clarify_evidences", [])[: answer_mod.MAX_CLAIMS]
         citations: tuple[Citation, ...] = ()
         if release is not None and clarify_evs:
@@ -652,9 +817,9 @@ class Runtime:
                 checked = await answer_mod.verify_draft(
                     answer_mod.build_exact_draft(clarify_evs),
                     release=release,
-                    as_of=run.as_of,
-                    event_date=run.submission_date,
-                    as_of_source=run.as_of_source,
+                    as_of=as_of,
+                    event_date=event_date,
+                    as_of_source=as_of_source,
                     evidences=clarify_evs,
                     retriever=self.retriever,
                     model=self.model,
@@ -663,13 +828,44 @@ class Runtime:
                     exact_verbatim=True,
                 )
             except SourceUnavailableError:
-                return self._source_unavailable(state)
+                return {"fixed": self._source_unavailable(state)}
             except BudgetExceededError:
-                return self._insufficient(state, profile=profile)
+                return {"fixed": self._insufficient(state, profile=profile)}
             if not checked.passed:
-                return self._insufficient(state, profile=profile)
+                return {"fixed": self._insufficient(state, profile=profile)}
             citations = checked.citations
         address = run.user_context.form_of_address
+        if pol.action != "CLARIFY":
+            if budget.clarifications >= budget.max_clarify_per_turn:
+                budget.mark_exhausted("max_clarify_per_turn")
+            exhausted_parts = [
+                address_template(
+                    "Đã hết lượt hỏi làm rõ nhưng vẫn chưa đủ dữ kiện để xác định "
+                    "quy định áp dụng. Trợ lý không suy đoán; Anh/Chị vui lòng đặt câu hỏi mới "
+                    "kèm đầy đủ dữ kiện liên quan hoặc liên hệ đơn vị phụ trách.",
+                    address,
+                )
+            ]
+            if assumption := answer_mod.format_assumptions_note(
+                reg_res.used_assumptions, address=address
+            ):
+                exhausted_parts.append(assumption)
+            return {
+                "fixed": self._with_policy(
+                    state,
+                    text="\n\n".join(exhausted_parts),
+                    status="ABSTAINED",
+                    profile=profile,
+                    reason=pol.reason or "insufficient_evidence",
+                    decision=pol,
+                    citations=citations,
+                )
+            }
+        try:
+            budget.consume_clarification()
+        except BudgetExceededError:
+            return {"fixed": self._insufficient(state, profile=profile)}
+
         parts = [
             answer_mod.format_applicability_clarification(
                 reg_res.missing_facts, clarify_evs, address=address
@@ -679,15 +875,82 @@ class Runtime:
             reg_res.used_assumptions, address=address
         ):
             parts.append(assumption)
-        return self._with_policy(
-            state,
-            text="\n\n".join(parts),
-            status="ABSTAINED",
-            profile=profile,
-            reason=pol.reason,
-            decision=pol,
+        missing_keys = tuple(dict.fromkeys(req.key for req in reg_res.missing_facts))
+        options = build_clarification_options(missing_keys, units=state.get("clarify_units", ()))
+        clarify_req = ClarificationRequest(
+            question="\n\n".join(parts),
+            missing_facts=missing_keys,
+            options=options,
+            model_profile=profile,
+            reason=pol.reason or "missing_fact",
             citations=citations,
+            policy_version=pol.version,
+            policy_action="CLARIFY",
+            trace=self._trace(state),
         )
+        return self._clarify_checkpoint_update(
+            state, request=clarify_req, asks_event_date=("event_date" in missing_keys)
+        )
+
+    async def await_clarification(self, state: State) -> State:
+        pending = state.get("pending_clarification")
+        assert pending is not None
+        resume_payload = interrupt(pending["request"])
+        reply_text = (
+            str(resume_payload["reply"])
+            if isinstance(resume_payload, dict)
+            else str(resume_payload)
+        )
+        run = state["run"]
+        if isinstance(resume_payload, dict):
+            run = replace(
+                run,
+                request_id=str(resume_payload.get("request_id") or run.request_id),
+                user_context=resume_payload.get("user_context") or run.user_context,
+                release=resume_payload.get("release", run.release),
+            )
+        req: ClarificationRequest = pending["request"]
+        # Resume the same budget, excluding time spent waiting for the user.
+        budget = self._budget(state)
+        budget.started -= pending["elapsed"]
+        budget.clarifications = pending["clarifications"]
+        if req.trace is not None:
+            budget.iterations = req.trace.retrieval_iterations
+            budget.tool_calls = req.trace.tool_calls
+            budget.model_calls = req.trace.model_calls
+            budget.regenerations = req.trace.regenerations
+        raw_aliases = pending.get("org_aliases") or ()
+        org_aliases = tuple((str(a), str(b)) for a, b in raw_aliases)
+        new_facts, new_excluded, new_event_date = extract_clarification_facts(
+            reply_text,
+            asked_facts=req.missing_facts,
+            org_aliases=org_aliases,
+        )
+        merged_facts = dict(state.get("user_facts") or {})
+        for fact in new_facts:
+            merged_facts[fact.key] = {"value": fact.value, "label": fact.label}
+        merged_excluded = list(state.get("excluded_state_facts") or ())
+        for pair in new_excluded:
+            if pair not in merged_excluded:
+                merged_excluded.append(pair)
+        replies = [*list(state.get("clarify_replies") or ()), reply_text]
+        event_iso = (
+            new_event_date.isoformat() if new_event_date else state.get("clarify_event_date")
+        )
+        preserve = bool(
+            state.get("preserve_as_of") or (pending.get("asks_event_date") and event_iso)
+        )
+        return {
+            "run": run,
+            "user_facts": merged_facts,
+            "excluded_state_facts": merged_excluded,
+            "clarify_replies": replies,
+            "clarify_event_date": event_iso,
+            "preserve_as_of": preserve,
+            "pending_clarification": None,
+            "fixed": None,
+            "next_step": "__end__",
+        }
 
     async def _verify_conflict_citations(
         self, state: State, conflicting_evs: Sequence[EvidenceItem]
@@ -708,16 +971,17 @@ class Runtime:
                 for idx, ev in enumerate(conflicting_evs, start=1)
             ]
         )
+        as_of, event_date, as_of_source = self._effective_dates(state)
         checked = await answer_mod.verify_draft(
             draft,
             release=release,
-            as_of=run.as_of,
-            event_date=run.submission_date,
-            as_of_source=run.as_of_source,
+            as_of=as_of,
+            event_date=event_date,
+            as_of_source=as_of_source,
             evidences=conflicting_evs,
             retriever=self.retriever,
             model=self.model,
-            budget=state["budget"],
+            budget=self._budget(state),
             model_timeout=self.model_timeout,
             exact_verbatim=True,
         )
@@ -775,9 +1039,9 @@ class Runtime:
     async def understand(self, state: State) -> State:
         get_stream_writer()("understanding")
         run = state["run"]
-        budget = self.budget_config.create(deadline_seconds=self.model_timeout)
+        budget = self._budget(state)
         decision = await planning.route_question(
-            run.question,
+            self._question_standalone(state) or run.question,
             has_release=run.release is not None,
             model=self.model,
             budget=budget,
@@ -786,7 +1050,8 @@ class Runtime:
         return {
             "route": decision.path,
             "decision": decision,
-            "budget": budget,
+            "pending_clarification": None,
+            "fixed": None,
             "evidences": [],
             "external_refs": [],
             "resolutions": [],
@@ -796,15 +1061,23 @@ class Runtime:
             "conflicting_version_ids": frozenset(),
             "conflicting_evidences": [],
             "clarify_evidences": [],
+            "clarify_units": (),
+            "org_aliases": (),
             "channels_used": [],
             "candidates_by_channel": {},
             "fused_unit_count": 0,
             "tried_targets": [],
+            "pending_target": None,
+            "generated_draft": None,
+            "last_verified": None,
+            "feedback": None,
+            "exact_verbatim": False,
         }
 
     async def respond_fixed(self, state: State) -> State:
-        if "fixed" in state:
-            answer = state["fixed"]
+        fixed = state.get("fixed")
+        if fixed is not None:
+            answer = fixed
         else:
             profile = self.model.profile if self.model else TEMPLATES
             route = state["route"]
@@ -848,7 +1121,7 @@ class Runtime:
         if self.model is None:
             return {"draft": INTRO}
         try:
-            budget = state["budget"]
+            budget = self._budget(state)
             out_tokens = budget.consume_model(
                 state["run"].question, max_output_tokens=min(256, budget.max_output_tokens)
             )
@@ -898,15 +1171,16 @@ class Runtime:
         doc_number = decision.classification.slots.document_number
         if not doc_number or len(doc_number) > 128 or not decision.unit_labels:
             return {"fixed": self._insufficient(state, profile=TEMPLATES)}
+        as_of, event_date, as_of_source = self._effective_dates(state)
         try:
             lookup = await self.retriever.exact_lookup(
                 release,
                 document_number=doc_number,
                 unit_labels=decision.unit_labels,
-                as_of=run.as_of,
-                event_date=run.submission_date,
-                as_of_source=run.as_of_source,
-                budget=state["budget"],
+                as_of=as_of,
+                event_date=event_date,
+                as_of_source=as_of_source,
+                budget=self._budget(state),
             )
         except SourceUnavailableError:
             return {"fixed": self._source_unavailable(state)}
@@ -929,12 +1203,10 @@ class Runtime:
         if len(lookup.resolutions) == 1:
             item = lookup.resolutions[0]
             if item.resolution.status == "NEEDS_CLARIFICATION" and item.resolution.missing_fact:
-                return {
-                    **state_view,
-                    "fixed": await self._clarify_missing_temporal_fact(
-                        state_view, item, profile=TEMPLATES
-                    ),
-                }
+                clarify_update = await self._clarify_missing_temporal_fact(
+                    state_view, item, profile=TEMPLATES
+                )
+                return {**state_view, **clarify_update}
             if item.resolution.status in ("UNKNOWN", "INACTIVE") or item.evidence is None:
                 return {
                     **state_view,
@@ -990,6 +1262,8 @@ class Runtime:
             updates["conflicting_version_ids"] = res.conflicting_version_ids
             updates["conflicting_evidences"] = list(res.conflicting_evidences)
             updates["clarify_evidences"] = list(res.clarify_evidences)
+            updates["clarify_units"] = res.clarify_units
+            updates["org_aliases"] = res.org_aliases
         return updates
 
     async def retrieve_hybrid(self, state: State) -> State:
@@ -999,6 +1273,7 @@ class Runtime:
         release = run.release
         if release is None:
             return {"fixed": self._source_unavailable(state)}
+        as_of, event_date, as_of_source = self._effective_dates(state)
         doc_numbers, unit_labels = planning.extract_exact_cues(run.question)
         slots = state["decision"].classification.slots
         if slots.document_number and slots.document_number not in doc_numbers:
@@ -1007,13 +1282,15 @@ class Runtime:
             res = await self.retriever.hybrid_search(
                 release,
                 query=run.question,
-                as_of=run.as_of,
-                event_date=run.submission_date,
-                as_of_source=run.as_of_source,
-                budget=state["budget"],
+                as_of=as_of,
+                event_date=event_date,
+                as_of_source=as_of_source,
+                budget=self._budget(state),
                 document_numbers=doc_numbers,
                 unit_labels=unit_labels,
                 user_context=run.user_context,
+                state_facts=self._state_facts(state),
+                excluded_state_facts=state.get("excluded_state_facts") or (),
             )
         except SourceUnavailableError:
             return {"fixed": self._source_unavailable(state)}
@@ -1025,20 +1302,16 @@ class Runtime:
         merged_state: State = {**state, **updates}
         resolutions = updates.get("resolutions", [])
         if primary_clarify := _find_primary_clarification(resolutions):
-            return {
-                **updates,
-                "fixed": await self._clarify_missing_temporal_fact(
-                    merged_state, primary_clarify, profile=TEMPLATES
-                ),
-            }
+            clarify_update = await self._clarify_missing_temporal_fact(
+                merged_state, primary_clarify, profile=TEMPLATES
+            )
+            return {**updates, **clarify_update}
         reg_res = updates.get("regulation_resolution")
         if reg_res is not None and reg_res.kind == "NEEDS_CLARIFICATION" and reg_res.missing_facts:
-            return {
-                **updates,
-                "fixed": await self._clarify_missing_applicability_fact(
-                    merged_state, reg_res, profile=TEMPLATES
-                ),
-            }
+            clarify_update = await self._clarify_missing_applicability_fact(
+                merged_state, reg_res, profile=TEMPLATES
+            )
+            return {**updates, **clarify_update}
         if not updates.get("evidences"):
             clarify_item = next(
                 (
@@ -1050,12 +1323,10 @@ class Runtime:
                 None,
             )
             if clarify_item is not None:
-                return {
-                    **updates,
-                    "fixed": await self._clarify_missing_temporal_fact(
-                        merged_state, clarify_item, profile=TEMPLATES
-                    ),
-                }
+                clarify_update = await self._clarify_missing_temporal_fact(
+                    merged_state, clarify_item, profile=TEMPLATES
+                )
+                return {**updates, **clarify_update}
             if reg_res is not None and reg_res.kind in ("NONE_APPLICABLE", "UNKNOWN"):
                 address = run.user_context.form_of_address
                 base_msg = (
@@ -1102,20 +1373,24 @@ class Runtime:
         if norm_target and norm_target not in tried:
             tried.append(norm_target)
         doc_numbers, unit_labels = planning.extract_exact_cues(target)
+        as_of, event_date, as_of_source = self._effective_dates(state)
+        budget = self._budget(state)
         try:
-            state["budget"].consume_iteration()
+            budget.consume_iteration()
             res = await self.retriever.targeted_retrieve(
                 release,
                 target=target,
                 question=run.question,
                 user_context=run.user_context,
                 seed_unit_ids=[ev.unit_id for ev in state.get("evidences", ())],
-                as_of=run.as_of,
-                event_date=run.submission_date,
-                as_of_source=run.as_of_source,
-                budget=state["budget"],
+                as_of=as_of,
+                event_date=event_date,
+                as_of_source=as_of_source,
+                budget=budget,
                 document_numbers=doc_numbers,
                 unit_labels=unit_labels,
+                state_facts=self._state_facts(state),
+                excluded_state_facts=state.get("excluded_state_facts") or (),
             )
         except SourceUnavailableError:
             return {
@@ -1142,12 +1417,10 @@ class Runtime:
         updates = self._record_search_result(state, res)
         merged_state: State = {**state, **updates}
         if primary_clarify := _find_primary_clarification(res.resolutions):
-            return {
-                **updates,
-                "fixed": await self._clarify_missing_temporal_fact(
-                    merged_state, primary_clarify, profile=TEMPLATES
-                ),
-            }
+            clarify_update = await self._clarify_missing_temporal_fact(
+                merged_state, primary_clarify, profile=TEMPLATES
+            )
+            return {**updates, **clarify_update}
         if (
             not res.evidences
             and res.resolutions
@@ -1159,12 +1432,10 @@ class Runtime:
             }
         reg = res.regulation_resolution
         if reg and reg.kind == "NEEDS_CLARIFICATION":
-            return {
-                **updates,
-                "fixed": await self._clarify_missing_applicability_fact(
-                    merged_state, reg, profile=TEMPLATES
-                ),
-            }
+            clarify_update = await self._clarify_missing_applicability_fact(
+                merged_state, reg, profile=TEMPLATES
+            )
+            return {**updates, **clarify_update}
         if reg and not res.evidences:
             return {**updates, "fixed": self._insufficient(merged_state, profile=TEMPLATES)}
         found_new = (
@@ -1195,18 +1466,20 @@ class Runtime:
                     decision=None,
                 )
             }
+        as_of, event_date, _ = self._effective_dates(state)
         try:
             draft = await answer_mod.generate_short_draft(
                 state["run"].question,
                 state["evidences"],
-                as_of=state["run"].as_of,
-                event_date=state["run"].submission_date,
+                as_of=as_of,
+                event_date=event_date,
                 model=self.model,
-                budget=state["budget"],
+                budget=self._budget(state),
                 model_timeout=self.model_timeout,
                 feedback=state.get("feedback"),
                 external_refs=state.get("external_refs", ()),
                 regulation_resolution=state.get("regulation_resolution"),
+                user_facts=self._user_facts_payload(state) or None,
             )
         except BudgetExceededError:
             return {"fixed": self._insufficient(state, profile=self.model.profile)}
@@ -1231,8 +1504,10 @@ class Runtime:
         run = state["run"]
         release = run.release
         assert release is not None
-        budget = state["budget"]
+        budget = self._budget(state)
+        as_of, event_date, as_of_source = self._effective_dates(state)
         draft = state["generated_draft"]
+        assert draft is not None
         exact_verbatim = state.get("exact_verbatim", False)
         profile = (
             answer_mod.EXACT_PROFILE
@@ -1249,9 +1524,9 @@ class Runtime:
                 result = await answer_mod.verify_draft(
                     draft,
                     release=release,
-                    as_of=run.as_of,
-                    event_date=run.submission_date,
-                    as_of_source=run.as_of_source,
+                    as_of=as_of,
+                    event_date=event_date,
+                    as_of_source=as_of_source,
                     evidences=state["evidences"],
                     retriever=self.retriever,
                     model=self.model,
@@ -1318,9 +1593,9 @@ class Runtime:
                         recovered = await answer_mod.verify_draft(
                             filtered,
                             release=release,
-                            as_of=run.as_of,
-                            event_date=run.submission_date,
-                            as_of_source=run.as_of_source,
+                            as_of=as_of,
+                            event_date=event_date,
+                            as_of_source=as_of_source,
                             evidences=state["evidences"],
                             retriever=self.retriever,
                             model=self.model,
@@ -1450,9 +1725,13 @@ class Runtime:
                 None,
             )
             if clarify_item is not None:
-                write(
-                    await self._clarify_missing_temporal_fact(state, clarify_item, profile=profile)
+                clarify_update = await self._clarify_missing_temporal_fact(
+                    state, clarify_item, profile=profile
                 )
+                if clarify_update.get("pending_clarification") is not None:
+                    return {**clarify_update, "next_step": "await_clarification"}
+                if fixed_ans := clarify_update.get("fixed"):
+                    write(fixed_ans)
                 return {"next_step": "__end__"}
 
         if pol.action == "RETRIEVE_MORE" and pol.retrieval_target:
@@ -1608,25 +1887,109 @@ class Runtime:
         )
         return {"next_step": "__end__"}
 
-    async def start_run(self, run: Run) -> AsyncIterator[Stage | Answer]:
+    async def _consume(
+        self, run: Run, graph_input: State | Command[Any]
+    ) -> AsyncIterator[Stage | ClarificationRequest | Answer]:
         task = asyncio.current_task()
         assert task
         self.active[run.run_id] = task
         try:
-            async for event in self.graph.astream(
-                State(run=run),
+            async for mode, event in self.graph.astream(
+                graph_input,
                 {"configurable": {"thread_id": str(run.thread_id)}},
-                stream_mode="custom",
+                stream_mode=["custom", "updates"],
             ):
-                if isinstance(event, dict):
-                    raise TypeError("Sự kiện không hợp lệ.")
-                if isinstance(event, Answer) and event.text in STATIC_TEMPLATES:
-                    event = replace(
-                        event, text=address_template(event.text, run.user_context.form_of_address)
-                    )
-                yield event
+                if mode == "custom":
+                    if isinstance(event, Answer):
+                        if event.text in STATIC_TEMPLATES:
+                            event = replace(
+                                event,
+                                text=address_template(event.text, run.user_context.form_of_address),
+                            )
+                        yield event
+                    elif isinstance(event, str) and event in _STAGES:
+                        yield _STAGES[event]
+                    else:
+                        raise TypeError("Sự kiện không hợp lệ.")
+                elif mode == "updates" and isinstance(event, dict) and "__interrupt__" in event:
+                    interrupts = event["__interrupt__"]
+                    if interrupts and isinstance(interrupts[0], Interrupt):
+                        payload = interrupts[0].value
+                        if isinstance(payload, ClarificationRequest):
+                            yield payload
         finally:
             self.active.pop(run.run_id, None)
+            self._budgets.pop(run.run_id, None)
+
+    async def start_run(self, run: Run) -> AsyncIterator[Stage | ClarificationRequest | Answer]:
+        initial = State(
+            run=run,
+            user_facts={},
+            excluded_state_facts=[],
+            clarify_replies=[],
+            clarify_event_date=None,
+            preserve_as_of=False,
+            pending_clarification=None,
+            fixed=None,
+            draft=None,
+            evidences=[],
+            external_refs=[],
+            resolutions=[],
+            required_companions={},
+            regulation_resolution=None,
+            disallowed_version_ids=frozenset(),
+            conflicting_version_ids=frozenset(),
+            conflicting_evidences=[],
+            clarify_evidences=[],
+            clarify_units=(),
+            org_aliases=(),
+            channels_used=[],
+            allowlist_version=None,
+            fulltext_variant=None,
+            reranker_used=False,
+            reranker_fallback=False,
+            candidates_by_channel={},
+            fused_unit_count=0,
+            tried_targets=[],
+            pending_target=None,
+            generated_draft=None,
+            last_verified=None,
+            exact_verbatim=False,
+            feedback=None,
+            next_step="__end__",
+        )
+        async for event in self._consume(run, initial):
+            yield event
+
+    async def resume_run(
+        self, run: Run, reply: str
+    ) -> AsyncIterator[Stage | ClarificationRequest | Answer]:
+        cmd: Command[Any] = Command(
+            resume={
+                "reply": reply,
+                "request_id": run.request_id,
+                "user_context": run.user_context,
+                "release": run.release,
+            }
+        )
+        async for event in self._consume(run, cmd):
+            yield event
+
+    async def has_pending_clarification(self, thread_id: UUID, run_id: UUID) -> bool:
+        try:
+            snapshot = await self.checkpointer.aget_tuple(
+                {"configurable": {"thread_id": str(thread_id)}}
+            )
+        except (InvalidTag, ValueError):
+            return False
+        if snapshot is None or not snapshot.pending_writes:
+            return False
+        has_interrupt = any(channel == "__interrupt__" for _, channel, _ in snapshot.pending_writes)
+        if not has_interrupt:
+            return False
+        values = snapshot.checkpoint.get("channel_values") or {}
+        pending = values.get("pending_clarification")
+        return isinstance(pending, dict) and pending.get("run_id") == str(run_id)
 
     def cancel_run(self, run_id: UUID) -> None:
         if task := self.active.pop(run_id, None):

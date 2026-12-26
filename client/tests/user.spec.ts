@@ -149,10 +149,12 @@ test("Báo sai tại B rồi Back về A đóng phản hồi, Forward không tr�
   ]);
 });
 
-async function expectSavedConversation(page: Page, id: string) {
+async function expectSavedConversation(page: Page, id: string, running = false) {
   await expect(page).toHaveURL(/#\/chat$/);
   const log = page.getByRole("log");
-  await expect(log.getByRole("article")).toHaveText([/Nghỉ phép/, /chưa thể kiểm tra căn cứ/]);
+  await expect(log.getByRole("article")).toHaveText(
+    running ? [/Nghỉ phép/] : [/Nghỉ phép/, /chưa thể kiểm tra căn cứ/],
+  );
   await expect(log).not.toContainText("Xin chào");
   await expect(page.getByRole("navigation").locator('button[aria-current="true"]')).toHaveText("Nghỉ phép");
   expect(await selectedConversation(page)).toBe(id);
@@ -1614,8 +1616,11 @@ test("Race52 E4 Back trước 201, mất 202 và danh sách, Forward chỉ đọ
   });
   await expect(page.getByRole("textbox",{name:"Câu hỏi"})).toBeEditable();
   await expect(page.getByRole("log")).toContainText("Xin chào");
+  // Without a 202 receipt, Forward can only display the snapshot returned by GET.
+  const history = page.waitForResponse(`**/conversations/${b}/messages`);
   await page.goForward();
-  await expectSavedConversation(page,b);
+  const saved = await (await history).json();
+  await expectSavedConversation(page, b, saved.length === 1 && saved[0].execution === "running");
   await expect(page.getByRole("alert")).toContainText("Chưa xác nhận");
   await page.getByRole("button",{name:"Tải lại hội thoại"}).click();
   await expectSavedConversation(page,b);

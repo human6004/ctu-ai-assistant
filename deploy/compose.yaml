@@ -47,6 +47,7 @@ services:
       SSE_KEEP_SECONDS: ${SSE_KEEP_SECONDS:-30}
       SSE_HEARTBEAT_SECONDS: ${SSE_HEARTBEAT_SECONDS:-5}
       MODEL_TIMEOUT_SECONDS: ${MODEL_TIMEOUT_SECONDS:-30}
+      CLARIFY_TIMEOUT_SECONDS: ${CLARIFY_TIMEOUT_SECONDS:-300}
       APP_TIMEZONE: ${APP_TIMEZONE:-Asia/Ho_Chi_Minh}
     secrets: [api_password, message_key, session_key]
     networks: [edge, database]

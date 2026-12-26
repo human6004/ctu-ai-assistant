@@ -40,15 +40,72 @@ const abstainReasons: Record<string, string> = {
   unresolved_reference: "Dẫn chiếu chưa xác định được văn bản hoặc điều khoản đích",
 };
 
+const factLabels: Record<string, string> = {
+  years_of_service: "Thâm niên công tác",
+  on_probation: "Tình trạng tập sự",
+  degree: "Trình độ / học vị",
+  event_date: "Thời điểm nộp hồ sơ / sự kiện",
+  organization: "Đơn vị công tác",
+  occupation: "Chức danh / nghề nghiệp",
+  employment: "Hình thức tuyển dụng",
+  condition: "Điều kiện áp dụng",
+};
+
 export const normalizeTitle = (text: string) => text.trim().replace(/\s+/gu, " ");
 const questionTitle = (question: string) => [...normalizeTitle(question)].slice(0, 64).join("");
 export const titleOf = (item: chat.Conversation) => item.title || "Hội thoại trống";
 
 type Line = Pick<chat.Message, "role" | "text" | "status" | "execution" | "run_id">
-  & Partial<Pick<chat.Message, "question_standalone" | "release_id" | "as_of" | "abstain_reason" | "claims" | "citations">>
+  & Partial<Pick<
+    chat.Message,
+    | "question_standalone"
+    | "release_id"
+    | "as_of"
+    | "abstain_reason"
+    | "claims"
+    | "citations"
+    | "message_kind"
+    | "clarification_id"
+    | "missing_facts"
+    | "clarify_options"
+    | "clarify_expires_at"
+  >>
   & { id: string; steps?: chat.Stage[] };
 type Issue = { text: string; reload: boolean; blocking?: boolean };
 type FeedbackSelection = { conversationId: string; question: Line; answer: Line };
+
+function lastIndex<T>(items: T[], test: (item: T) => boolean): number {
+  for (let i = items.length - 1; i >= 0; i--) {
+    if (test(items[i])) return i;
+  }
+  return -1;
+}
+
+function activeClarification(lines: Line[]): Line | undefined {
+  for (let i = lines.length - 1; i >= 0; i--) {
+    const line = lines[i];
+    if (
+      line.role === "assistant" &&
+      line.message_kind === "clarify" &&
+      line.execution === "waiting_clarification" &&
+      line.clarification_id
+    ) {
+      const answered = lines.some(
+        other =>
+          other.run_id === line.run_id &&
+          other.role === "user" &&
+          other.message_kind === "clarification_reply" &&
+          other.clarification_id === line.clarification_id,
+      );
+      if (!answered) return line;
+    }
+  }
+  return undefined;
+}
+
+function isConflict(error: unknown) {
+  return error instanceof Error && "status" in error && error.status === 409;
+}
 
 export type ChatController = {
   address: string;
@@ -56,6 +113,7 @@ export type ChatController = {
   listError?: string;
   active?: chat.Conversation;
   lines: Line[];
+  pendingClarify?: Line;
   draft: string;
   setDraft: (value: string) => void;
   progress: string;
@@ -64,6 +122,7 @@ export type ChatController = {
   observedId?: string;
   unsent: boolean;
   stop?: () => Promise<void>;
+  cancelWaiting?: () => Promise<void>;
   busy: boolean;
   blocked: boolean;
   empty: boolean;
@@ -84,7 +143,8 @@ export function useChat(
   const [listError, setListError] = useState<string>();
   const [active, setActive] = useState<chat.Conversation>();
   const [lines, setLines] = useState<Line[]>([]);
-  const [draft, setDraft] = useState("");
+  const [questionDraft, setDraft] = useState("");
+  const [reply, setReply] = useState<{ key: string; text: string }>();
   const [progress, setProgress] = useState("");
   const [loading, setLoading] = useState(!!view);
   const [refreshing, setRefreshing] = useState(false);
@@ -216,6 +276,10 @@ export function useChat(
   const lastScrollTop = useRef(0);
 
   function editDraft(value: string) {
+    if (replyKey) {
+      setReply({ key: replyKey, text: value });
+      return;
+    }
     const id = active?.conversation_id;
     if (id && value) drafts.current.set(id, value);
     else if (id) drafts.current.delete(id);
@@ -282,8 +346,10 @@ export function useChat(
     }
     const ambiguous = unconfirmed(id);
     return rows.find(row => row.execution === "running" && row.role === "user"
+      && (row.message_kind ?? "question") === "question"
       && (!ambiguous || ids?.has(row.run_id))
-      && !rows.some(other => other.run_id === row.run_id && other.role === "assistant"));
+      && !rows.some(other =>
+        other.run_id === row.run_id && other.role === "assistant" && (other.message_kind ?? "answer") === "answer"));
   }
 
   async function readResult(conversationId: string, runId: string, signal: AbortSignal, visible: () => boolean) {
@@ -310,9 +376,15 @@ export function useChat(
       if (!visible()) return;
       if (run.execution === "running") {
         setProgress(run.queued ? "Đang chờ đến lượt…" : "Lượt hỏi đang xử lý…");
-        await chat.follow(user.login_session_id, runId, signal, event => {
-          if (visible() && event.event === "progress") setProgress("Đang " + stages[event.stage].toLowerCase() + "…");
-        });
+        await chat.follow(
+          user.login_session_id,
+          runId,
+          signal,
+          event => {
+            if (visible() && event.event === "progress") setProgress("Đang " + stages[event.stage].toLowerCase() + "…");
+          },
+          run.last_event_id ?? 0,
+        );
       }
       if (!visible()) return;
       const rows = await readResult(conversationId, runId, signal, visible);
@@ -641,6 +713,9 @@ export function useChat(
     conversationViews.invalidate();
   }, [user.login_session_id]);
 
+  const pendingClarify = activeClarification(lines);
+  const replyKey = pendingClarify && `${pendingClarify.run_id}:${pendingClarify.clarification_id}`;
+  const draft = replyKey ? (reply?.key === replyKey ? reply.text : "") : questionDraft;
   const busy = loading || sending || !!observed;
   const blocked = Boolean(issue?.blocking);
   const empty = !active && !busy && !lines.length && !blocked;
@@ -717,10 +792,223 @@ export function useChat(
     inputRef.current?.focus();
   }
 
+  function applyStreamEvent(
+    runId: string,
+    liveReleaseRef: { current: string | null | undefined },
+    steps: chat.Stage[],
+    item: chat.StreamEvent,
+  ) {
+    if (item.event === "run.started") {
+      liveReleaseRef.current = item.release_id ?? null;
+    }
+    if (item.event === "run.cancelled") {
+      setLines(previous => previous.map(line => line.run_id === runId
+        ? { ...line, execution: "cancelled", clarify_expires_at: null } : line));
+    }
+    if (item.event === "progress") {
+      steps.push(item.stage);
+      setProgress(`Đang ${stages[item.stage].toLowerCase()}…`);
+    }
+    if (item.event === "clarify") {
+      setProgress("");
+      setLines(previous => [
+        ...previous,
+        {
+          id: `${runId}:clarify:${item.clarification_id}`,
+          run_id: runId,
+          role: "assistant",
+          message_kind: "clarify",
+          clarification_id: item.clarification_id,
+          text: item.question,
+          missing_facts: item.missing_facts,
+          clarify_options: item.options ?? [],
+          clarify_expires_at: item.expires_at,
+          status: "CLARIFY",
+          abstain_reason: "missing_fact",
+          execution: "waiting_clarification",
+          release_id: liveReleaseRef.current,
+        },
+      ]);
+    }
+    if (item.event === "answer.delta") {
+      setProgress("");
+      setLines(previous => {
+        const assistantId = `${runId}:assistant`;
+        const last = previous.at(-1);
+        if (last?.id === assistantId) {
+          return [...previous.slice(0, -1), { ...last, text: last.text + item.text }];
+        }
+        return [
+          ...previous,
+          {
+            id: assistantId,
+            run_id: runId,
+            role: "assistant",
+            message_kind: "answer",
+            text: item.text,
+            status: null,
+            execution: "running",
+            release_id: liveReleaseRef.current,
+          },
+        ];
+      });
+    }
+    if (item.event === "citations") {
+      setLines(previous => {
+        const targetIndex = lastIndex(previous, line => line.run_id === runId && line.role === "assistant");
+        if (targetIndex < 0) return previous;
+        return previous.map((line, index) => index === targetIndex
+          ? { ...line, as_of: item.as_of, citations: [...(line.citations ?? []), ...item.citations] } : line);
+      });
+    }
+    if (item.event === "run.completed") {
+      if (item.status === "CLARIFY") {
+        setLines(previous => {
+          const targetIndex = lastIndex(
+            previous,
+            line => line.run_id === runId && line.role === "assistant" && line.message_kind === "clarify",
+          );
+          return previous.map((line, index) => {
+            if (line.run_id !== runId) return line;
+            if (index === targetIndex) {
+              return {
+                ...line,
+                status: "CLARIFY",
+                abstain_reason: item.abstain_reason,
+                execution: "waiting_clarification",
+                steps: [...steps],
+                release_id: line.release_id ?? liveReleaseRef.current,
+              };
+            }
+            return { ...line, execution: "waiting_clarification" };
+          });
+        });
+      } else {
+        const assistantId = `${runId}:assistant`;
+        setLines(previous => previous.map(line => {
+          if (line.run_id !== runId) return line;
+          if (line.id === assistantId) {
+            return {
+              ...line,
+              status: item.status,
+              abstain_reason: item.abstain_reason,
+              execution: "completed",
+              steps: [...steps],
+              release_id: line.release_id ?? liveReleaseRef.current,
+            };
+          }
+          return { ...line, execution: "completed", clarify_expires_at: null };
+        }));
+      }
+    }
+  }
+
+  async function refreshConflict(destination: string, signal: AbortSignal, visible: () => boolean, text: string) {
+    if (!visible()) return;
+    try {
+      const rows = await chat.messages(user.login_session_id, destination, signal);
+      if (!visible()) return;
+      setLines(rows.map(row => ({ ...row, id: row.message_id })));
+      const running = runningQuestion(destination, rows);
+      if (running) void watchSaved(destination, running);
+    } catch (error) {
+      if (!visible() || !handleChatError(error)) return;
+    }
+    setIssue({ text, reload: true });
+  }
+
   async function submit(event: SubmitEvent<HTMLFormElement>) {
     event.preventDefault();
     const question = draft.trim();
     if (!question || busy || issue?.blocking) return;
+    if (pendingClarify && active && pendingClarify.clarification_id) {
+      const destination = active.conversation_id;
+      const runId = pendingClarify.run_id;
+      const clarifyId = pendingClarify.clarification_id;
+      const op: NonNullable<typeof operation.current> = {
+        controller: new AbortController(),
+        conversationId: destination,
+        runId,
+        phase: "sending",
+      };
+      if (operation.current) return;
+      operation.current = op;
+      const startRevision = revision.current;
+      const { signal } = op.controller;
+      const visible = () => operation.current === op && startRevision === revision.current && !signal.aborted &&
+        target.current === destination;
+      setIssue(undefined);
+      setSending(true);
+      pinnedToBottom.current = true;
+      setProgress("Đang gửi dữ kiện bổ sung…");
+      let accepted = false;
+      try {
+        const resumed = await chat.clarify(user.login_session_id, runId, clarifyId, question, signal);
+        if (signal.aborted) return;
+        accepted = true;
+        op.phase = "accepted";
+        setReply(undefined);
+        scrollPositions.current.delete(destination);
+        if (visible()) {
+          setLines(previous => [
+            ...previous.map(line => line.run_id === runId
+              ? { ...line, execution: "running" as const, clarify_expires_at: null } : line),
+            {
+              id: `${runId}:reply:${clarifyId}`,
+              run_id: runId,
+              role: "user",
+              message_kind: "clarification_reply",
+              clarification_id: clarifyId,
+              text: question,
+              status: null,
+              execution: "running",
+            },
+          ]);
+          setProgress("Đã gửi dữ kiện bổ sung. Đang tiếp tục lượt…");
+        }
+        const steps: chat.Stage[] = [];
+        const liveReleaseRef = { current: pendingClarify.release_id ?? undefined };
+        const next = await chat.follow(
+          user.login_session_id,
+          runId,
+          signal,
+          item => {
+            if (operation.current !== op || op.runId !== runId || signal.aborted) return;
+            op.phase = item.event === "run.completed" ? "completed" : "running";
+            if (!visible()) return;
+            applyStreamEvent(runId, liveReleaseRef, steps, item);
+          },
+          resumed.last_event_id,
+        );
+        if (next === "history" && visible()) await readResult(destination, runId, signal, visible);
+      } catch (error) {
+        if (signal.aborted) return;
+        const text = handleChatError(error);
+        if (!text) return;
+        op.phase = accepted ? "disconnected" : "unconfirmed";
+        if (!accepted && isConflict(error)) {
+          setReply(undefined);
+          await refreshConflict(destination, signal, visible, text);
+          return;
+        }
+        if (visible()) setIssue({ text, reload: true });
+      } finally {
+        if (operation.current === op) {
+          if (visible()) {
+            setProgress("");
+            inputRef.current?.focus();
+          }
+          operation.current = null;
+          setSending(false);
+          if (startRevision !== revision.current && target.current === destination
+            && normalizeHashPath(location.hash) === "/chat") {
+            const item = known.current.get(destination);
+            if (item) void open(item);
+          }
+        }
+      }
+      return;
+    }
     const op: NonNullable<typeof operation.current> = {
       controller: new AbortController(),
       creationKey: active ? undefined : crypto.randomUUID(),
@@ -815,65 +1103,24 @@ export function useChat(
       }
       if (visible()) setLines(previous => [
         ...previous.filter(line => line.run_id !== run_id),
-        { id: `${run_id}:user`, run_id, role: "user", text: question, status: null, execution: "completed" },
+        {
+          id: `${run_id}:user`,
+          run_id,
+          role: "user",
+          message_kind: "question",
+          text: question,
+          status: null,
+          execution: "completed",
+        },
       ]);
       if (target.current === destination) setProgress("Đã gửi câu hỏi. Đang chờ Trợ lý…");
       const steps: chat.Stage[] = [];
-      let liveReleaseId: string | null | undefined;
+      const liveReleaseRef: { current: string | null | undefined } = { current: undefined };
       const next = await chat.follow(user.login_session_id, run_id, signal, item => {
         if (operation.current !== op || op.runId !== run_id || signal.aborted) return;
         op.phase = item.event === "run.completed" ? "completed" : "running";
         if (!visible()) return;
-        if (item.event === "run.started") {
-          liveReleaseId = item.release_id ?? null;
-        }
-        if (item.event === "run.cancelled") {
-          setLines(previous => previous.map(line => line.run_id === run_id
-            ? {...line, execution:"cancelled"} : line));
-        }
-        if (item.event === "progress") {
-          steps.push(item.stage);
-          setProgress(`Đang ${stages[item.stage].toLowerCase()}…`);
-        }
-        if (item.event === "answer.delta") {
-          setProgress("");
-          setLines(previous => {
-            const assistantId = `${run_id}:assistant`;
-            const last = previous.at(-1);
-            if (last?.id === assistantId) {
-              return [...previous.slice(0, -1), { ...last, text: last.text + item.text }];
-            }
-            return [
-              ...previous,
-              {
-                id: assistantId,
-                run_id,
-                role: "assistant",
-                text: item.text,
-                status: null,
-                execution: "running",
-                release_id: liveReleaseId,
-              },
-            ];
-          });
-        }
-        if (item.event === "citations") {
-          const assistantId = `${run_id}:assistant`;
-          setLines(previous => previous.map(line => line.id === assistantId
-            ? { ...line, as_of: item.as_of, citations: [...(line.citations ?? []), ...item.citations] } : line));
-        }
-        if (item.event === "run.completed") {
-          const assistantId = `${run_id}:assistant`;
-          setLines(previous => previous.map(line => line.id === assistantId
-            ? {
-                ...line,
-                status: item.status,
-                abstain_reason: item.abstain_reason,
-                execution: "completed",
-                steps,
-                release_id: line.release_id ?? liveReleaseId,
-              } : line));
-        }
+        applyStreamEvent(run_id, liveReleaseRef, steps, item);
       });
       if (next === "history" && visible()) await readResult(destination, run_id, signal, visible);
     } catch (error) {
@@ -902,6 +1149,14 @@ export function useChat(
       const text = handleChatError(error);
       if (!text) return;
       const accepted = !!op.runId;
+      if (!accepted && destination && op.phase === "sending" && isConflict(error)) {
+        // The server rejected this POST. A missing receipt cannot resolve a waiting turn.
+        confirm(destination, requestKey, submissionRef);
+        drafts.current.set(destination, question);
+        if (visible()) setDraft(question);
+        await refreshConflict(destination, signal, visible, text);
+        return;
+      }
       op.phase = accepted ? "disconnected" : "unconfirmed";
       const pending = destination ?? creationKey;
       if (!accepted && pending) {
@@ -957,15 +1212,42 @@ export function useChat(
       }
     } : undefined;
 
+  const cancelWaiting = pendingClarify && active && !busy && !stopping
+    ? async () => {
+      const id = pendingClarify.run_id;
+      const conversationId = active.conversation_id;
+      setStopping(id);
+      const controller = new AbortController();
+      try {
+        await chat.cancel(user.login_session_id, id, controller.signal, pendingClarify.clarification_id ?? undefined);
+        setReply(previous => previous?.key === replyKey ? undefined : previous);
+        if (target.current !== conversationId) return;
+        void open(known.current.get(conversationId) ?? active);
+      } catch (error) {
+        if (target.current !== conversationId) return;
+        const text = handleChatError(error);
+        if (text && isConflict(error)) {
+          setReply(previous => previous?.key === replyKey ? undefined : previous);
+          await refreshConflict(conversationId, controller.signal, () => target.current === conversationId, text);
+          return;
+        }
+        if (text) setIssue({ text: readError(conversationId, text), reload: true });
+      } finally {
+        setStopping(undefined);
+      }
+    } : undefined;
+
   return {
     address: user.form_of_address === "Trung tính" ? "" : user.form_of_address,
     stop,
+    cancelWaiting,
     observedId: observed?.runId,
     unsent: !!active && unsent.current.has(active.conversation_id),
     list,
     listError,
     active,
     lines,
+    pendingClarify,
     draft,
     setDraft: editDraft,
     progress,
@@ -1034,6 +1316,7 @@ export function ChatMain({ controller }: { controller: ChatController }) {
   const {
     active,
     lines,
+    pendingClarify,
     draft,
     setDraft,
     progress,
@@ -1053,7 +1336,9 @@ export function ChatMain({ controller }: { controller: ChatController }) {
 
   function pairedQuestion(answer: Line) {
     if (!answer.run_id) return;
-    const pair = lines.filter(line => line.run_id === answer.run_id);
+    const pair = lines.filter(
+      line => line.run_id === answer.run_id && line.message_kind !== "clarify" && line.message_kind !== "clarification_reply",
+    );
     if (pair.length === 2 && pair[0].role === "user" && pair[1] === answer) return pair[0];
   }
 
@@ -1092,17 +1377,45 @@ export function ChatMain({ controller }: { controller: ChatController }) {
             <div className="measure">
               {controller.unsent && <p>Hội thoại đã tạo. Tab này chưa gửi câu hỏi đầu tiên.</p>}
               {active && !controller.unsent && !lines.length && !busy && <p>Hội thoại đã tạo, chưa có tin nhắn được xác nhận.</p>}
-              {lines.map(line => {
+              {lines.map((line, index) => {
+                const isLastOfRun = lastIndex(lines, item => item.run_id === line.run_id) === index;
+                const isActiveClarify = pendingClarify?.id === line.id;
                 const question = line.role === "assistant" ? pairedQuestion(line) : undefined;
                 return (
                 <article className={line.role} key={line.id}>
                   {line.role === "assistant" && <AssistantAuthor />}
                   <p>{line.text}</p>
+                  {line.role === "assistant" && line.message_kind === "clarify" && isActiveClarify && !!line.clarify_options?.length && (
+                    <div className="clarify-options" role="group" aria-label="Gợi ý bổ sung dữ kiện">
+                      {line.clarify_options.map(option => (
+                        <button
+                          type="button"
+                          key={option}
+                          disabled={busy}
+                          onClick={() => {
+                            setDraft(option);
+                            inputRef.current?.focus();
+                          }}
+                        >
+                          {option}
+                        </button>
+                      ))}
+                    </div>
+                  )}
                   {line.role === "assistant" && !!line.citations?.length && (
                     <CitationCards citations={line.citations} asOf={line.as_of} releaseId={line.release_id} />
                   )}
-                  {controller.observedId === line.run_id && line.execution === "running" &&
+                  {controller.observedId === line.run_id && line.execution === "running" && isLastOfRun &&
                     <small>Đang theo dõi lượt này.</small>}
+                  {line.role === "assistant" && line.message_kind === "clarify" && isActiveClarify && (
+                    <small className="status-note status-clarify">
+                      Đang chờ bổ sung dữ kiện
+                      {!!line.missing_facts?.length && ` · ${line.missing_facts.map(k => factLabels[k] ?? k).join(", ")}`}
+                    </small>
+                  )}
+                  {line.role === "assistant" && line.message_kind === "clarify" && !isActiveClarify && line.execution === "completed" && (
+                    <small className="status-note">Đã bổ sung dữ kiện</small>
+                  )}
                   {line.status === "PARTIAL" && line.role === "assistant" && (
                     <small className="status-note status-partial">
                       Trả lời một phần · {partialReasons[line.abstain_reason ?? ""] ?? "Còn nội dung chưa đủ căn cứ để kết luận"}
@@ -1120,15 +1433,18 @@ export function ChatMain({ controller }: { controller: ChatController }) {
                         : "Nguồn hoặc mô hình chưa sẵn sàng"}
                     </small>
                   )}
-                  {line.execution === "cancelled" && <small>Đã dừng lượt hỏi.</small>}
-                  {line.execution === "interrupted" && <small>Lượt hỏi bị gián đoạn khi hệ thống khởi động lại.</small>}
-                  {line.execution === "failed" && <small>Không thể hoàn tất lượt hỏi này.</small>}
-                  {line.role === "assistant" && line.execution === "completed" && (
+                  {isLastOfRun && line.execution === "expired" && (
+                    <small className="status-note">Hết hạn bổ sung dữ kiện. Hãy đặt câu hỏi mới.</small>
+                  )}
+                  {isLastOfRun && line.execution === "cancelled" && <small>Đã dừng lượt hỏi.</small>}
+                  {isLastOfRun && line.execution === "interrupted" && <small>Lượt hỏi bị gián đoạn khi hệ thống khởi động lại.</small>}
+                  {isLastOfRun && line.execution === "failed" && <small>Không thể hoàn tất lượt hỏi này.</small>}
+                  {line.role === "assistant" && (line.message_kind ?? "answer") === "answer" && line.execution === "completed" && (
                     <div className="answer-actions">
                       {!!line.steps?.length && (
                         <details>
                           <summary aria-label="Xem tiến trình" title="Xem tiến trình"><Activity /></summary>
-                          <ol>{line.steps.map((step, index) => <li key={index}>{stages[step]}</li>)}</ol>
+                          <ol>{line.steps.map((step, stepIndex) => <li key={stepIndex}>{stages[step]}</li>)}</ol>
                         </details>
                       )}
                       {line.as_of && (
@@ -1169,6 +1485,21 @@ export function ChatMain({ controller }: { controller: ChatController }) {
               )}
             </div>
           )}
+          {pendingClarify && !sending && (
+            <div className="clarify-banner" role="status">
+              <div className="clarify-banner-text">
+                <strong>Đang bổ sung dữ kiện cho lượt chờ</strong>
+                {!!pendingClarify.missing_facts?.length && (
+                  <span> · {pendingClarify.missing_facts.map(k => factLabels[k] ?? k).join(", ")}</span>
+                )}
+              </div>
+              {controller.cancelWaiting && (
+                <button type="button" className="clarify-cancel" onClick={() => void controller.cancelWaiting?.()}>
+                  Dừng lượt chờ
+                </button>
+              )}
+            </div>
+          )}
           <form onSubmit={event => {
             if (composingRef.current) event.preventDefault();
             else void submit(event);
@@ -1177,7 +1508,9 @@ export function ChatMain({ controller }: { controller: ChatController }) {
               ref={inputRef}
               rows={1}
               aria-label="Câu hỏi"
-              placeholder={controller.address ? "Nhập câu hỏi của " + controller.address + "…" : "Nhập câu hỏi…"}
+              placeholder={pendingClarify
+                ? "Nhập dữ kiện bổ sung cho Trợ lý…"
+                : (controller.address ? "Nhập câu hỏi của " + controller.address + "…" : "Nhập câu hỏi…")}
               readOnly={busy || blocked}
               value={draft}
               maxLength={chat.maxQuestion}
@@ -1209,12 +1542,16 @@ export function ChatMain({ controller }: { controller: ChatController }) {
                   <Square />
                 </button>
               ) : (
-                <button className="send" aria-label="Gửi câu hỏi" disabled={busy || !draft.trim() || blocked}
+                <button
+                  className="send"
+                  aria-label={pendingClarify ? "Gửi dữ kiện bổ sung" : "Gửi câu hỏi"}
+                  disabled={busy || !draft.trim() || blocked}
                   // A tap can blur the textarea before the click submits the form.
                   onPointerDown={() => { pressedDuringComposition.current = composingRef.current; }}
                   onClick={event => {
                     if (event.detail && pressedDuringComposition.current) event.preventDefault();
-                  }}>
+                  }}
+                >
                   <ArrowUp />
                 </button>
               )}

@@ -170,6 +170,10 @@
   color: var(--warning-ink);
   font-weight: var(--semibold);
 }
+.transcript small.status-clarify {
+  color: var(--ctu-blue);
+  font-weight: var(--semibold);
+}
 .transcript small.status-unavailable {
   color: var(--error);
 }
@@ -197,8 +201,65 @@
 }
 .assistant p,
 .assistant small,
-.citations-block {
+.citations-block,
+.clarify-options {
   margin-left: 31px;
+}
+.clarify-options {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  margin-top: var(--space-3);
+}
+.clarify-options button {
+  padding: 8px 14px;
+  font-size: var(--text-small);
+  color: var(--blue-strong);
+  background: var(--blue-soft);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-lg);
+  max-width: 100%;
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+.clarify-options button:not(:disabled):hover {
+  border-color: var(--ctu-blue);
+  background: var(--surface);
+}
+.clarify-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  flex-wrap: wrap;
+  margin-bottom: var(--space-2);
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-md);
+  background: var(--blue-soft);
+  font-size: var(--text-small);
+  color: var(--heading);
+}
+.clarify-banner-text {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.clarify-banner-text span {
+  color: var(--secondary);
+}
+.clarify-cancel {
+  flex: none;
+  padding: 6px 12px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--line);
+  background: var(--surface);
+  color: var(--secondary);
+  font-size: var(--text-xs);
+  font-weight: var(--semibold);
+}
+.clarify-cancel:hover {
+  border-color: var(--ctu-blue);
+  color: var(--heading);
 }
 .citations-block {
   margin-top: var(--space-3);
@@ -494,7 +555,8 @@
   .assistant p,
   .answer-actions,
   .assistant small,
-  .citations-block {
+  .citations-block,
+  .clarify-options {
     margin-left: 0;
   }
   .user p {
@@ -564,7 +626,9 @@
 }
 .shell-mobile .answer-actions button,
 .shell-mobile .answer-actions summary,
-.shell-mobile .citation-details summary {
+.shell-mobile .citation-details summary,
+.shell-mobile .clarify-options button,
+.shell-mobile .clarify-cancel {
   min-height: 44px;
   min-width: 44px;
   padding: var(--space-2) var(--space-3);
