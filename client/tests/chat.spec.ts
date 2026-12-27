@@ -26,10 +26,12 @@ test("Hỏi, nhận SSE và đọc lại đúng hội thoại", async ({ page, e
   await input(page).fill("Tôi được nghỉ phép bao nhiêu ngày?");
   await page.getByRole("button", { name: "Gửi câu hỏi" }).click();
   await expect(thread(page)).toContainText("chưa thể kiểm tra căn cứ");
-  const saved = await thread(page).innerText();
+  const saved = await thread(page).locator("article p").allTextContents();
   await page.reload();
   await expect(thread(page)).toContainText("chưa thể kiểm tra căn cứ");
-  expect(await thread(page).innerText()).toEqual(saved);
+  expect(await thread(page).locator("article p").allTextContents()).toEqual(saved);
+  await expect(thread(page).getByText(/Trả lời lúc/)).toHaveCount(2);
+  await expect(thread(page).getByText(/có thể đã thay đổi/)).toHaveCount(0);
   await page.screenshot({ path: "test-results/chat-desktop.png" });
   await page.getByRole("button", { name: "Hội thoại mới" }).click();
   await expect(thread(page)).toHaveCount(0);
@@ -93,6 +95,48 @@ test("20 · từng đơn vị được giao có đúng căn cứ và liên hệ 
   await expect(contacts).toHaveText(saved, { useInnerText: true });
   expect(await contacts.evaluate(node => node.scrollWidth <= node.clientWidth)).toBe(true);
   await contacts.screenshot({ path: "test-results/contact-mobile.png" });
+});
+
+test("22 · Mở lại giữ nguyên ngày trả lời và trích dẫn, chỉ cảnh báo khi Graph Release đổi", async ({ page, email }) => {
+  await openChat(page, email);
+  await input(page).fill("Nghỉ phép");
+  await input(page).press("Enter");
+  await expect(thread(page)).toContainText("chưa thể kiểm tra căn cứ");
+  const release = crypto.randomUUID();
+  let changed = false;
+  await page.route("**/conversations/*/messages", async route => {
+    const response = await route.fetch().catch(requestFailed);
+    const rows: Message[] = await response.json();
+    const answer = rows.at(-1)!;
+    answer.text = "Cần nộp hồ sơ trước năm ngày.";
+    answer.status = "ANSWERED";
+    answer.abstain_reason = null;
+    answer.release_id = release;
+    answer.release_changed = changed;
+    answer.release_activated_at = "2025-01-15T19:00:00Z";
+    answer.created_at = "2025-04-01T02:15:00Z";
+    answer.citations = [{
+      claim_id: "c1", unit_id: "u1", unit_path: "Điều 1", source_ref: "source-old",
+      document: { doc_id: "doc", number: "01/QĐ", title: "Quy định tiếp nhận hồ sơ", issuer: "Trường" },
+      version: { version_id: "v1", valid_from: "2025-01-01" },
+      quote: "Nộp hồ sơ trước 05 ngày.",
+      source: { fragment_id: "f1", page: 1, offset: 0, length: 24, sha256: "a".repeat(64) },
+    }];
+    await route.fulfill({ json: rows });
+  });
+  for (changed of [false, true]) {
+    await page.reload();
+    const log = thread(page);
+    await expect(log.locator("blockquote")).toHaveText("Nộp hồ sơ trước 05 ngày.");
+    await expect(log).toContainText("Cần nộp hồ sơ trước năm ngày.");
+    await expect(log).toContainText("ANSWERED");
+    await expect(log).toContainText("01/04/2025");
+    await expect(log).toContainText("09:15");
+    await expect(log).toContainText("16/01/2025");
+    await expect(log.getByText(new RegExp(release)).first()).toBeVisible();
+    await expect(log.getByText(/có thể đã thay đổi/)).toHaveCount(changed ? 1 : 0);
+    await expect(log).not.toContainText("đã có phiên bản mới");
+  }
 });
 
 async function reopenWithGuidance(page: Page, email: string, guidance: Message["contact_guidance"]) {

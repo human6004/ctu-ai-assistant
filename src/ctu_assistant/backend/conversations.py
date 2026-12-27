@@ -12,9 +12,10 @@ from weakref import WeakValueDictionary
 from zoneinfo import ZoneInfo
 
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
-from fastapi import APIRouter, Depends, Header, HTTPException, Request
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, Response
 from fastapi.sse import EventSourceResponse, ServerSentEvent
 from psycopg import DatabaseError
+from psycopg.rows import DictRow
 from psycopg.types.json import Jsonb
 from pydantic import BaseModel, ConfigDict, Field
 from starlette.concurrency import run_in_threadpool
@@ -45,7 +46,6 @@ logger = logging.getLogger("ctu.requests")
 Owner = Annotated[identity.UserProfile, Depends(identity.require_consent)]
 DEFAULT_TIMEZONE = "Asia/Ho_Chi_Minh"
 DEFAULT_CLARIFY_TIMEOUT = 300.0
-# ponytail: fixed P1 cap; cursor pagination arrives in Ticket 22 (history & export).
 CONVERSATIONS_LIMIT = 100
 MESSAGES_LIMIT = 200
 
@@ -115,6 +115,8 @@ class Outcome(BaseModel):
 
 class Message(Content, Outcome):
     needs_review: bool = False
+    release_changed: bool = False
+    release_activated_at: datetime | None = None
     message_id: UUID
     run_id: UUID
     role: Literal["user", "assistant"]
@@ -136,6 +138,10 @@ class RunInfo(Outcome):
     first_progress_ms: float | None
     first_content_ms: float | None
     duration_ms: float | None
+
+
+def title_context(user_id: UUID, conversation_id: UUID) -> bytes:
+    return f"{user_id}/{conversation_id}/title".encode()
 
 
 def message_context(
@@ -249,36 +255,152 @@ def reconcile(
     return Recorded(**row) if row else Unknown()
 
 
+class RenameConversation(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    title: str = Field(min_length=1, max_length=120)
+
+
+@router.patch("/conversations/{conversation_id}", operation_id="renameConversation")
+def rename(
+    request: Request, user: Owner, conversation_id: UUID, body: RenameConversation
+) -> Conversation:
+    pool: identity.Pool = request.app.state.pool
+    context = title_context(user.id, conversation_id)
+    title = seal(request.app.state.cipher, context, Content(text=body.title))
+    with pool.connection() as db:
+        row = db.execute(
+            """UPDATE app.conversations SET title=%s, updated_at=clock_timestamp()
+               WHERE user_id=%s AND conversation_id=%s RETURNING conversation_id, updated_at""",
+            (title, user.id, conversation_id),
+        ).fetchone()
+        if not row:
+            raise HTTPException(404, "Không tìm thấy hội thoại.")
+        identity.guard_write(db, user.id, user.login_session_id)
+        return Conversation(**row, title=body.title)
+
+
+class ConversationSearch(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    query: str = Field(max_length=2000)
+    cursor: str | None = Field(default=None, max_length=80)
+    limit: int = Field(default=CONVERSATIONS_LIMIT, ge=1, le=CONVERSATIONS_LIMIT, strict=True)
+
+
+@router.post("/conversations/search", operation_id="searchConversations")
+def search_conversations(
+    request: Request, response: Response, user: Owner, body: ConversationSearch
+) -> list[Conversation]:
+    return conversation_page(request, response, user, body.cursor, body.limit, body.query)
+
+
 @router.get("/conversations", operation_id="listConversations")
-def conversations(request: Request, user: Owner) -> list[Conversation]:
+def conversations(
+    request: Request,
+    response: Response,
+    user: Owner,
+    cursor: Annotated[str | None, Query(max_length=80)] = None,
+    limit: Annotated[int, Query(ge=1, le=CONVERSATIONS_LIMIT)] = CONVERSATIONS_LIMIT,
+) -> list[Conversation]:
+    return conversation_page(request, response, user, cursor, limit, "")
+
+
+def finish_history_read(
+    request: Request, user: Owner, expired: list[tuple[UUID, UUID | None]] | None = None
+) -> None:
+    pool: identity.Pool = request.app.state.pool
+    runs: Runs = request.app.state.runs
+    for run_id, release_id in expired or ():
+        runs.clear_expiry(run_id)
+        if release_id:
+            stop_idle(pool, request.state.request_id, release_id)
+    # A slow read can outlive its session. Check outside the export's frozen snapshot.
+    with pool.connection() as db:
+        if not identity.session_active(db, user.id, user.login_session_id):
+            raise HTTPException(401, "Phiên đăng nhập đã thay đổi.")
+
+
+def conversation_page(
+    request: Request, response: Response, user: Owner, cursor: str | None, limit: int, query: str
+) -> list[Conversation]:
     pool: identity.Pool = request.app.state.pool
     with pool.connection() as db:
-        rows = db.execute(
-            """SELECT c.conversation_id, c.updated_at, first.run_id, first.content
-               FROM app.conversations c LEFT JOIN LATERAL (
-                  SELECT r.run_id, m.content FROM app.runs r JOIN app.messages m USING (run_id)
-                  WHERE r.conversation_id=c.conversation_id AND m.role='user'
-                    AND m.message_kind='question'
-                  ORDER BY r.started_at, r.run_id LIMIT 1
-               ) first ON true WHERE c.user_id=%s
-               ORDER BY c.updated_at DESC, c.conversation_id LIMIT %s""",
-            (user.id, CONVERSATIONS_LIMIT),
-        )
-        result = []
-        for row in rows:
-            title = None
-            if row["content"]:
-                context = message_context(user.id, row["conversation_id"], row["run_id"], "user")
-                content = read(request.app.state.cipher, context, row["content"])
-                title = " ".join(content.text.split())[:64]
-            result.append(
-                Conversation(
-                    conversation_id=row["conversation_id"],
-                    updated_at=row["updated_at"],
-                    title=title,
-                )
+        items = read_conversations(db, request.app.state.cipher, user.id, cursor, limit, query)
+    finish_history_read(request, user)
+    if len(items) > limit:
+        items.pop()
+        # Freeze the sort key. Renaming the anchor between reads moves its updated_at.
+        last = items[-1]
+        response.headers["X-Next-Cursor"] = f"{last.conversation_id}~{last.updated_at.isoformat()}"
+    return items
+
+
+def read_conversations(
+    db: identity.DB,
+    cipher: AESGCM,
+    owner: UUID,
+    cursor: str | None,
+    limit: int | None,
+    query: str,
+    selected: UUID | None = None,
+) -> list[Conversation]:
+    needle = " ".join(query.split()).casefold()
+    before = None
+    anchor = None
+    if cursor is not None:
+        try:
+            key, stamp = cursor.split("~", 1)
+            anchor = UUID(key)
+            before = datetime.fromisoformat(stamp)
+            if before.tzinfo is None:
+                raise ValueError
+        except ValueError:
+            raise HTTPException(422, "Mốc phân trang không hợp lệ.") from None
+        check_owner(db, owner, anchor)
+    rows = db.execute(
+        """SELECT c.conversation_id, c.updated_at, c.title, first.run_id, first.content
+           FROM app.conversations c LEFT JOIN LATERAL (
+              SELECT r.run_id, m.content FROM app.runs r JOIN app.messages m USING (run_id)
+              WHERE r.conversation_id=c.conversation_id AND m.role='user'
+                AND m.message_kind='question'
+              ORDER BY r.started_at, r.run_id LIMIT 1
+           ) first ON c.title IS NULL WHERE c.user_id=%s
+           AND (%s::uuid IS NULL OR c.conversation_id=%s)
+           AND (%s::uuid IS NULL OR c.updated_at < %s
+                OR (c.updated_at = %s AND c.conversation_id > %s))
+           ORDER BY c.updated_at DESC, c.conversation_id LIMIT %s""",
+        (
+            owner,
+            selected,
+            selected,
+            anchor,
+            before,
+            before,
+            anchor,
+            None if needle or limit is None else limit + 1,
+        ),
+    )
+    result: list[Conversation] = []
+    for row in rows:
+        title = None
+        if row["title"]:
+            context = title_context(owner, row["conversation_id"])
+            title = read(cipher, context, row["title"]).text
+        elif row["content"]:
+            context = message_context(owner, row["conversation_id"], row["run_id"], "user")
+            content = read(cipher, context, row["content"])
+            title = " ".join(content.text.split())[:64]
+        if needle and needle not in " ".join((title or "Hội thoại trống").split()).casefold():
+            continue
+        result.append(
+            Conversation(
+                conversation_id=row["conversation_id"],
+                updated_at=row["updated_at"],
+                title=title,
             )
-        return result
+        )
+        if limit is not None and len(result) > limit:
+            break
+    return result
 
 
 def check_owner(db: identity.DB, user_id: UUID, conversation_id: UUID) -> None:
@@ -290,61 +412,134 @@ def check_owner(db: identity.DB, user_id: UUID, conversation_id: UUID) -> None:
 
 
 @router.get("/conversations/{conversation_id}/messages", operation_id="listMessages")
-def history(request: Request, user: Owner, conversation_id: UUID) -> list[Message]:
+def history(
+    request: Request,
+    response: Response,
+    user: Owner,
+    conversation_id: UUID,
+    cursor: UUID | None = None,
+    limit: Annotated[int, Query(ge=1, le=MESSAGES_LIMIT)] = MESSAGES_LIMIT,
+) -> list[Message]:
     pool: identity.Pool = request.app.state.pool
     runs: Runs = request.app.state.runs
     runs.reconcile_failed(user.id)
     with pool.connection() as db:
         check_owner(db, user.id, conversation_id)
+        anchor = None
+        if cursor:
+            anchor = db.execute(
+                """SELECT started_at, run_id, turn_seq FROM app.messages
+                   JOIN app.runs USING (run_id) JOIN app.conversations USING (conversation_id)
+                   WHERE user_id=%s AND conversation_id=%s AND message_id=%s""",
+                (user.id, conversation_id, cursor),
+            ).fetchone()
+            if not anchor:
+                raise HTTPException(404, "Không tìm thấy tin nhắn.")
         expired = registry.expire_clarifications(db, conversation_id=conversation_id)
-        rows = db.execute(
-            """SELECT message_id, run_id, role, message_kind, clarification_id, turn_seq, content,
-                      created_at, execution, status, abstain_reason, model_profile, as_of,
-                      release_id, policy_version, clarify_expires_at,
-                      role='assistant' AND EXISTS (
-                          SELECT 1 FROM app.build_jobs j WHERE j.release_id=latest.release_id
-                          AND j.staging @> '{"needs_review":true}'
-                      ) AS needs_review
-               FROM (SELECT m.message_id, m.run_id, m.role, m.message_kind, m.clarification_id,
-                            m.turn_seq, m.content, m.created_at, r.execution,
-                            CASE WHEN m.message_kind='clarify' THEN 'CLARIFY'
-                                 ELSE r.status END AS status,
-                            CASE WHEN m.message_kind='clarify' THEN 'missing_fact'
-                                 ELSE r.abstain_reason END AS abstain_reason,
-                            r.model_profile, r.as_of, r.release_id, r.policy_version,
-                            CASE WHEN m.message_kind='clarify'
-                                      AND r.execution='waiting_clarification'
-                                      AND r.clarify_event_id=m.clarification_id
-                                 THEN r.clarify_expires_at ELSE NULL END AS clarify_expires_at,
-                            r.started_at
-                     FROM app.messages m JOIN app.runs r USING (run_id)
-                     JOIN app.conversations c USING (conversation_id)
-                     WHERE c.user_id=%s AND c.conversation_id=%s
-                     AND (m.role='user' OR m.message_kind='clarify' OR r.execution='completed')
-                     ORDER BY r.started_at DESC, r.run_id DESC, m.turn_seq DESC
-                     LIMIT %s) latest
-               ORDER BY started_at, run_id, turn_seq""",
-            (user.id, conversation_id, MESSAGES_LIMIT),
-        )
-        messages = []
-        for row in rows:
-            turn_seq = row.pop("turn_seq")
-            context = message_context(
-                user.id,
-                conversation_id,
-                row["run_id"],
-                row["role"],
-                turn_seq=turn_seq,
-                message_kind=row["message_kind"],
-                clarification_id=row["clarification_id"],
-            )
-            content = read(request.app.state.cipher, context, row.pop("content"))
-            messages.append(Message(**row, **content.model_dump()))
-    for run_id, release_id in expired:
-        runs.clear_expiry(run_id)
-        if release_id:
-            stop_idle(pool, request.state.request_id, release_id)
+        messages = read_messages(
+            db, request.app.state.cipher, user.id, conversation_id, anchor, limit + 1
+        ).get(conversation_id, [])
+        if len(messages) > limit:
+            messages.pop(0)
+            response.headers["X-Next-Cursor"] = str(messages[0].message_id)
+    finish_history_read(request, user, expired)
     return messages
+
+
+def read_messages(
+    db: identity.DB,
+    cipher: AESGCM,
+    owner: UUID,
+    conversation_id: UUID | None,
+    anchor: DictRow | None = None,
+    limit: int | None = None,
+) -> dict[UUID, list[Message]]:
+    rows = db.execute(
+        """SELECT latest.*,
+                  role='assistant' AND coalesce(j.staging @> '{"needs_review":true}', false)
+                      AS needs_review,
+                  role='assistant' AND coalesce(latest.release_id <> s.active_release, false)
+                      AS release_changed,
+                  j.staging #>> '{history,0,at}' AS release_activated_at
+           FROM (SELECT c.conversation_id, m.message_id, m.run_id, m.role, m.message_kind, m.clarification_id,
+                        m.turn_seq, m.content, m.created_at, r.execution,
+                        CASE WHEN m.message_kind='clarify' THEN 'CLARIFY'
+                             ELSE r.status END AS status,
+                        CASE WHEN m.message_kind='clarify' THEN 'missing_fact'
+                             ELSE r.abstain_reason END AS abstain_reason,
+                        r.model_profile, r.as_of, r.release_id, r.policy_version,
+                        CASE WHEN m.message_kind='clarify'
+                                  AND r.execution='waiting_clarification'
+                                  AND r.clarify_event_id=m.clarification_id
+                             THEN r.clarify_expires_at ELSE NULL END AS clarify_expires_at,
+                        r.started_at
+                 FROM app.messages m JOIN app.runs r USING (run_id)
+                 JOIN app.conversations c USING (conversation_id)
+                 WHERE c.user_id=%s AND (%s::uuid IS NULL OR c.conversation_id=%s)
+                 AND (%s OR (r.started_at, r.run_id, m.turn_seq) < (%s,%s,%s))
+                 AND (m.role='user' OR m.message_kind='clarify' OR r.execution='completed')
+                 ORDER BY r.started_at DESC, r.run_id DESC, m.turn_seq DESC
+                 LIMIT %s) latest
+           LEFT JOIN app.build_jobs j ON j.release_id=latest.release_id
+           LEFT JOIN app.build_settings s ON s.singleton
+           ORDER BY started_at, run_id, turn_seq""",
+        (
+            owner,
+            conversation_id,
+            conversation_id,
+            anchor is None,
+            anchor and anchor["started_at"],
+            anchor and anchor["run_id"],
+            anchor and anchor["turn_seq"],
+            limit,
+        ),
+    )
+    messages: dict[UUID, list[Message]] = {}
+    for row in rows:
+        cid = row.pop("conversation_id")
+        turn_seq = row.pop("turn_seq")
+        context = message_context(
+            owner,
+            cid,
+            row["run_id"],
+            row["role"],
+            turn_seq=turn_seq,
+            message_kind=row["message_kind"],
+            clarification_id=row["clarification_id"],
+        )
+        content = read(cipher, context, row.pop("content"))
+        messages.setdefault(cid, []).append(Message(**row, **content.model_dump()))
+    return messages
+
+
+class ConversationExport(Conversation):
+    messages: list[Message]
+
+
+@router.get("/me/conversations/export", operation_id="exportConversations")
+def export_conversations(
+    request: Request, response: Response, user: Owner, conversation_id: UUID | None = None
+) -> list[ConversationExport]:
+    pool: identity.Pool = request.app.state.pool
+    runs: Runs = request.app.state.runs
+    runs.reconcile_failed(user.id)
+    cipher = request.app.state.cipher
+    with pool.connection() as db:
+        expired = registry.expire_clarifications(
+            db, conversation_id=conversation_id, user_id=user.id
+        )
+        db.commit()
+        db.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
+        items = read_conversations(db, cipher, user.id, None, None, "", conversation_id)
+        if conversation_id and not items:
+            raise HTTPException(404, "Không tìm thấy hội thoại.")
+        messages = read_messages(db, cipher, user.id, conversation_id)
+    finish_history_read(request, user, expired)
+    response.headers["Content-Disposition"] = 'attachment; filename="conversations.json"'
+    return [
+        ConversationExport(**item.model_dump(), messages=messages.get(item.conversation_id, []))
+        for item in items
+    ]
 
 
 def record_question(

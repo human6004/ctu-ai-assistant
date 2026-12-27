@@ -876,6 +876,7 @@ test.describe("Mobile · Giao diện cảm ứng và năm nhóm UI", () => {
     await search.tap();
     await search.fill("Không khớp");
     await page.getByRole("button", { name: "Bỏ lọc" }).tap();
+    expect(previewWrites.splice(0)).toEqual(["POST https://localhost:9443/api/v1/conversations/search"]);
     await expect(page.getByRole("button", { name: /Trợ lý làm được gì/ })).toBeVisible();
     for (const name of ["Đổi tên", "Xuất", "Xóa"]) {
       const opener = page.getByRole("button", { name, exact: true });

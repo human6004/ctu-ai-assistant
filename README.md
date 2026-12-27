@@ -60,11 +60,13 @@ Sau khi chạy lệnh trên, đăng nhập và đồng ý xử lý dữ liệu �
 - Mất 201 hoặc 202 thì chọn **Tải lại hội thoại** để đối soát. Nếu chưa chắc chắn, thử đọc lại. Không tự gửi lại. Khi biết hội thoại, gửi lại thủ công cùng câu chưa xác nhận trong phiên này dùng lại khóa. F5 trong cùng lần đăng nhập cho phép nhận lại khóa giải mã sau xác thực. Nếu không ghi được bản mã đối soát vào IndexedDB thì Web báo chưa gửi. Kiểm tra kết nối và quyền lưu, sau đó nhấn Gửi. Vẫn có thể đọc lịch sử khi đủ quyền.
 - Nội dung tin nhắn được mã hóa ở tầng ứng dụng. Giữ riêng khóa `.secrets/message_key` do script tạo và bảo quản cùng thông tin khôi phục môi trường. Mất hoặc thay khóa sẽ khiến lịch sử cũ không thể giải mã.
 - Khi thử lại POST hỏi đáp sau 401, Web giữ khóa xoay phiên và giới hạn lần thử đó ở 10 giây để tab khác có thể tiếp tục. Hết hạn không chứng minh giao dịch thất bại. Nếu chưa biết kết quả tạo hoặc gửi, dùng GET đối soát. Mốc này độc lập với hạn chờ hàng đợi.
-- Cấu hình thử nghiệm PROPOSED gồm 2.000 ký tự mỗi câu, một worker API, `SSE_HEARTBEAT_SECONDS` mặc định 5 giây im lặng, `SSE_KEEP_SECONDS` mặc định 30 giây giữ sự kiện tạm sau khi kết thúc, `MODEL_TIMEOUT_SECONDS` mặc định 30 giây và `APP_TIMEZONE` mặc định `Asia/Ho_Chi_Minh`. Không lưu bản ghi SSE lâu dài và không giữ heartbeat trong bộ đệm phát lại. Danh sách hội thoại và tin nhắn giới hạn tạm ở 100/200 mục trước khi bổ sung phân trang cursor. Tiến trình có thể trôi qua rất nhanh khi dùng mẫu cố định.
+- Cấu hình thử nghiệm PROPOSED gồm 2.000 ký tự mỗi câu, một worker API, `SSE_HEARTBEAT_SECONDS` mặc định 5 giây im lặng, `SSE_KEEP_SECONDS` mặc định 30 giây giữ sự kiện tạm sau khi kết thúc, `MODEL_TIMEOUT_SECONDS` mặc định 30 giây và `APP_TIMEZONE` mặc định `Asia/Ho_Chi_Minh`. Không lưu bản ghi SSE lâu dài và không giữ heartbeat trong bộ đệm phát lại. Tiến trình có thể trôi qua rất nhanh khi dùng mẫu cố định.
 
 ## Giao diện USER trên Web
 
-[Ticket 52](.scratch/ctu-ai-assistant-mvp/issues/52-ui-user.md) dùng lại Hỏi đáp, Lịch sử và Tài khoản của 01–02 trong khung 51. Lịch sử lọc theo tiêu đề trong danh sách của tài khoản đang đăng nhập. Dưới câu trả lời, chọn biểu tượng tiến trình để xem các bước SSE đã nhận trong phiên. Khi mở bản lưu, chọn biểu tượng lịch để xem ngày xét.
+[Ticket 52](.scratch/ctu-ai-assistant-mvp/issues/52-ui-user.md) dùng lại Hỏi đáp, Lịch sử và Tài khoản của 01–02 trong khung 51. Dưới câu trả lời, chọn biểu tượng tiến trình để xem các bước SSE đã nhận trong phiên. Khi mở bản lưu, chọn biểu tượng lịch để xem ngày xét.
+
+[Ticket 22](.scratch/ctu-ai-assistant-mvp/issues/22-lich-su-va-xuat-hoi-thoai.md) nối **Lịch sử** với API. Tìm theo tiêu đề trên toàn bộ hội thoại của mình, đổi tên hoặc tải JSON từng hội thoại tại dòng tương ứng. Trong **Tài khoản**, chọn **Xem lịch sử hội thoại** hoặc **Xuất toàn bộ lịch sử**. Tệp JSON chứa nội dung riêng tư ở dạng đọc được. Khi mở lại, câu trả lời giữ trích dẫn gốc và có cảnh báo nếu Graph Release hiện hành khác bản đã dùng. [Hợp đồng phân trang và xuất](docs/API_DESIGN.md#lịch-sử-hội-thoại-ticket-22).
 
 **Xem trước khi phát triển.** Vite dev và `deploy/test-web.ps1` bật sẵn bản mẫu. Dùng `deploy/test-web.ps1` để kiểm thử trên project Compose riêng. Giữ mặc định `VITE_UI_PREVIEW=0` khi chạy thật.
 
@@ -87,7 +89,7 @@ Dùng hồ sơ trình duyệt thử riêng và tài khoản ADMIN thử. Với c
 - Dừng bằng `docker compose -f deploy/compose.yaml down` trong cửa sổ PowerShell đó rồi đóng cửa sổ. Bản chạy thường dùng cổng 8443 và build mặc định `VITE_UI_PREVIEW=0`. Tham số URL không bật được fixture trong bản này.
 
 - Trong **Tra cứu văn bản**, chọn 01/QĐ-MẪU và so sánh 30/06/2025 với 01/07/2025. **Xem trích dẫn mẫu** mở một hội thoại minh họa riêng. Nguồn thật chưa kết nối.
-- Thao tác đổi tên, xuất, xóa lịch sử, báo sai, sửa thông tin công tác, xưng hô và xóa bộ nhớ chỉ cho xem trước. Đăng nhập, gửi câu hỏi, đổi mật khẩu và đăng xuất vẫn dùng API thật. Nút Dừng khả dụng khi xác định được lượt đang xử lý.
+- Các thao tác trong khung **Dữ liệu mẫu** chỉ cho xem trước. Đăng nhập, gửi câu hỏi, đổi mật khẩu, đăng xuất, đổi tên và xuất hội thoại ngoài khung mẫu dùng API thật. Nút Dừng khả dụng khi xác định được lượt đang xử lý.
 
 ## Kiểm thử ticket 01
 

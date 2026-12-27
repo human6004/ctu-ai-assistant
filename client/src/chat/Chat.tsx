@@ -10,7 +10,7 @@ import { StateView } from "../app/StateView";
 import { uiPreview } from "../app/preview";
 import { formatDate } from "../app/date";
 import { conversationHint, matchConversation, normalizeHashPath, rememberConversation } from "../app/navigation";
-import { AssistantAuthor, CitationCards, ContactGuidance, SampleCitationLink } from "./AnswerParts";
+import { AnswerOrigin, AssistantAuthor, CitationCards, ContactGuidance, SampleCitationLink } from "./AnswerParts";
 import { FeedbackDialog } from "./FeedbackDialog";
 import * as chat from "../transport/chat";
 import { fingerprint } from "../transport/sessionVault";
@@ -59,7 +59,10 @@ type Line = Pick<chat.Message, "role" | "text" | "status" | "execution" | "run_i
   & Partial<Pick<
     chat.Message,
     | "question_standalone"
+    | "created_at"
     | "release_id"
+    | "release_activated_at"
+    | "release_changed"
     | "as_of"
     | "abstain_reason"
     | "claims"
@@ -109,6 +112,7 @@ function isConflict(error: unknown) {
 }
 
 export type ChatController = {
+  sessionId: string;
   address: string;
   list: chat.Conversation[];
   listError?: string;
@@ -131,6 +135,7 @@ export type ChatController = {
   inputRef: RefObject<HTMLTextAreaElement | null>;
   transcriptRef: RefObject<HTMLDivElement | null>;
   open: (selected?: chat.Conversation, reconcile?: boolean) => Promise<void>;
+  rename: (id: string, title: string) => Promise<string | undefined>;
   startNew: () => void;
   submit: (event: SubmitEvent<HTMLFormElement>) => Promise<void>;
 };
@@ -170,6 +175,8 @@ export function useChat(
   const revision = useRef(0);
   const target = useRef<string | null>(null);
   const known = useRef(new Map<string, chat.Conversation>());
+  const [renaming, setRenaming] = useState(false);
+  const pendingRename = useRef<Promise<chat.Conversation> | null>(null);
   const [vault] = useState(() => storageFor(user.login_session_id));
   // Destination → request key → digest. A digest is never a credential or a receipt.
   const uncertain = useRef(new Map<string, Map<string, string>>());
@@ -415,6 +422,26 @@ export function useChat(
     else return error instanceof Error ? error.message : "Không thể kết nối.";
   }
 
+  async function rename(id: string, title: string) {
+    // Keep the write lock when History unmounts during navigation.
+    if (pendingRename.current) return "Đang lưu tên hội thoại.";
+    const pending = chat.renameConversation(user.login_session_id, id, title);
+    pendingRename.current = pending;
+    setRenaming(true);
+    try {
+      const item = await pending;
+      if (pendingRename.current !== pending) return;
+      known.current.set(id, item);
+      setActive(previous => previous?.conversation_id === id ? item : previous);
+      setList(previous => [item, ...previous.filter(other => other.conversation_id !== id)]);
+    } catch (error) {
+      if (pendingRename.current === pending) return handleChatError(error);
+    } finally {
+      pendingRename.current = null;
+      setRenaming(false);
+    }
+  }
+
   async function refreshList(signal: AbortSignal, blockChat = false) {
     // Supersede only by a newer list read, not by a pending POST or a receipt lookup.
     if (listRead.current?.signal !== signal) listRead.current?.abort();
@@ -429,6 +456,7 @@ export function useChat(
       });
       for (const item of items) known.current.set(item.conversation_id, item);
       setList(items);
+      setActive(previous => items.find(item => item.conversation_id === previous?.conversation_id) ?? previous);
       return items;
     } catch (error) {
       if (signal.aborted) return;
@@ -630,11 +658,14 @@ export function useChat(
   }
 
   useEffect(() => {
+    // Read after an in-flight write settles, including a direct visit to History.
+    if (renaming || (view === "history" && (sending || listError))) return;
     if (view && !chatInitialized.current) void open();
-  }, [view, user.login_session_id]);
+    else if (view === "history") refreshRecents();
+  }, [view, user.login_session_id, sending, renaming]);
 
   useEffect(() => {
-    if (view !== "chat") return;
+    if (view !== "chat" || renaming) return;
     function restore(event?: PopStateEvent) {
       if (normalizeHashPath(window.location.hash) !== "/chat") return;
       // Returning by menu creates a fresh Chat entry. Other routes never carry this link.
@@ -690,7 +721,7 @@ export function useChat(
     if (!loading && (!current.current || current.current.signal.aborted)) restore();
     window.addEventListener("popstate", restore);
     return () => window.removeEventListener("popstate", restore);
-  }, [view, loading, sending, active, list, listError, issue]);
+  }, [view, loading, sending, renaming, active, list, listError, issue]);
 
   useEffect(() => () => {
     current.current?.abort();
@@ -700,6 +731,7 @@ export function useChat(
     observer.current?.abort();
     operation.current = null;
     known.current.clear();
+    pendingRename.current = null;
     uncertain.current.clear();
     unsent.current.clear();
     markers.current.clear();
@@ -717,7 +749,7 @@ export function useChat(
   const pendingClarify = activeClarification(lines);
   const replyKey = pendingClarify && `${pendingClarify.run_id}:${pendingClarify.clarification_id}`;
   const draft = replyKey ? (reply?.key === replyKey ? reply.text : "") : questionDraft;
-  const busy = loading || sending || !!observed;
+  const busy = loading || sending || !!observed || renaming;
   const blocked = Boolean(issue?.blocking);
   const empty = !active && !busy && !lines.length && !blocked;
 
@@ -1240,6 +1272,7 @@ export function useChat(
     } : undefined;
 
   return {
+    sessionId: user.login_session_id,
     address: user.form_of_address === "Trung tính" ? "" : user.form_of_address,
     stop,
     cancelWaiting,
@@ -1262,6 +1295,7 @@ export function useChat(
     inputRef,
     transcriptRef,
     open,
+    rename,
     startNew,
     submit,
   };
@@ -1386,6 +1420,7 @@ export function ChatMain({ controller }: { controller: ChatController }) {
                 return (
                 <article className={line.role} key={line.id}>
                   {line.role === "assistant" && <AssistantAuthor />}
+                  {line.role === "assistant" && line.created_at && <AnswerOrigin answer={line} />}
                   <p>{line.text}</p>
                   {line.role === "assistant" && line.message_kind === "clarify" && isActiveClarify && !!line.clarify_options?.length && (
                     <div className="clarify-options" role="group" aria-label="Gợi ý bổ sung dữ kiện">

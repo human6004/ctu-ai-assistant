@@ -8,6 +8,29 @@ export function AssistantAuthor() {
   return <div className="author"><Stars />CTU AI Assistant</div>;
 }
 
+const localDate = new Intl.DateTimeFormat("vi-VN", {
+  timeZone: "Asia/Ho_Chi_Minh", day: "2-digit", month: "2-digit", year: "numeric",
+});
+const localTime = new Intl.DateTimeFormat("vi-VN", {
+  timeZone: "Asia/Ho_Chi_Minh", hour: "2-digit", minute: "2-digit",
+});
+
+export function AnswerOrigin({ answer }: { answer: Partial<Message> }) {
+  if (!answer.created_at) return null;
+  const sent = new Date(answer.created_at);
+  return <>
+    <small>
+      Trả lời lúc <time dateTime={answer.created_at}>{localTime.format(sent)} ngày {localDate.format(sent)}</time>
+      {answer.status && ` · ${answer.status}`}
+      {answer.release_id && <><br />Graph Release · {answer.release_id}</>}
+      {answer.release_activated_at && ` · Dữ liệu ngày ${localDate.format(new Date(answer.release_activated_at))}`}
+    </small>
+    {answer.release_changed && <small className="status-partial">
+      Hệ thống đang dùng phiên bản khác. Dữ liệu của câu trả lời này có thể đã thay đổi.
+    </small>}
+  </>;
+}
+
 export function SampleCitationLink({ navigate }: { navigate?: (path: string) => void }) {
   return (
     <a className="user-link" href={`#${citationPath}`} onClick={event => {

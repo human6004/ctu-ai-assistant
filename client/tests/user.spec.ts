@@ -1,5 +1,6 @@
 import { expect, type Page } from "@playwright/test";
 import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
 import { requestFailed, enterAccount, enterAndAccept, provision, signInAndAccept, test } from "./browser";
 
 // Check the selected ID against actual message requests, without requiring
@@ -465,7 +466,7 @@ for (const { timing, early, reloadHistory } of [
     if (!early) {
       const results = page.getByRole("main").getByRole("listitem");
       await expect(results).toHaveText([/Nghỉ phép/, /Xin chào/]);
-      await expect(results.first().getByRole("button")).toBeEnabled();
+      await expect(results.first().getByRole("button", { name: /^Nghỉ phép/ })).toBeEnabled();
       if (reloadHistory) {
         await reloadWithoutKey(page);
         await expect(results).toHaveText([/Nghỉ phép/, /Xin chào/]);
@@ -943,9 +944,9 @@ test("Tìm tiêu đề nhiều khoảng trắng và xuống dòng nhất quán t
     for (const query of ["Nghỉ phép", "  NGHỈ   PHÉP  "]) {
       await search.fill(query);
       await expect(main.getByRole("listitem")).toHaveCount(1);
-      await expect(main.getByRole("listitem").getByRole("button")).toHaveAccessibleName(/^Nghỉ phép \d/);
+      await expect(main.getByRole("listitem").getByRole("button", {name: /^Nghỉ phép \d/})).toBeVisible();
     }
-    expect(requests).toEqual([]);
+    expect(requests).toEqual(Array(2).fill("POST /api/v1/conversations/search"));
   }
 });
 
@@ -1095,7 +1096,227 @@ test("Hội thoại mới không xóa lỗi tải danh sách, thử lại khôi 
   expect(requests).toEqual(["GET /api/v1/conversations"]);
 });
 
-test("Lịch sử lọc tiêu đề cục bộ, mở đúng hội thoại của mình cả sau tải lại", async ({ page }) => {
+async function onePerPage(page: Page, pattern: string) {
+  await page.route(pattern, async route => {
+    const url = new URL(route.request().url());
+    url.searchParams.set("limit", "1");
+    const response = await route.fetch({ url: url.href }).catch(requestFailed);
+    await route.fulfill({ response });
+  });
+}
+
+test("22 · Lịch sử nối hai trang cắt giữa câu hỏi và câu trả lời cho phản hồi", async ({ page }) => {
+  await openUser(page);
+  await ask(page, "Trợ lý làm được gì?", "Đại học Cần Thơ");
+  const id = await selectedConversation(page);
+  await page.getByRole("button", { name: "Hội thoại mới" }).click();
+  await ask(page, "Nghỉ phép", "chưa thể kiểm tra căn cứ");
+  await go(page, "Lịch sử");
+  await onePerPage(page, `**/conversations/${id}/messages*`);
+  await page.getByRole("main").getByRole("button", { name: /Trợ lý làm được gì/ }).click();
+  await expect(page.getByRole("log").getByRole("article")).toHaveText([/Trợ lý làm được gì/, /Đại học Cần Thơ/]);
+  await page.getByRole("button", { name: "Báo sai" }).click();
+  const dialog = page.getByRole("dialog", { name: /phản hồi/i });
+  await expect(dialog).toContainText("Trợ lý làm được gì?");
+  await expect(dialog).toContainText("Đại học Cần Thơ");
+  await expect(dialog).not.toContainText("Nghỉ phép");
+});
+
+test("22 · Mở Lịch sử thấy hội thoại mới của cùng tài khoản ở tab khác", async ({ page, context }) => {
+  await openUser(page);
+  await go(page, "Tài khoản");
+  const peer = await context.newPage();
+  await peer.goto("/#/chat");
+  await ask(peer, "Xin chào", "Đại học Cần Thơ");
+  await page.getByRole("link", { name: "Xem lịch sử hội thoại" }).click();
+  const row = page.getByRole("main").getByRole("listitem");
+  await expect(row).toContainText("Xin chào");
+  await go(page, "Hỏi đáp");
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  let ready!: () => void;
+  const fetched = new Promise<void>(resolve => { ready = resolve; });
+  await page.route("**/api/v1/conversations", async route => {
+    const response = await route.fetch().catch(requestFailed);
+    ready();
+    await gate;
+    await route.fulfill({ response });
+  }, { times: 1 });
+  await go(page, "Lịch sử");
+  await fetched;
+  await go(page, "Tài khoản");
+  await go(peer, "Lịch sử");
+  await peer.getByRole("button", { name: "Đổi tên hội thoại" }).click();
+  await peer.getByLabel("Tên mới").fill("Hồ sơ học tập");
+  await peer.getByRole("button", { name: "Lưu tên" }).click();
+  await expect(peer.getByRole("listitem")).toContainText("Hồ sơ học tập");
+  await go(page, "Lịch sử");
+  try {
+    await expect(row).toContainText("Hồ sơ học tập");
+  } finally {
+    release();
+  }
+});
+
+test("22 · Đọc lại sau khi nhận xong SSE nếu đã mở Lịch sử lúc chờ", async ({ page, context }) => {
+  await openUser(page);
+  const peer = await context.newPage();
+  await peer.goto("/#/chat");
+  await ask(peer, "Nghỉ phép", "chưa thể kiểm tra căn cứ");
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  await page.route("**/runs/*/events", async route => {
+    const response = await route.fetch().catch(requestFailed);
+    await gate;
+    await route.fulfill({ response });
+  }, { times: 1 });
+  const pending = page.waitForRequest("**/runs/*/events");
+  const input = page.getByRole("textbox", { name: "Câu hỏi" });
+  await input.fill("Xin chào");
+  await input.press("Enter");
+  await pending;
+  await go(page, "Lịch sử");
+  await expect(page.getByRole("heading", { name: "Hội thoại của tôi" })).toBeVisible();
+  release();
+  await expect(page.getByRole("main").getByRole("listitem")).toHaveText([/Xin chào/, /Nghỉ phép/]);
+});
+
+test("22 · Từ Tài khoản mở hội thoại ở trang sau, không lẫn câu trả lời của trang đầu", async ({ page }) => {
+  await openUser(page);
+  await ask(page, "Xin chào", "Đại học Cần Thơ");
+  await page.getByRole("button", { name: "Hội thoại mới" }).click();
+  await ask(page, "Nghỉ phép", "chưa thể kiểm tra căn cứ");
+  await go(page, "Tài khoản");
+  await onePerPage(page, "**/api/v1/conversations*");
+  const loaded = page.waitForResponse(/\/conversations\?cursor=/, { timeout: 5000 });
+  await page.getByRole("link", { name: "Xem lịch sử hội thoại" }).click();
+  await loaded;
+  const main = page.getByRole("main");
+  await expect(main.getByRole("listitem")).toHaveCount(2);
+  await main.getByRole("button", { name: /Xin chào/ }).click();
+  await expect(page.getByRole("log")).toContainText("Đại học Cần Thơ");
+  await expect(page.getByRole("log")).not.toContainText("Nghỉ phép");
+});
+
+test("22 · Đổi tên hội thoại đã chọn, giữ tên khi hỏi tiếp và tải lại", async ({ page }) => {
+  await openUser(page);
+  await ask(page, "Xin chào", "Đại học Cần Thơ");
+  await go(page, "Lịch sử");
+  const row = page.getByRole("main").getByRole("listitem");
+  await expect(row.getByRole("button", { name: "Đổi tên hội thoại" })).toBeVisible();
+  await row.getByRole("button", { name: "Đổi tên hội thoại" }).click();
+  const title = row.getByLabel("Tên mới");
+  await title.fill("  ");
+  await expect(row.getByRole("button", { name: "Lưu tên" })).toBeDisabled();
+  await title.fill("Quy chế 2025");
+  await page.screenshot({ path: "test-results/history-rename.png" });
+  await title.press("Enter");
+  await expect(row.getByRole("button", { name: /Quy chế 2025/ })).toBeVisible();
+  await go(page, "Hỏi đáp");
+  await ask(page, "Nghỉ phép", "chưa thể kiểm tra căn cứ");
+  await expect(page.getByRole("button", { name: "Quy chế 2025" })).toBeVisible();
+  await go(page, "Lịch sử");
+  await page.reload();
+  await row.getByRole("button", { name: /Quy chế 2025/ }).click();
+  await expect(page.getByRole("log")).toContainText("Xin chào");
+  await expect(page.getByRole("log")).toContainText("Nghỉ phép");
+});
+
+test("22 · Đổi tên đang chờ không bị gửi vượt khi rời rồi mở lại Lịch sử", async ({ page }) => {
+  await openUser(page);
+  await ask(page, "Xin chào", "Đại học Cần Thơ");
+  await go(page, "Lịch sử");
+  await page.reload();
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  let ready!: () => void;
+  const first = new Promise<void>(resolve => { ready = resolve; });
+  await page.route("**/api/v1/conversations/*", async route => {
+    ready();
+    await gate;
+    await route.continue();
+  }, { times: 1 });
+  async function rename(title: string) {
+    await page.getByRole("button", { name: "Đổi tên hội thoại" }).click();
+    await page.getByLabel("Tên mới").fill(title);
+    await page.getByRole("button", { name: "Lưu tên" }).click();
+  }
+  await rename("Tên cũ");
+  await first;
+  await go(page, "Tài khoản");
+  const requests = trackApi(page);
+  await go(page, "Hỏi đáp");
+  await go(page, "Lịch sử");
+  try {
+    await expect(page.getByRole("button", { name: "Đổi tên hội thoại" })).toBeDisabled();
+    await expect(page.getByRole("searchbox")).toBeDisabled();
+    expect(requests).not.toContain("GET /api/v1/conversations");
+  } finally {
+    release();
+  }
+  await expect(page.getByRole("listitem")).toContainText("Tên cũ");
+  await expect(page.getByRole("searchbox")).toBeEnabled();
+  await expect.poll(() => requests).toContain("GET /api/v1/conversations");
+  await rename("Tên mới nhất");
+  await expect(page.getByRole("listitem")).toContainText("Tên mới nhất");
+  await page.reload();
+  await expect(page.getByRole("listitem")).toContainText("Tên mới nhất");
+  await go(page, "Hỏi đáp");
+  await expect(page.getByRole("navigation")).toContainText("Tên mới nhất");
+});
+
+test("22 · Tải JSON một hội thoại ở Lịch sử và toàn bộ ở Tài khoản", async ({ page }) => {
+  await openUser(page);
+  await ask(page, "Xin chào", "Đại học Cần Thơ");
+  await page.getByRole("button", { name: "Hội thoại mới" }).click();
+  await ask(page, "Nghỉ phép", "chưa thể kiểm tra căn cứ");
+  await go(page, "Lịch sử");
+  const row = page.getByRole("listitem").filter({ hasText: "Xin chào" });
+  const single = row.getByRole("button", { name: "Xuất hội thoại" });
+  await expect(single).toBeVisible();
+  await page.screenshot({ path: "test-results/history-download.png" });
+  const first = page.waitForEvent("download");
+  await single.click();
+  const selected = JSON.parse(readFileSync(await (await first).path(), "utf8"));
+  expect(selected).toMatchObject([{ title: "Xin chào", messages: [
+    { text: "Xin chào" }, { text: expect.stringContaining("Đại học Cần Thơ") },
+  ] }]);
+  await go(page, "Tài khoản");
+  await page.setViewportSize({ width: 375, height: 760 });
+  const second = page.waitForEvent("download");
+  await page.getByRole("button", { name: "Xuất toàn bộ lịch sử" }).click();
+  const all = JSON.parse(readFileSync(await (await second).path(), "utf8"));
+  expect(all).toMatchObject([{ title: "Nghỉ phép" }, selected[0]]);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(375);
+});
+
+test("22 · Đăng xuất khi đang tải không lưu bản xuất của phiên cũ", async ({ page }) => {
+  await openUser(page);
+  await ask(page, "Xin chào", "Đại học Cần Thơ");
+  await go(page, "Tài khoản");
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  let ready!: () => void;
+  const fetched = new Promise<void>(resolve => { ready = resolve; });
+  const downloads: string[] = [];
+  page.on("download", file => downloads.push(file.suggestedFilename()));
+  await page.route("**/me/conversations/export", async route => {
+    const response = await route.fetch().catch(requestFailed);
+    ready();
+    await gate;
+    await route.fulfill({ response });
+  });
+  await page.getByRole("button", { name: "Xuất toàn bộ lịch sử" }).click();
+  await fetched;
+  await page.getByRole("button", { name: "Đăng xuất" }).click();
+  await enterAndAccept(page, provision("USER"));
+  release();
+  await go(page, "Lịch sử");
+  await expect(page.getByText("Chưa có hội thoại nào.")).toBeVisible();
+  expect(downloads).toEqual([]);
+});
+
+test("22 · Lịch sử tìm tiêu đề qua API, mở đúng hội thoại của mình cả sau tải lại", async ({ page }) => {
   await openUser(page);
   const main = page.getByRole("main");
   await go(page, "Lịch sử");
@@ -1122,7 +1343,8 @@ test("Lịch sử lọc tiêu đề cục bộ, mở đúng hội thoại của 
   await search.fill("  TRỢ LÝ  ");
   await expect(main.getByText("Nghỉ phép")).toHaveCount(0);
   await expect(first).toBeVisible();
-  expect(requests).toEqual([]);
+  expect(requests.splice(0)).toEqual(Array(2).fill("POST /api/v1/conversations/search"));
+  expect(await page.evaluate(() => JSON.stringify([location.href, history.state]))).not.toContain("TRỢ LÝ");
   await first.click();
   await expect(page.getByRole("log")).toContainText("Đại học Cần Thơ");
   await expect(page.getByRole("log")).not.toContainText("Nghỉ phép");
@@ -1138,8 +1360,8 @@ test("Lịch sử lọc tiêu đề cục bộ, mở đúng hội thoại của 
   const dateInfo = page.getByRole("log").getByLabel("Xem ngày xét");
   await expect(dateInfo).toBeVisible();
   await dateInfo.click();
-  await expect(page.getByRole("log").locator("time")).toHaveAttribute("datetime", answer.as_of);
-  await expect(page.getByRole("log").locator("time")).toBeVisible();
+  await expect(page.getByRole("log").locator("details time")).toHaveAttribute("datetime", answer.as_of);
+  await expect(page.getByRole("log").locator("details time")).toBeVisible();
   await go(page, "Tài khoản");
   await main.getByRole("button", { name: "Đăng xuất" }).click();
   await enterAndAccept(page, provision("USER"));
