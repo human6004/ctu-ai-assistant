@@ -2,7 +2,7 @@ import { BookOpen } from "lucide-react";
 import { formatDate } from "../app/date";
 import { Stars } from "../app/Stars";
 import { citationPath } from "../app/navigation";
-import type { Citation } from "../transport/chat";
+import type { Citation, Message } from "../transport/chat";
 
 export function AssistantAuthor() {
   return <div className="author"><Stars />CTU AI Assistant</div>;
@@ -15,6 +15,46 @@ export function SampleCitationLink({ navigate }: { navigate?: (path: string) => 
       event.preventDefault();
       navigate(citationPath);
     }}>Xem trích dẫn mẫu</a>
+  );
+}
+
+export function ContactGuidance({ guidance, citations = [] }: {
+  guidance: NonNullable<Message["contact_guidance"]>;
+  citations?: Citation[];
+}) {
+  const assigned = guidance.kind === "assigned";
+  if (guidance.kind === "unknown") {
+    return (
+      <section className="citations-block" aria-label="Hướng dẫn liên hệ">
+        Chưa xác định được đơn vị phụ trách.
+      </section>
+    );
+  }
+  return (
+    <section className="citations-block" aria-label="Hướng dẫn liên hệ">
+      <div className="citations-heading">
+        {assigned ? "Đơn vị được giao theo văn bản" : "Đầu mối gợi ý theo chủ đề"}
+      </div>
+      <ul className="citations-list">
+        {guidance.units.map(unit => {
+          const sources = citations.filter(item => unit.claim_ids.includes(item.claim_id));
+          if (assigned && !sources.length) return null;
+          return (
+            <li className="citation-card" key={unit.org_id}>
+              <strong>{unit.name}</strong>
+              <div className="citation-issuer">
+                {assigned
+                  ? "Căn cứ · " + sources.map(item => `${item.unit_path} · ${item.document.number || item.document.doc_id}`).join(", ")
+                  : "Chưa có căn cứ xác nhận đơn vị này phụ trách."}
+              </div>
+              {unit.phone && <div>Điện thoại · {unit.phone}</div>}
+              {unit.email && <div>Email · {unit.email}</div>}
+              {unit.address && <div>Địa chỉ · {unit.address}</div>}
+            </li>
+          );
+        })}
+      </ul>
+    </section>
   );
 }
 

@@ -10,7 +10,7 @@ from uuid import UUID
 from fastapi.sse import ServerSentEvent
 from pydantic import BaseModel, Field
 
-from ctu_assistant.ai.public import Citation, Stage, Status
+from ctu_assistant.ai.public import Citation, ContactGuidance, Stage, Status
 
 
 class Problem(BaseModel):
@@ -58,6 +58,7 @@ class Completed(BaseModel):
     event: Literal["run.completed"] = "run.completed"
     status: Status
     abstain_reason: str | None
+    contact_guidance: ContactGuidance | None = Field(default=None, exclude_if=lambda v: v is None)
 
 
 class Cancelled(BaseModel):

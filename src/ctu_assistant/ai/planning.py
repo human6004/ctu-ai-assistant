@@ -353,6 +353,26 @@ def _is_multi_intent_by_rules(question: str, doc_count: int, unit_count: int) ->
     return bool(MULTI_INTENT_CUE.search(question))
 
 
+RESPONSIBILITY = re.compile(
+    r"\b(?:(?:do )?(?:đơn vị|phòng|ban|khoa|bộ phận) nào (?:được giao|phụ trách|chịu trách nhiệm|chủ trì)"
+    r"|(?:phụ trách|chịu trách nhiệm) (?:là |thuộc )?đơn vị nào|liên hệ (?:với )?(?:ai|đâu|đơn vị nào))\b"
+)
+
+
+def asks_responsibility(question: str) -> bool:
+    return bool(RESPONSIBILITY.search(normalize_text(question).casefold()))
+
+
+def asks_only_about_provision(question: str) -> bool:
+    """An explicit provision may be the whole subject of a responsibility question."""
+    text = normalize_text(question).casefold()
+    text = EXPLICIT_AS_OF_PHRASE.sub("", text)
+    text = DOC_TOKEN.sub("", text)
+    text = UNIT_DESC.sub("", UNIT_ASC.sub("", text))
+    text = re.sub(r"\b(?:theo|quyết định|số|văn bản|hiện nay)\b|[,.?!]", " ", text)
+    return bool(RESPONSIBILITY.fullmatch(normalize_text(text)))
+
+
 def _validate_classification(raw: object) -> RouteClassification:
     if isinstance(raw, str):
         return RouteClassification.model_validate_json(raw)
@@ -422,7 +442,14 @@ async def route_question(
     ):
         multi_cue = True
     conditional = re.search(r"\b(?:áp dụng cho|đủ điều kiện|có được|trường hợp)\b", lowered)
-    if not multi_cue and not conditional and rule_slots.document_number and rule_slots.article:
+    responsibility = asks_responsibility(normalized)
+    if (
+        not multi_cue
+        and not conditional
+        and not responsibility
+        and rule_slots.document_number
+        and rule_slots.article
+    ):
         labels = build_unit_labels(
             rule_slots.article, rule_slots.clause, rule_slots.point, rule_slots.unit_ref
         )
@@ -445,6 +472,18 @@ async def route_question(
             classification=RouteClassification(
                 intents=["comparison" if "so sánh" in lowered else "multi_part"],
                 complexity="complex",
+                out_of_scope=False,
+                slots=rule_slots,
+            ),
+            source="rules",
+        )
+
+    if responsibility:
+        return RouteDecision(
+            path="direct_retrieval",
+            classification=RouteClassification(
+                intents=["responsible_unit"],
+                complexity="simple",
                 out_of_scope=False,
                 slots=rule_slots,
             ),

@@ -68,6 +68,22 @@ class Citation(BaseModel):
     note: str | None = None
 
 
+class ContactUnit(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+    org_id: str
+    name: str
+    claim_ids: list[str]
+    phone: str | None = None
+    email: str | None = None
+    address: str | None = None
+
+
+class ContactGuidance(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+    kind: Literal["assigned", "suggested", "unknown"]
+    units: list[ContactUnit]
+
+
 class RunTrace(BaseModel):
     """Technical telemetry only — never stores question, answer, quote text, or user PII."""
 
@@ -143,6 +159,9 @@ class Answer:
     policy_version: str | None = None
     policy_action: PolicyAction | None = None
     trace: RunTrace | None = None
+    contact_guidance: ContactGuidance | None = None
+    allow_contact_suggestion: bool = False
+    evidence_version_ids: frozenset[str] = frozenset()
 
 
 @dataclass(frozen=True)

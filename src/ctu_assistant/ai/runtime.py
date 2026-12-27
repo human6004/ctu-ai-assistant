@@ -22,7 +22,16 @@ from ctu_assistant.models import ChatModelPort, EmbeddingPort, RerankerPort
 
 from . import answer as answer_mod
 from . import planning
-from .public import Answer, Citation, ClarificationRequest, PolicyAction, Run, RunTrace, Stage
+from .public import (
+    Answer,
+    Citation,
+    ClarificationRequest,
+    ContactGuidance,
+    PolicyAction,
+    Run,
+    RunTrace,
+    Stage,
+)
 from .retrieval import (
     Budget,
     BudgetConfig,
@@ -594,6 +603,7 @@ class Runtime:
             policy_version=version,
             policy_action=action,
             trace=self._trace(state),
+            evidence_version_ids=frozenset(ev.version_id for ev in state.get("evidences", ())),
         )
 
     def _source_unavailable(self, state: State) -> Answer:
@@ -1074,6 +1084,119 @@ class Runtime:
             "exact_verbatim": False,
         }
 
+    async def _responsible_unit(self, state: State) -> State:
+        run = state["run"]
+        assert run.release is not None
+        write = get_stream_writer()
+        as_of, event_date, source = self._effective_dates(state)
+        question = self._question_standalone(state) or run.question
+        budget = self._budget(state)
+        try:
+            documents, labels = planning.extract_exact_cues(question)
+            located: list[str] = []
+            if len(documents) == 1 and labels and planning.asks_only_about_provision(question):
+                lookup = await self.retriever.exact_lookup(
+                    run.release,
+                    document_number=documents[0],
+                    unit_labels=labels,
+                    as_of=as_of,
+                    event_date=event_date,
+                    as_of_source=source,
+                    budget=budget,
+                )
+                located = [ev.version_id for ev in lookup.evidences]
+            assignments, result = await self.retriever.find_assignments(
+                run.release,
+                question=question,
+                original_question=run.question,
+                user_context=run.user_context,
+                state_facts=self._state_facts(state),
+                excluded_state_facts=state.get("excluded_state_facts") or (),
+                exact_cues=(documents, labels),
+                located=located,
+                as_of=as_of,
+                event_date=event_date,
+                as_of_source=source,
+                budget=budget,
+            )
+            policy = result.regulation_resolution if result else None
+            if result:
+                state = {**state, **self._record_search_result(state, result)}
+                if primary := _find_primary_clarification(result.resolutions):
+                    return await self._clarify_missing_temporal_fact(
+                        state, primary, profile=TEMPLATES
+                    )
+                if policy and policy.kind == "NEEDS_CLARIFICATION":
+                    return await self._clarify_missing_applicability_fact(
+                        state, policy, profile=TEMPLATES
+                    )
+                if policy and policy.conflicts:
+                    conflict = await self._conflict_abstain(state, policy, profile=TEMPLATES)
+                    if conflict.status == "UNAVAILABLE":
+                        return {"fixed": conflict}
+                    guidance, _ = await answer_mod.assignment_guidance(
+                        [
+                            a
+                            for a in assignments
+                            if any(
+                                c.version.version_id == a.evidence.version_id
+                                for c in conflict.citations
+                            )
+                        ],
+                        run,
+                        self.retriever,
+                        budget,
+                        conflict.citations,
+                    )
+                    return {"fixed": self._attach_guidance(conflict, guidance, False, budget)}
+            write("verifying")
+            guidance, checked = await answer_mod.assignment_guidance(
+                assignments,
+                replace(run, submission_date=event_date, as_of_source=source),
+                self.retriever,
+                budget,
+            )
+        except SourceUnavailableError:
+            return {"fixed": self._source_unavailable(state)}
+        except BudgetExceededError:
+            return {
+                "fixed": self._attach_guidance(
+                    self._insufficient(state, profile=TEMPLATES),
+                    ContactGuidance(kind="unknown", units=[]),
+                    False,
+                    budget,
+                )
+            }
+        pol = decide(PolicySignals(claims=checked.claim_signals))
+        claims, citations = checked.claims, checked.citations
+        text = (
+            f"Đơn vị được giao tại ngày {as_of:%d/%m/%Y}: "
+            + ", ".join(u.name for u in guidance.units)
+            + "."
+            if claims
+            else "Chưa xác định được đơn vị được giao theo văn bản tại thời điểm xét."
+        )
+        if policy and claims:
+            for line in answer_mod.format_scope_and_precedence_notes(policy, citations):
+                text += "\n\n" + line
+        if policy and (
+            note := answer_mod.format_assumptions_note(
+                policy.used_assumptions, address=run.user_context.form_of_address
+            )
+        ):
+            text += "\n\n" + note
+        answer = self._with_policy(
+            state,
+            text=text,
+            status="ANSWERED" if claims else "ABSTAINED",
+            profile=TEMPLATES,
+            reason=pol.reason,
+            decision=pol,
+            claims=claims,
+            citations=citations,
+        )
+        return {"fixed": self._attach_guidance(answer, guidance, checked.passed, budget)}
+
     async def respond_fixed(self, state: State) -> State:
         fixed = state.get("fixed")
         if fixed is not None:
@@ -1269,6 +1392,8 @@ class Runtime:
     async def retrieve_hybrid(self, state: State) -> State:
         write = get_stream_writer()
         write("retrieving")
+        if state["decision"].classification.intents == ["responsible_unit"]:
+            return await self._responsible_unit(state)
         run = state["run"]
         release = run.release
         if release is None:
@@ -1887,12 +2012,118 @@ class Runtime:
         )
         return {"next_step": "__end__"}
 
+    async def _with_guidance(self, run: Run, answer: Answer, state: State) -> Answer:
+        question = answer.question_standalone or run.question
+        exact = answer.trace is not None and answer.trace.route_path == "direct_lookup"
+        if (
+            run.release is None
+            or answer.contact_guidance is not None
+            or not answer_mod.needs_guidance(
+                question, answer.status, answer.reason, answer.citations
+            )
+        ):
+            return answer
+        budget = self._budgets[run.run_id]
+        try:
+            assignments, result = await self.retriever.find_assignments(
+                run.release,
+                question=question,
+                original_question=run.question,
+                user_context=run.user_context,
+                state_facts=self._state_facts(state),
+                excluded_state_facts=state.get("excluded_state_facts") or (),
+                exact_cues=planning.extract_exact_cues(question),
+                cited_only=exact,
+                as_of=run.as_of,
+                event_date=run.submission_date,
+                as_of_source=run.as_of_source,
+                budget=budget,
+                cited=[c.version.version_id for c in answer.citations],
+            )
+            guidance, checked = await answer_mod.assignment_guidance(
+                assignments, run, self.retriever, budget, answer.citations
+            )
+        except SourceUnavailableError:
+            failed = self._source_unavailable({**state, "run": run})
+            return replace(
+                failed,
+                question_standalone=answer.question_standalone,
+                trace=answer.trace.model_copy(update={"tool_calls": budget.tool_calls})
+                if answer.trace
+                else failed.trace,
+                text=address_template(failed.text, run.user_context.form_of_address),
+            )
+        except BudgetExceededError:
+            return self._attach_guidance(
+                answer, ContactGuidance(kind="unknown", units=[]), False, budget
+            )
+        policy = result.regulation_resolution if result else None
+        text = answer.text
+        if policy and guidance.units:
+            note = answer_mod.format_assumptions_note(
+                policy.used_assumptions, address=run.user_context.form_of_address
+            )
+            if note and note not in text:
+                text += "\n\n" + note
+        return self._attach_guidance(
+            replace(
+                answer,
+                text=text,
+                claims=answer.claims + checked.claims,
+                citations=answer.citations + checked.citations,
+            ),
+            guidance,
+            checked.passed and not (policy and (policy.conflicts or policy.missing_facts)),
+            budget,
+            result,
+        )
+
+    @staticmethod
+    def _attach_guidance(
+        answer: Answer,
+        guidance: ContactGuidance,
+        complete: bool,
+        budget: Budget,
+        result: HybridSearchResult | None = None,
+    ) -> Answer:
+        trace = answer.trace
+        if trace:
+            policy = result.regulation_resolution if result else None
+            rules = [p.rule_id for p in policy.applied_precedence] if policy else []
+            sources = [a.source for a in policy.used_assumptions] if policy else []
+            trace = trace.model_copy(
+                update={
+                    "tool_calls": budget.tool_calls,
+                    "budget_exhausted": budget.exhausted_reason,
+                    "channels_used": list(dict.fromkeys([*trace.channels_used, "assignments"])),
+                    "reasoning_rule_ids": list(dict.fromkeys([*trace.reasoning_rule_ids, *rules])),
+                    "used_assumption_sources": list(
+                        dict.fromkeys([*trace.used_assumption_sources, *sources])
+                    ),
+                    "reranker_used": trace.reranker_used or bool(result and result.reranker_used),
+                    "reranker_fallback": trace.reranker_fallback
+                    or bool(result and result.reranker_fallback),
+                    "candidates_by_channel": {
+                        **trace.candidates_by_channel,
+                        "assignments": budget.assignment_candidates,
+                    },
+                    "evidence_count": len(
+                        answer.evidence_version_ids
+                        | {c.version.version_id for c in answer.citations}
+                    ),
+                }
+            )
+        return replace(
+            answer, contact_guidance=guidance, allow_contact_suggestion=complete, trace=trace
+        )
+
     async def _consume(
         self, run: Run, graph_input: State | Command[Any]
     ) -> AsyncIterator[Stage | ClarificationRequest | Answer]:
         task = asyncio.current_task()
         assert task
         self.active[run.run_id] = task
+        resumed: State = {}
         try:
             async for mode, event in self.graph.astream(
                 graph_input,
@@ -1906,11 +2137,18 @@ class Runtime:
                                 event,
                                 text=address_template(event.text, run.user_context.form_of_address),
                             )
-                        yield event
+                        yield await self._with_guidance(run, event, resumed)
                     elif isinstance(event, str) and event in _STAGES:
                         yield _STAGES[event]
                     else:
                         raise TypeError("Sự kiện không hợp lệ.")
+                elif (
+                    mode == "updates" and isinstance(event, dict) and "await_clarification" in event
+                ):
+                    # The checkpoint owns the original dates and the facts supplied on resume.
+                    resumed = event["await_clarification"]
+                    _, event_date, source = self._effective_dates(resumed)
+                    run = replace(resumed["run"], submission_date=event_date, as_of_source=source)
                 elif mode == "updates" and isinstance(event, dict) and "__interrupt__" in event:
                     interrupts = event["__interrupt__"]
                     if interrupts and isinstance(interrupts[0], Interrupt):

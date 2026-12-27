@@ -10,7 +10,7 @@ import { StateView } from "../app/StateView";
 import { uiPreview } from "../app/preview";
 import { formatDate } from "../app/date";
 import { conversationHint, matchConversation, normalizeHashPath, rememberConversation } from "../app/navigation";
-import { AssistantAuthor, CitationCards, SampleCitationLink } from "./AnswerParts";
+import { AssistantAuthor, CitationCards, ContactGuidance, SampleCitationLink } from "./AnswerParts";
 import { FeedbackDialog } from "./FeedbackDialog";
 import * as chat from "../transport/chat";
 import { fingerprint } from "../transport/sessionVault";
@@ -64,6 +64,7 @@ type Line = Pick<chat.Message, "role" | "text" | "status" | "execution" | "run_i
     | "abstain_reason"
     | "claims"
     | "citations"
+    | "contact_guidance"
     | "message_kind"
     | "clarification_id"
     | "missing_facts"
@@ -892,6 +893,7 @@ export function useChat(
               ...line,
               status: item.status,
               abstain_reason: item.abstain_reason,
+              contact_guidance: item.contact_guidance,
               execution: "completed",
               steps: [...steps],
               release_id: line.release_id ?? liveReleaseRef.current,
@@ -1401,6 +1403,9 @@ export function ChatMain({ controller }: { controller: ChatController }) {
                         </button>
                       ))}
                     </div>
+                  )}
+                  {line.role === "assistant" && line.contact_guidance && (
+                    <ContactGuidance guidance={line.contact_guidance} citations={line.citations} />
                   )}
                   {line.role === "assistant" && !!line.citations?.length && (
                     <CitationCards citations={line.citations} asOf={line.as_of} releaseId={line.release_id} />

@@ -131,7 +131,11 @@ def check(driver: Driver, plan: GraphPlan, info: dict[str, Any]) -> None:
     if any(c["status"] == "failed" for c in checks.values()):
         raise BuildError("question_failed", field="questions")
     info["organizations"] = [
-        {"org_id": n["props"].get("key", n["id"]), "name": n["props"]["name"]}
+        {
+            "org_id": n["props"].get("key", n["id"]),
+            "name": n["props"]["name"],
+            **{k: n["props"][k] for k in ("effective_from", "effective_to") if k in n["props"]},
+        }
         for n in plan.nodes.values()
         if n["label"] == "Organization"
     ]

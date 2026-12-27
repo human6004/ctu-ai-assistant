@@ -209,6 +209,28 @@ class ReleaseUnavailableError(Exception):
 
 
 RETRIEVAL_QUERIES = {
+    "assignments": f"""
+        CALL () {{
+        MATCH (o:Organization)-[r:HAS_FUNCTION]->(a:Function)-[:HAS_TOPIC]->(t:Topic),
+              (a)-[:SOURCED_FROM]->(f:SourceFragment)<-[:SOURCED_FROM]-(v:LegalUnitVersion)<-[:HAS_VERSION]-(u:LegalUnit)
+        WHERE $step IS NULL AND all(n IN [u,o,a,t,f,v] WHERE n.release_id = $release_id)
+          AND r.fragment = f.id AND {active("o")} AND {active("a")}
+          AND (v.id IN $cited OR $question CONTAINS toLower(t.name))
+        RETURN DISTINCT o.key AS org_id, o.name AS name, t.name AS topic, a.text AS assignment,
+               u.id AS unit_id, v.id AS version_id, f.id AS fragment_id
+        UNION
+        MATCH (o:Organization)-[r:RESPONSIBLE_FOR]->(s:ProcedureStep)<-[:HAS_STEP]-(p:Procedure),
+              (s)-[:SOURCED_FROM]->(f:SourceFragment)<-[:SOURCED_FROM]-(v:LegalUnitVersion)<-[:HAS_VERSION]-(u:LegalUnit)
+        WHERE all(n IN [u,o,s,p,f,v] WHERE n.release_id = $release_id)
+          AND r.fragment = f.id AND {active("o")} AND {active("p")}
+          AND (v.id IN $cited OR $question CONTAINS toLower(p.key))
+          AND ($step IS NULL OR s.order = $step)
+        RETURN DISTINCT o.key AS org_id, o.name AS name, p.key AS topic, s.text AS assignment,
+               u.id AS unit_id, v.id AS version_id, f.id AS fragment_id
+        }}
+        RETURN * ORDER BY org_id, unit_id, version_id, fragment_id, topic, assignment, name
+        LIMIT $limit
+    """,
     "release": "MATCH (d:LegalDocument {release_id: $release_id}) RETURN 1 LIMIT 1",
     "vector_search": """
         CALL db.index.vector.queryNodes('unit_vector', $top_k, $vector)
@@ -681,6 +703,32 @@ def _run_read(
 
     with driver.session(database="neo4j", default_access_mode=READ_ACCESS) as session:
         return session.execute_read(_work)
+
+
+def assignments(
+    driver: Driver,
+    *,
+    release_id: str,
+    question: str,
+    as_of: str,
+    timeout: float,
+    cited: Sequence[str],
+    step: int | None,
+    limit: int,
+) -> list[dict[str, Any]]:
+    return _run_read(
+        driver,
+        "assignments",
+        {
+            "release_id": release_id,
+            "question": question,
+            "as_of": as_of,
+            "cited": list(cited),
+            "step": step,
+            "limit": limit,
+        },
+        timeout=timeout,
+    )
 
 
 def vector_search(

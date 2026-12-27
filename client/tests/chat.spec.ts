@@ -1,5 +1,5 @@
 import { expect, type Page } from "@playwright/test";
-import type { Message } from "../src/transport/chat";
+import type { Message, StreamEvent } from "../src/transport/chat";
 import { requestFailed, enterAccount, password, provision, signIn, signInAndAccept, test } from "./browser";
 
 const input = (page: Page) => page.getByRole("textbox", { name: "Câu hỏi" });
@@ -37,6 +37,100 @@ test("Hỏi, nhận SSE và đọc lại đúng hội thoại", async ({ page, e
   await expect(thread(page)).toContainText("chưa thể kiểm tra căn cứ");
 });
 
+
+// The web stack has no active graph. Supply the same verified result over SSE and REST.
+test("20 · từng đơn vị được giao có đúng căn cứ và liên hệ khi nhận SSE và mở lại", async ({ page, email }) => {
+  await openChat(page, email);
+  const question: Message = {
+    run_id: crypto.randomUUID(), message_id: crypto.randomUUID(), created_at: new Date().toISOString(),
+    role: "user", text: "Đơn vị nào phụ trách tiếp nhận hồ sơ?", message_kind: "question",
+    execution: "completed", status: "ANSWERED", abstain_reason: null,
+    model_profile: null, release_id: crypto.randomUUID(), as_of: "2026-01-01",
+  };
+  const citations = ["Phòng B", "Phòng A"].map((name, i) => ({
+    claim_id: `c${i}`, unit_id: `u${i}`, unit_path: `Điều ${i + 1}`, source_ref: `source-${i}`,
+    document: { doc_id: "doc", number: "01/QĐ", title: "Quy định tiếp nhận hồ sơ", issuer: "Trường" },
+    version: { version_id: `v${i}`, valid_from: "2025-01-01" },
+    quote: `${name} tiếp nhận hồ sơ.`,
+    source: { fragment_id: `f${i}`, page: i + 1, offset: 0, length: 24, sha256: "a".repeat(64) },
+  }));
+  const answer: Message = {
+    ...question, message_id: crypto.randomUUID(), role: "assistant", message_kind: "answer",
+    text: "Hai đơn vị cùng tiếp nhận hồ sơ.", citations,
+    contact_guidance: { kind: "assigned", units: [
+      { org_id: "a", name: "Phòng A", claim_ids: ["c1"], phone: "0123456789",
+        email: "tiepnhandonvaphanhoihoso@example.org", address: "Tầng 2, nhà A" },
+      { org_id: "b", name: "Phòng B", claim_ids: ["c0"] },
+    ] },
+  };
+  const frames: StreamEvent[] = [
+    { event: "run.started", run_id: answer.run_id, release_id: answer.release_id },
+    { event: "answer.delta", text: answer.text, segment_id: "1", claim_ids: ["c0", "c1"] },
+    { event: "citations", as_of: answer.as_of, citations },
+    { event: "run.completed", status: "ANSWERED", abstain_reason: null, contact_guidance: answer.contact_guidance },
+  ];
+  await page.route("**/conversations/*/messages", route => route.request().method() === "POST"
+    ? route.fulfill({ status: 202, json: { run_id: answer.run_id } })
+    : route.fulfill({ json: [question, answer] }));
+  await page.route(`**/runs/${answer.run_id}/events`, route => route.fulfill({
+    contentType: "text/event-stream",
+    body: frames.map((frame, i) => `id: ${i + 1}\nevent: ${frame.event}\ndata: ${JSON.stringify(frame)}\n\n`).join(""),
+  }));
+  await input(page).fill(question.text);
+  await input(page).press("Enter");
+  const contacts = thread(page).getByRole("region", { name: "Hướng dẫn liên hệ" });
+  await expect(contacts).toContainText("Đơn vị được giao");
+  const units = contacts.getByRole("listitem");
+  await expect(units).toHaveCount(2);
+  await expect(units.first()).toContainText(/Phòng A.*Điều 2 · 01\/QĐ/s);
+  await expect(units.first()).toContainText(/0123456789.*tiepnhandonvaphanhoihoso@example.org.*Tầng 2, nhà A/s);
+  await expect(units.last()).toContainText(/Phòng B.*Điều 1 · 01\/QĐ/s);
+  await expect(units.last()).not.toContainText(/Điện thoại|Email|Địa chỉ/);
+  await contacts.screenshot({ path: "test-results/contact-assigned.png" });
+  const saved = await contacts.innerText();
+  await page.setViewportSize({ width: 320, height: 640 });
+  await page.reload();
+  await expect(contacts).toHaveText(saved, { useInnerText: true });
+  expect(await contacts.evaluate(node => node.scrollWidth <= node.clientWidth)).toBe(true);
+  await contacts.screenshot({ path: "test-results/contact-mobile.png" });
+});
+
+async function reopenWithGuidance(page: Page, email: string, guidance: Message["contact_guidance"]) {
+  await openChat(page, email);
+  await input(page).fill("Liên hệ ai về học phí?");
+  await input(page).press("Enter");
+  await expect(thread(page)).toContainText("chưa thể kiểm tra căn cứ");
+  await page.route("**/conversations/*/messages", async route => {
+    const saved = await route.fetch().catch(requestFailed);
+    const rows: Message[] = await saved.json();
+    const answer = rows.at(-1)!;
+    answer.status = "ABSTAINED";
+    answer.abstain_reason = "insufficient_evidence";
+    answer.text = "Chưa đủ căn cứ để kết luận.";
+    answer.contact_guidance = guidance;
+    await route.fulfill({ json: rows });
+  });
+  await page.reload();
+  return thread(page).getByRole("region", { name: "Hướng dẫn liên hệ" });
+}
+
+test("20 · gợi ý theo chủ đề không thể hiện thẩm quyền được giao", async ({ page, email }) => {
+  const contacts = await reopenWithGuidance(page, email, { kind: "suggested", units: [
+    { org_id: "c", name: "Phòng C", claim_ids: [], email: "hoidap@example.org" },
+  ] });
+  await expect(contacts).toContainText("Đầu mối gợi ý theo chủ đề");
+  await expect(contacts).toContainText("Chưa có căn cứ xác nhận đơn vị này phụ trách.");
+  await expect(contacts).toContainText("Phòng C");
+  await expect(contacts).toContainText("hoidap@example.org");
+  await expect(contacts).not.toContainText(/Đơn vị được giao|Căn cứ/);
+  await contacts.screenshot({ path: "test-results/contact-suggested.png" });
+});
+
+test("20 · không có đầu mối thì báo chưa xác định, không đoán tên", async ({ page, email }) => {
+  const contacts = await reopenWithGuidance(page, email, { kind: "unknown", units: [] });
+  await expect(contacts).toHaveText("Chưa xác định được đơn vị phụ trách.");
+  await contacts.screenshot({ path: "test-results/contact-unknown.png" });
+});
 
 // The web stack has no active graph. Simulate a waiting turn from another tab at the HTTP boundary.
 async function waitingInAnotherTab(page: Page, email: string) {

@@ -154,6 +154,7 @@ class Budget:
     regenerations: int = 0
     clarifications: int = 0
     exhausted_reason: str | None = None
+    assignment_candidates: int = 0
     started: float = field(default_factory=monotonic)
     _semaphore: asyncio.Semaphore | None = field(default=None, init=False, repr=False)
 
@@ -305,6 +306,14 @@ class EvidenceItem:
     chapter: str | None = None
     parent_article: str | None = None
     note: str | None = None
+
+
+@dataclass(frozen=True)
+class Assignment:
+    org_id: str
+    name: str
+    evidence: EvidenceItem
+    companions: tuple[EvidenceItem, ...]
 
 
 @dataclass(frozen=True)
@@ -2309,6 +2318,170 @@ class Retriever:
             state_facts=state_facts,
             excluded_state_facts=excluded_state_facts,
         )
+
+    async def find_assignments(
+        self,
+        release: GraphRelease,
+        *,
+        question: str,
+        original_question: str,
+        user_context: UserContext,
+        state_facts: Sequence[SourcedFact],
+        excluded_state_facts: Sequence[tuple[str, str]],
+        exact_cues: tuple[tuple[str, ...], tuple[str, ...]],
+        as_of: date,
+        event_date: date | None,
+        as_of_source: AsOfSource,
+        budget: Budget,
+        cited: Sequence[str] = (),
+        cited_only: bool = False,
+        located: Sequence[str] = (),
+    ) -> tuple[list[Assignment], HybridSearchResult | None]:
+        question = " ".join(unicodedata.normalize("NFC", question).casefold().split())
+        documents, labels = exact_cues
+        numbers = {number.casefold() for number in documents}
+        step = re.search(r"\bbước (\d{1,6})\b", question)
+        limit = budget.max_candidates_per_channel
+        rows = await self._read(
+            budget,
+            lambda timeout: queries.assignments(
+                self._driver(release),
+                release_id=str(release.release_id),
+                question=question,
+                cited=located or cited,
+                step=int(step[1]) if step else None,
+                as_of=as_of.isoformat(),
+                timeout=timeout,
+                limit=limit + 1,
+            ),
+        )
+        # One lookahead row prevents claiming a truncated list is complete.
+        budget.assignment_candidates = min(limit, len(rows))
+        if len(rows) > limit:
+            budget.mark_exhausted("max_candidates_per_channel")
+            raise BudgetExceededError("max_candidates_per_channel")
+        words = set(WORD_TOKEN.findall(question))
+        before_step = WORD_TOKEN.findall(question[: step.start()]) if step else []
+        if before_step and before_step[-1] in ("tại", "ở"):
+            before_step.pop()
+        matches = []
+        for row in rows:
+            cited_here = row["version_id"] in cited
+            if cited_only and not cited_here:
+                continue
+            topic = row["topic"].casefold()
+            topic_words = WORD_TOKEN.findall(topic)
+            # A shortened subject must end at the step locator. Never infer it
+            # merely because an exact article happens to cite the same step.
+            step_match = (
+                cited_here
+                and not cited_only
+                and any(
+                    before_step[-length:] == topic_words[:length]
+                    for length in range(2, len(topic_words))
+                )
+            )
+            if (
+                row["version_id"] in located
+                or re.search(r"(?<!\w)" + re.escape(topic) + r"(?!\w)", question)
+                or step_match
+                or (cited_here and set(topic_words) <= words)
+            ):
+                matches.append(row)
+        if not matches:
+            return [], None
+        # Resolve the same scope, conditions, precedence and time rules as other legal answers.
+        ids = list(dict.fromkeys(row["unit_id"] for row in matches))
+        resolved = await self._resolve_candidates(
+            release,
+            HybridSearchInput(query=original_question, as_of=as_of),
+            budget,
+            {"assignments": [(row["unit_id"], row["version_id"]) for row in rows]},
+            ids,
+            {},
+            set(ids),
+            event_date,
+            as_of_source,
+            user_context,
+            state_facts=state_facts,
+            excluded_state_facts=excluded_state_facts,
+        )
+        active = {
+            item.resolution.selected_version_id
+            for item in resolved.resolutions
+            if item.resolution.status in ("ACTIVE", "TRANSITION_APPLIED")
+        }
+        required = dict(resolved.required_companions)
+        independent: dict[str, set[str]] = {}
+        if policy := resolved.regulation_resolution:
+            for rule in policy.applied_precedence:
+                key = rule.winner_version_id
+                required[key] = (*required.get(key, ()), rule.superseded_version_id)
+            # Only preserve a separate assignment sentence when the disputed
+            # value is demonstrably a monetary amount in another sentence.
+            for item in resolved.resolutions:
+                unit = item.applicability_input
+                if not (
+                    unit
+                    and unit.norm_value
+                    and item.evidence
+                    and unit.version_id in policy.conflicting_version_ids
+                ):
+                    continue
+                sentences = re.split(r"(?<=[.!?])\s+", item.evidence.quote)
+                disputed_value = re.sub(r"[. ,]", "", unit.norm_value)
+                amounts = re.findall(
+                    r"\b(\d[\d., ]*)\s*(?:đồng|vnđ|vnd|đ)\b", item.evidence.quote.casefold()
+                )
+                if any(re.sub(r"[. ,]", "", amount) == disputed_value for amount in amounts):
+                    # "khoản" can introduce a sum or a legal locator. Check
+                    # monetary conditions before stripping locator numbers.
+                    independent[unit.version_id] = {
+                        sentence
+                        for sentence in sentences
+                        if not re.search(
+                            r"\d\s*(?:đồng(?!\s+thời\b)|vnđ|vnd|đ|triệu|nghìn|ngàn|tỷ|tỉ)\b",
+                            sentence.casefold(),
+                        )
+                        and disputed_value not in re.findall(r"\b\d+\b", sentence)
+                        and not re.search(
+                            r"\d",
+                            re.sub(
+                                r"\b(?:bước|mẫu|phòng|điều|khoản)\s+(?:số\s+)?\d+[a-z]?\b",
+                                "",
+                                sentence.casefold(),
+                            ),
+                        )
+                    }
+            active &= set(policy.selected_version_ids) | independent.keys()
+        evidence = {ev.version_id: ev for ev in resolved.evidences}
+        results = []
+        for row in matches:
+            ev = evidence.get(row["version_id"])
+            if (
+                ev is not None
+                and ev.version_id in active
+                and (
+                    ev.version_id not in independent
+                    or row["assignment"] in independent[ev.version_id]
+                )
+                and (not numbers or (ev.doc_number or "").casefold() in numbers)
+                and (not labels or ev.unit_path.casefold() in labels)
+                and ev.fragment_id == row["fragment_id"]
+                and row["assignment"] in ev.quote
+                and row["name"] in ev.quote
+            ):
+                companions = required.get(ev.version_id, ())
+                if all(key in evidence for key in companions):
+                    results.append(
+                        Assignment(
+                            row["org_id"],
+                            row["name"],
+                            ev,
+                            tuple(evidence[key] for key in companions),
+                        )
+                    )
+        return results, resolved
 
     async def read_versions(
         self,

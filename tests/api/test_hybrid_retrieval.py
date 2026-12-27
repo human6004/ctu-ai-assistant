@@ -587,17 +587,28 @@ def test_ac1_fulltext_f06_phrase_priority_diacritics_stopwords_and_traversal_cha
                 }
             if "tiền lưu trú công tác" in q_low:
                 target = next(e for e in payload["evidence"] if "450.000" in e["quote"])
+                basis = next(e for e in payload["evidence"] if e["quote"] == CITE_IN_GRAPH_TEXT)
                 return {
                     "claims": [
                         {
                             "claim_id": "c1",
                             "text": "Hạn mức phòng nghỉ qua đêm tối đa là 450.000 đồng mỗi đêm.",
                             "evidence_refs": [target["version_id"]],
-                        }
+                        },
+                        {
+                            "claim_id": "c2",
+                            "text": "Chi trả tiền lưu trú công tác thực hiện theo Khoản 1 Điều 8 của 02/2026/QĐ-ĐHCT.",
+                            "evidence_refs": [basis["version_id"]],
+                        },
                     ]
                 }
         if task == "verifier":
-            return {"verdicts": [{"claim_id": "c1", "support_status": "SUPPORTED"}]}
+            return {
+                "verdicts": [
+                    {"claim_id": c["claim_id"], "support_status": "SUPPORTED"}
+                    for c in payload["claims"]
+                ]
+            }
         raise AssertionError((task, payload))
 
     chat_model = ScriptedChatModel(handle)
@@ -639,6 +650,7 @@ def test_ac1_fulltext_f06_phrase_priority_diacritics_stopwords_and_traversal_cha
     assert any(e["version_id"] == versions["d8-k1@2026-02-01"] for e in ev_graph)
     assert all("9.999.000" not in e["quote"] for e in ev_graph)
     assert saved_graph[1]["citations"][0]["version"]["version_id"] == versions["d8-k1@2026-02-01"]
+    assert saved_graph[1]["citations"][1]["quote"] == CITE_IN_GRAPH_TEXT
     assert "traversal" in run_graph["trace"]["channels_used"]
     assert run_graph["trace"]["allowlist_version"] == queries.TRAVERSAL_ALLOWLIST_VERSION
 
@@ -810,6 +822,7 @@ def test_ac3_targeted_retrieve_more_h1_answer_and_verified_missing_reference(
         "event": "run.completed",
         "status": "ABSTAINED",
         "abstain_reason": "missing_data",
+        "contact_guidance": {"kind": "unknown", "units": []},
     }
     assert saved_miss[1]["status"] == "ABSTAINED"
     assert saved_miss[1]["abstain_reason"] == "missing_data"
@@ -974,6 +987,11 @@ def test_ac4_partial_abstained_reasons_unavailable_and_trace_consistency(
                 "event": "run.completed",
                 "status": expected_status,
                 "abstain_reason": expected_reason,
+                **(
+                    {"contact_guidance": {"kind": "unknown", "units": []}}
+                    if expected_reason != "out_of_scope"
+                    else {}
+                ),
             }, (question, sse[-1])
             assistant = saved[1]
             assert assistant["status"] == expected_status
@@ -1106,6 +1124,7 @@ def test_ac5_shared_budget_all_bounds_and_no_unverified_leak(
         "event": "run.completed",
         "status": "ABSTAINED",
         "abstain_reason": "insufficient_evidence",
+        "contact_guidance": {"kind": "unknown", "units": []},
     }
     assert run_tool["trace"]["tool_calls"] <= 2
     assert run_tool["trace"]["budget_exhausted"] == "max_tool_calls"
@@ -1535,6 +1554,7 @@ def test_regression_policy_consistency_gap_note_and_template_boundary(
         "event": "run.completed",
         "status": "ABSTAINED",
         "abstain_reason": "insufficient_evidence",
+        "contact_guidance": {"kind": "unknown", "units": []},
     }
     assert saved_fail[1]["claims"] == []
     assert saved_fail[1]["citations"] == []
@@ -1546,6 +1566,7 @@ def test_regression_policy_consistency_gap_note_and_template_boundary(
         "event": "run.completed",
         "status": "PARTIAL",
         "abstain_reason": "missing_data",
+        "contact_guidance": {"kind": "unknown", "units": []},
     }
     assert len(saved_col[1]["citations"]) == 1
     assert run_col["policy_action"] == "PARTIAL"
@@ -1883,5 +1904,6 @@ def test_regression_traversal_dedup_targeted_vector_and_four_level_ancestors(
         "event": "run.completed",
         "status": "ABSTAINED",
         "abstain_reason": "missing_data",
+        "contact_guidance": {"kind": "unknown", "units": []},
     }
     assert run_dup["trace"]["retrieval_iterations"] == 1
