@@ -1,6 +1,6 @@
 # 21: Trả lời tình huống sau khi kiểm chứng toàn bộ nhận định
 
-Status: ready-for-agent
+Status: done
 
 Blocked by: 16, 18
 
@@ -36,11 +36,30 @@ Mở rộng cùng Verifier. Đối chiếu bản đã lưu và thẻ, cảnh bá
 
 ## Tiêu chí nghiệm thu
 
-- [ ] Đầu ra có cấu trúc gắn từng câu pháp lý với Claim và `evidence_refs`. Bác câu thừa không có căn cứ, tham chiếu lạ, sai phiên bản, số, ngày, hiệu lực, đối tượng, đơn vị, điều kiện hoặc ngoại lệ. Đối chiếu cả nghĩa từng Claim dù số liệu khớp. Kiểm kết quả qua các phần kết luận, điểm chính, phần thiếu và liên hệ khi có. Cấu trúc `blocks` kèm `claim_ids` theo API_DESIGN §5 là PROPOSED.
-- [ ] Giữ một Claim đúng làm đối chứng, thử riêng sai số và sai nghĩa. Trong hạn mức, sửa hoặc bỏ phần lỗi, sinh và kiểm lại toàn bộ. Nếu không thể bổ sung nữa, chỉ trả `PARTIAL` kèm giới hạn khi còn phần đạt, hết phần đạt thì `ABSTAINED` với lý do phù hợp.
-- [ ] Kiểm bắt buộc không chạy được thì không mặc định đạt. Lỗi công cụ bắt buộc trả `UNAVAILABLE`. Nếu đã có Evidence Judge, tắt hoặc lỗi vẫn dùng quy tắc, không cho Judge nâng quyết định. Không cờ nào bỏ qua Answer Verifier.
-- [ ] Trước khi toàn bộ đạt, chỉ báo tiến trình thực tế cùng sự kiện điều khiển. Sau đó mới phát `answer.delta` có `segment_id`, `claim_ids` và `citations`. Quyết định `ANSWER` lưu và phát `ANSWERED`, `ABSTAIN` thành `ABSTAINED`. Không thu hồi, không để nội dung lỗi lọt qua lịch sử, log hoặc SSE.
-- [ ] Tự xưng “Trợ lý”, mặc định “Anh/Chị” hoặc trung tính, tôn trọng tùy chỉnh, không hỏi giới tính. Khi đủ căn cứ ưu tiên kết luận trước. Hiển thị an toàn và nêu giả định ảnh hưởng kết quả.
-- [ ] Với `ANSWER` và `PARTIAL` có kết luận về quyền lợi, nghĩa vụ hoặc điều kiện hưởng, hệ thống gắn khuyến cáo cố định, không để LLM tự viết. Dùng mẫu thử cho kiểm thử, câu chữ chính thức TBD. Kiểm đối chứng câu chỉ tra nguyên văn.
+- [x] Đầu ra có cấu trúc gắn từng câu pháp lý với Claim và `evidence_refs`. Bác câu thừa không có căn cứ, tham chiếu lạ, sai phiên bản, số, ngày, hiệu lực, đối tượng, đơn vị, điều kiện hoặc ngoại lệ. Đối chiếu cả nghĩa từng Claim dù số liệu khớp. Kiểm kết quả qua các phần kết luận, điểm chính, phần thiếu và liên hệ khi có. Cấu trúc `blocks` kèm `claim_ids` theo API_DESIGN §5 là PROPOSED.
+- [x] Giữ một Claim đúng làm đối chứng, thử riêng sai số và sai nghĩa. Trong hạn mức, sửa hoặc bỏ phần lỗi, sinh và kiểm lại toàn bộ. Nếu không thể bổ sung nữa, chỉ trả `PARTIAL` kèm giới hạn khi còn phần đạt, hết phần đạt thì `ABSTAINED` với lý do phù hợp.
+- [x] Kiểm bắt buộc không chạy được thì không mặc định đạt. Lỗi công cụ bắt buộc trả `UNAVAILABLE`. Nếu đã có Evidence Judge, tắt hoặc lỗi vẫn dùng quy tắc, không cho Judge nâng quyết định. Không cờ nào bỏ qua Answer Verifier.
+- [x] Trước khi toàn bộ đạt, chỉ báo tiến trình thực tế cùng sự kiện điều khiển. Sau đó mới phát `answer.delta` có `segment_id`, `claim_ids` và `citations`. Quyết định `ANSWER` lưu và phát `ANSWERED`, `ABSTAIN` thành `ABSTAINED`. Không thu hồi, không để nội dung lỗi lọt qua lịch sử, log hoặc SSE.
+- [x] Tự xưng “Trợ lý”, mặc định “Anh/Chị” hoặc trung tính, tôn trọng tùy chỉnh, không hỏi giới tính. Khi đủ căn cứ ưu tiên kết luận trước. Hiển thị an toàn và nêu giả định ảnh hưởng kết quả.
+- [x] Với `ANSWER` và `PARTIAL` có kết luận về quyền lợi, nghĩa vụ hoặc điều kiện hưởng, hệ thống gắn khuyến cáo cố định, không để LLM tự viết. Dùng mẫu thử cho kiểm thử, câu chữ chính thức TBD. Kiểm đối chứng câu chỉ tra nguyên văn.
 
 ## Comments
+
+### 27/12/2026 · Nghiệm thu S1 và S3
+
+Nhánh `feat/21-verified-scenario` từ `origin/master` tại `ae07128` đã gồm Ticket 20. [Bằng chứng, ca kiểm, lệnh chạy và giới hạn](../evidence/21/README.md).
+
+1. **AC1 đạt.** Answer Verifier đọc lại căn cứ, kiểm phiên bản, hiệu lực, số và đơn vị, đối tượng, điều kiện, ngoại lệ, liên hệ và hỗ trợ ngữ nghĩa từng Claim. Loại câu thừa và Claim phụ thuộc khi thiếu căn cứ đi kèm. Giữ API hiện có, `blocks` vẫn PROPOSED.
+2. **AC2 đạt.** Đối chứng đúng, sai số, đúng số sai nghĩa và các bản sửa. Kiểm lại toàn bộ bản sửa. Khi hết lượt, chỉ trả phần độc lập đã đạt kèm giới hạn hoặc `ABSTAINED` nếu hết phần đạt.
+3. **AC3 đạt.** Lỗi nguồn, lỗi kiểm và báo cáo ngữ nghĩa thiếu, thừa, trùng mã đều trả `UNAVAILABLE`. Không dùng lại phần cũ để che lỗi kiểm bắt buộc.
+4. **AC4 đạt.** Đã đối chiếu tiến trình, `answer.delta`, `claim_ids`, `segment_id`, `citations` và trạng thái kết thúc với lịch sử. Không thấy nội dung nháp trong SSE, lịch sử và log kiểm thử. Chromium tải lại đúng [trả đủ](../evidence/21/answered.png), [trả một phần](../evidence/21/partial.png) và [nguyên văn](../evidence/21/quote.png).
+5. **AC5 đạt.** Kết luận đứng trước điểm chính, nêu giả định ảnh hưởng kết quả. Kiểm xưng Trợ lý, mặc định Anh/Chị, trung tính và Thầy/Cô theo hồ sơ.
+6. **AC6 đạt.** Hệ thống gắn mẫu F-08 cho kết luận thuộc diện khuyến cáo trên `ANSWERED` và `PARTIAL`. Tra nguyên văn không gắn mẫu. Câu chữ chính thức vẫn TBD.
+
+Pytest đạt 513/515 ở lượt toàn bộ. Đã sửa hai lỗi và kiểm lại các nhóm ảnh hưởng. Đối chiếu từng mã ca có 533/533 ca hiện tại đạt qua các lượt. Playwright 229/229, Node 21/21, kiểm tĩnh và build đạt. Đã xử lý phát hiện từ rà soát độc lập. Chỉ dùng fixture, adapter giả và Verifier thật. Kiểm ngữ nghĩa vẫn EXPERIMENTAL. Không dùng dataset thật hay Local LLM.
+
+### 27/12/2026 · Review độc lập trước PR
+
+- **Standards Review.** Đã sửa mất dấu Claim cần sửa, trùng nội dung khác mã hoặc dấu câu, phát lại Claim vừa bị bác, mất phần độc lập và báo thiếu phần đã phục hồi. Verifier trả sai mã ở lần gọi cuối dẫn đến `UNAVAILABLE`.
+- **Spec Compliance Review.** Đã kiểm lại AC1–AC6 sau khi siết đối tượng, điều kiện, chu kỳ định mức, căn cứ ưu tiên và khuyến cáo F-08 cho quyền nghỉ, tiền thưởng. Hai phần review lại không còn phát hiện chặn nghiệm thu.
+- [Bằng chứng và kết quả chọn lọc](../evidence/21/README.md#review-độc-lập-trước-pr-ngày-27122026) gồm S1 qua SSE và lịch sử, S3 và kiểm tĩnh. Bản gửi PR thu thập 554 ca pytest. Mốc 533 ca ở trên thuộc giai đoạn triển khai. Dùng GitHub Actions để xác nhận toàn bộ trên PR và sau squash merge.

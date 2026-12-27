@@ -843,6 +843,50 @@ def test_ac3_targeted_retrieve_more_h1_answer_and_verified_missing_reference(
     assert run_miss["trace"]["retrieval_iterations"] == 1
 
 
+def test_h1_rejects_removed_condition_but_keeps_the_independent_clause(
+    infra: tuple[str, dict[str, Driver]],
+    active_release: tuple[str, dict[str, str]],
+) -> None:
+    owner, drivers = infra
+    _, versions = active_release
+    ref = versions["d6-k2@2026-01-02"]
+    independent = "Hỗ trợ tài liệu là 300.000 đồng mỗi học kỳ."
+    stripped = "Việc miễn giảm giờ chuẩn thực hiện theo quy định hiện hành."
+
+    def handle(task: str, payload: dict[str, Any]) -> object:
+        if task == "router":
+            return {"intents": ["amount_limit"], "complexity": "simple", "out_of_scope": False}
+        if task == "answer":
+            return {
+                "claims": [
+                    {"claim_id": "a", "text": independent, "evidence_refs": [ref]},
+                    {"claim_id": "b", "text": stripped, "evidence_refs": [ref]},
+                    {"claim_id": "c", "text": "Thời hạn nộp là 19 ngày.", "evidence_refs": [ref]},
+                ]
+            }
+        assert task == "verifier"
+        return {
+            "verdicts": [
+                {"claim_id": c["claim_id"], "support_status": "SUPPORTED"}
+                for c in payload["claims"]
+            ]
+        }
+
+    with make_client(
+        owner, model=ScriptedChatModel(handle), embeddings=ControlledEmbeddings(), graphs=drivers
+    ) as web:
+        login(web, "USER")
+        _, events, saved, _ = ask_and_read(
+            web, "Mức hỗ trợ tài liệu kèm miễn giảm giờ chuẩn đặc biệt thế nào?"
+        )
+    assert events[-1]["status"] == saved[1]["status"] == "PARTIAL"
+    assert [c["text"] for c in saved[1]["claims"]] == [independent]
+    assert "điều kiện áp dụng" in saved[1]["text"]
+    assert "thời hạn" in saved[1]["text"]
+    assert "19 ngày" not in str(events) + str(saved)
+    assert stripped not in str(events) + str(saved)
+
+
 def test_ac4_partial_abstained_reasons_unavailable_and_trace_consistency(
     infra: tuple[str, dict[str, Driver]],
     active_release: tuple[str, dict[str, str]],
@@ -1485,8 +1529,7 @@ def test_regression_policy_consistency_gap_note_and_template_boundary(
     )
     assert "99/2025/NĐ-CP" not in rendered_insufficient
 
-    # 2. Multi-claim H1 failure (c1 SUPPORTED, c2 UNSUPPORTED) must record status=ABSTAINED
-    #    AND matching policy_action=ABSTAIN (never policy_action=PARTIAL with empty claims).
+    # Ticket 21 keeps c1 after H1 and records a matching PARTIAL action, even without retries.
     def handle(task: str, payload: dict[str, Any]) -> object:
         if task == "router":
             return {"intents": ["amount_limit"], "complexity": "simple", "out_of_scope": False}
@@ -1552,15 +1595,16 @@ def test_regression_policy_consistency_gap_note_and_template_boundary(
 
     assert sse_fail[-1] == {
         "event": "run.completed",
-        "status": "ABSTAINED",
+        "status": "PARTIAL",
         "abstain_reason": "insufficient_evidence",
         "contact_guidance": {"kind": "unknown", "units": []},
     }
-    assert saved_fail[1]["claims"] == []
-    assert saved_fail[1]["citations"] == []
-    assert run_fail["status"] == "ABSTAINED"
+    assert [c["claim_id"] for c in saved_fail[1]["claims"]] == ["c1"]
+    assert [c["claim_id"] for c in saved_fail[1]["citations"]] == ["c1"]
+    assert "miễn toàn bộ" not in str(sse_fail) + str(saved_fail)
+    assert run_fail["status"] == "PARTIAL"
     assert run_fail["policy_version"] == "1"
-    assert run_fail["policy_action"] == "ABSTAIN"
+    assert run_fail["policy_action"] == "PARTIAL"
 
     assert sse_col[-1] == {
         "event": "run.completed",

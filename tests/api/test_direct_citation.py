@@ -428,7 +428,7 @@ def test_exact_lookup_returns_verbatim_with_citation_without_llm(
     assert chat_model.structured_calls == []
     assert embedder.calls == []
 
-    assert [e["event"] for e in sse_events] == [
+    assert [e["event"] for e in sse_events if e != {"event": "heartbeat"}] == [
         "run.started",
         "progress",
         "progress",
@@ -652,7 +652,7 @@ def test_vector_lookup_answers_paraphrased_question_with_citations(
 
     assert embedder.calls == [[question]]
     assert {task for task, _ in chat_model.structured_calls} == {"router", "answer", "verifier"}
-    assert [e["event"] for e in sse_events] == [
+    assert [e["event"] for e in sse_events if e != {"event": "heartbeat"}] == [
         "run.started",
         "progress",
         "progress",
@@ -859,6 +859,400 @@ def test_router_rules_first_pydantic_validation_oos_and_multi_intent(
         }
 
 
+@pytest.mark.parametrize(
+    "failure",
+    [
+        "number",
+        "meaning",
+        "reference",
+        "expired",
+        "contact",
+        "extra",
+        "exception",
+        "condition",
+        "subject",
+        "occupation",
+        "salutation",
+        "advice",
+    ],
+)
+def test_scenario_keeps_only_verified_claims_after_retries(
+    infra: tuple[str, dict[str, Neo4jContainer], dict[str, Driver]],
+    active_release: tuple[str, dict[str, str], Path],
+    caplog: pytest.LogCaptureFixture,
+    failure: str,
+) -> None:
+    owner, _, drivers = infra
+    release_id, versions, _ = active_release
+    version = versions["d5-k2@2026-02-01"]
+    bad, ref = {
+        "number": ("Cán bộ phải nộp báo cáo trong 19 ngày làm việc.", version),
+        "meaning": ("Cán bộ được miễn nộp báo cáo trong 07 ngày làm việc.", version),
+        "reference": ("Cán bộ được miễn nộp báo cáo.", "not-in-release"),
+        "expired": (V1_REPORT_TEXT, versions["d5-k2@2026-01-02"]),
+        "contact": ("Cán bộ liên hệ Phòng Không Có Thật.", version),
+        "extra": ("Cán bộ phải nộp báo cáo. cán bộ được miễn toàn bộ.", version),
+        "exception": ("Cán bộ phải nộp báo cáo trừ trường hợp tập sự.", version),
+        "condition": ("Cán bộ chỉ phải nộp báo cáo nếu có bằng tiến sĩ.", version),
+        "subject": ("Đối với sinh viên, phải nộp báo cáo tổng kết.", version),
+        "occupation": ("Đối với kỹ thuật viên, phải nộp báo cáo tổng kết.", version),
+        "salutation": ("Cán bộ cho biết giới tính để xưng hô.", version),
+        "advice": ("Cán bộ không cần đối chiếu vì đây là ý kiến chính thức.", version),
+    }[failure]
+    control = {"claim_id": "duty", "text": V2_REPORT_TEXT, "evidence_refs": [version]}
+
+    def handle(task: str, payload: dict[str, Any]) -> object:
+        if task == "router":
+            return {"intents": ["deadline"], "complexity": "simple", "out_of_scope": False}
+        if task == "answer":
+            return {"claims": [control, {"claim_id": "limit", "text": bad, "evidence_refs": [ref]}]}
+        assert task == "verifier"
+        return {
+            "verdicts": [
+                {
+                    "claim_id": c["claim_id"],
+                    "support_status": (
+                        "UNSUPPORTED" if failure == "meaning" and c["text"] == bad else "SUPPORTED"
+                    ),
+                }
+                for c in payload["claims"]
+            ]
+        }
+
+    model = ScriptedChatModel(handle)
+    with make_client(owner, model=model, embeddings=SemanticEmbeddings(), graphs=drivers) as web:
+        login(web, "USER")
+        _, events, saved = ask_and_read(web, "Cán bộ phải nộp báo cáo trong thời hạn nào?")
+
+    answer = saved[1]
+    assert events[-1]["status"] == answer["status"] == "PARTIAL"
+    assert answer["release_id"] == release_id
+    assert answer["claims"] == [dict(control, kind="summary")]
+    assert len(answer["citations"]) == 1
+    assert answer["citations"][0]["version"]["version_id"] == version
+    assert answer["citations"][0]["quote"] == V2_REPORT_TEXT
+    assert answer["text"].startswith(V2_REPORT_TEXT)
+    assert answer["text"].count("Thông tin từ Trợ lý chỉ mang tính tham khảo.") == 1
+    assert "chưa đủ căn cứ" in answer["text"]
+    if failure == "meaning":
+        assert "chưa đủ căn cứ để kết luận về trường hợp miễn" in answer["text"]
+    assert bad not in str(events) + str(saved) + caplog.text
+    assert [e["event"] for e in events[-3:]] == ["answer.delta", "citations", "run.completed"]
+    assert all(e["event"] in {"run.started", "progress", "heartbeat"} for e in events[:-3])
+    assert [e.get("stage") for e in events].count("verifying") == 2
+    assert events[-3]["segment_id"] and events[-3]["claim_ids"] == ["duty"]
+    assert events[-3]["text"] == answer["text"]
+    assert events[-2]["citations"] == answer["citations"]
+    verified = [
+        [c["text"] for c in p["claims"]] for task, p in model.structured_calls if task == "verifier"
+    ]
+    expected = [V2_REPORT_TEXT, bad] if failure == "meaning" else [V2_REPORT_TEXT]
+    assert verified == [expected, expected]
+
+
+@pytest.mark.parametrize("failure", ["extra", "missing", "duplicate", "exception"])
+def test_scenario_requires_one_verdict_per_eligible_claim(
+    infra: tuple[str, dict[str, Neo4jContainer], dict[str, Driver]],
+    active_release: tuple[str, dict[str, str], Path],
+    caplog: pytest.LogCaptureFixture,
+    failure: str,
+) -> None:
+    owner, _, drivers = infra
+    _, versions, _ = active_release
+    ref = versions["d5-k2@2026-02-01"]
+    draft = "Cán bộ phải nộp báo cáo tổng kết."
+
+    def handle(task: str, payload: dict[str, Any]) -> object:
+        if task == "router":
+            return {"intents": ["deadline"], "complexity": "simple", "out_of_scope": False}
+        if task == "answer":
+            return {
+                "claims": [
+                    {"claim_id": "a", "text": draft, "evidence_refs": [ref]},
+                    {"claim_id": "b", "text": V2_REPORT_TEXT, "evidence_refs": [ref]},
+                ]
+            }
+        assert task == "verifier"
+        if failure == "exception":
+            raise RuntimeError("PRIVATE_VERIFIER_ERROR " + draft)
+        ids = {"extra": "abc", "missing": "a", "duplicate": "abb"}[failure]
+        return {"verdicts": [{"claim_id": i, "support_status": "SUPPORTED"} for i in ids]}
+
+    with make_client(
+        owner, model=ScriptedChatModel(handle), embeddings=SemanticEmbeddings(), graphs=drivers
+    ) as web:
+        login(web, "USER")
+        _, events, saved = ask_and_read(web, "Thời hạn nộp báo cáo tổng kết thế nào?")
+    assert events[-1]["status"] == saved[1]["status"] == "UNAVAILABLE"
+    assert saved[1]["claims"] == saved[1]["citations"] == []
+    for secret in (draft, V2_REPORT_TEXT, "PRIVATE_VERIFIER_ERROR"):
+        assert secret not in str(events) + str(saved) + caplog.text
+
+
+def test_scenario_conclusion_first_and_fixed_advice_follow_profile(
+    infra: tuple[str, dict[str, Neo4jContainer], dict[str, Driver]],
+    active_release: tuple[str, dict[str, str], Path],
+) -> None:
+    owner, _, drivers = infra
+    _, versions, _ = active_release
+    ref = versions["d5-k2@2026-02-01"]
+    conclusion = "Cán bộ phải nộp báo cáo tổng kết."
+    point = "Thời hạn nộp là 07 ngày làm việc."
+    advice = "Thông tin từ Trợ lý chỉ mang tính tham khảo."
+
+    def handle(task: str, payload: dict[str, Any]) -> object:
+        if task == "router":
+            return {"intents": ["obligation"], "complexity": "simple", "out_of_scope": False}
+        if task == "answer":
+            return {
+                "claims": [
+                    {"claim_id": "when", "kind": "point", "text": point, "evidence_refs": [ref]},
+                    {
+                        "claim_id": "what",
+                        "kind": "conclusion",
+                        "text": conclusion,
+                        "evidence_refs": [ref],
+                    },
+                ]
+            }
+        assert task == "verifier"
+        return {
+            "verdicts": [
+                {"claim_id": c["claim_id"], "support_status": "SUPPORTED"}
+                for c in payload["claims"]
+            ]
+        }
+
+    with make_client(
+        owner, model=ScriptedChatModel(handle), embeddings=SemanticEmbeddings(), graphs=drivers
+    ) as web:
+        login(web, "USER")
+        for address in ("Thầy/Cô", "Trung tính", "Anh/Chị"):
+            profile = web.get("me").json()
+            updated = web.patch(
+                "me/preferences",
+                json={
+                    "version": profile["version"],
+                    "position": None,
+                    "unit_id": None,
+                    "form_of_address": address,
+                },
+            )
+            assert updated.status_code == 200
+            _, events, saved = ask_and_read(web, "Tôi phải nộp báo cáo tổng kết thế nào?")
+            answer = saved[1]
+            assert answer["status"] == events[-1]["status"] == "ANSWERED"
+            assert answer["text"] == events[-3]["text"]
+            assert answer["text"].startswith(conclusion + "\n" + point)
+            assert answer["text"].count(advice) == 1
+            for label in ("Anh/Chị", "Thầy/Cô", "Trung tính"):
+                assert (label in answer["text"]) == (label == address != "Trung tính")
+            assert events[-3]["claim_ids"] == ["what", "when"]
+            assert [c["claim_id"] for c in answer["citations"]] == ["what", "when"]
+        _, exact, history = ask_and_read(web, "Trích nguyên văn Điều 5, khoản 2 số 01/2026/QĐ-ĐHCT")
+        assert history[1]["status"] == "ANSWERED"
+        assert advice not in str(history) + str(exact)
+
+
+@pytest.mark.parametrize(
+    "repair",
+    [
+        "correct",
+        "omit",
+        "omit-all-bad",
+        "duplicate",
+        "change-control",
+        "lose-both",
+        "offline",
+        "only-gap",
+        "invalid",
+        "revoked",
+        "revoked-with-independent",
+    ],
+)
+def test_scenario_rechecks_the_entire_replacement_and_marks_omissions(
+    infra: tuple[str, dict[str, Neo4jContainer], dict[str, Driver]],
+    active_release: tuple[str, dict[str, str], Path],
+    repair: str,
+) -> None:
+    from ctu_assistant.ai.retrieval import BudgetConfig
+
+    owner, _, drivers = infra
+    _, versions, _ = active_release
+    ref = versions["d5-k2@2026-02-01"]
+    duty = "Cán bộ phải nộp báo cáo tổng kết."
+    deadline = "Thời hạn nộp là 07 ngày làm việc."
+    wrong = "Cán bộ được miễn nộp báo cáo."
+    retry = False
+
+    def handle(task: str, payload: dict[str, Any]) -> object:
+        nonlocal retry
+        if task == "router":
+            return {"intents": ["obligation"], "complexity": "simple", "out_of_scope": False}
+        if task == "answer":
+            retry = "verification_feedback" in payload
+            if retry and repair == "only-gap":
+                return {"gaps": [{"gap_id": "x", "description": "PRIVATE_GAP"}]}
+            if retry and repair in ("lose-both", "offline", "invalid"):
+                return {"claims": [{"claim_id": "lost", "text": wrong, "evidence_refs": [ref]}]}
+            bad_control = (retry and repair == "change-control") or (
+                not retry and repair == "omit-all-bad"
+            )
+            control = wrong if bad_control else duty
+            if retry and repair.startswith("revoked"):
+                control = duty.rstrip(".")
+            claims = [{"claim_id": "a", "text": control, "evidence_refs": [ref]}]
+            if not retry and repair == "revoked-with-independent":
+                claims.append({"claim_id": "when", "text": deadline, "evidence_refs": [ref]})
+            if not retry or repair not in ("omit", "omit-all-bad"):
+                detail = deadline if retry and not repair.startswith("revoked") else wrong
+                if repair in ("omit-all-bad", "duplicate"):
+                    detail = duty.rstrip(".") if retry else "Thời hạn nộp là 99 ngày."
+                claims.append({"claim_id": "b", "text": detail, "evidence_refs": [ref]})
+            return {"claims": claims}
+        assert task == "verifier"
+        if repair == "offline" and payload["claims"][0]["claim_id"] == "lost":
+            raise RuntimeError("verifier_failed")
+        if repair == "invalid" and payload["claims"][0]["claim_id"] == "lost":
+            return {"verdicts": [{"claim_id": "unknown", "support_status": "SUPPORTED"}]}
+        return {
+            "verdicts": [
+                {
+                    "claim_id": c["claim_id"],
+                    "support_status": "UNSUPPORTED"
+                    if c["text"] == wrong or (retry and repair.startswith("revoked"))
+                    else "SUPPORTED",
+                }
+                for c in payload["claims"]
+            ]
+        }
+
+    with make_client(
+        owner,
+        model=ScriptedChatModel(handle),
+        embeddings=SemanticEmbeddings(),
+        graphs=drivers,
+        budget_config=BudgetConfig(max_model_calls=5) if repair == "invalid" else None,
+    ) as web:
+        login(web, "USER")
+        _, events, saved = ask_and_read(web, "Cán bộ phải nộp báo cáo tổng kết thế nào?")
+    assert wrong not in str(events) + str(saved)
+    if repair.startswith("revoked"):
+        # The original question and a valid source quote can both contain this wording.
+        streamed = "".join(e["text"] for e in events if e["event"] == "answer.delta")
+        assert duty.rstrip(".") not in streamed + saved[1]["text"] + str(saved[1]["claims"])
+    if repair == "revoked":
+        assert events[-1]["status"] == saved[1]["status"] == "ABSTAINED"
+        assert saved[1]["claims"] == saved[1]["citations"] == []
+        return
+    if repair in ("offline", "invalid"):
+        assert events[-1]["status"] == saved[1]["status"] == "UNAVAILABLE"
+        assert saved[1]["claims"] == saved[1]["citations"] == []
+        return
+    expected = {
+        "correct": [duty, deadline],
+        "omit": [duty],
+        "omit-all-bad": [duty],
+        "duplicate": [duty],
+        "change-control": [deadline],
+        "lose-both": [duty],
+        "only-gap": [duty],
+        "revoked-with-independent": [deadline],
+    }
+    assert [c["text"] for c in saved[1]["claims"]] == expected[repair]
+    assert (
+        saved[1]["status"]
+        == events[-1]["status"]
+        == ("ANSWERED" if repair == "correct" else "PARTIAL")
+    )
+    if repair != "correct":
+        assert "chưa đủ căn cứ" in saved[1]["text"]
+    if repair in ("omit-all-bad", "duplicate"):
+        assert "chưa đủ căn cứ để kết luận về thời hạn" in saved[1]["text"]
+    if repair == "revoked-with-independent":
+        assert "thời hạn" not in saved[1]["text"].split("chưa đủ căn cứ")[-1].casefold()
+        assert [c["claim_id"] for c in saved[1]["citations"]] == ["when"]
+
+
+@pytest.mark.parametrize("mode", ["exhausted", "gap", "forgotten", "new-target"])
+def test_scenario_deadline_keeps_search_budget_and_labels_the_missing_part(
+    mode: str,
+    infra: tuple[str, dict[str, Neo4jContainer], dict[str, Driver]],
+    active_release: tuple[str, dict[str, str], Path],
+) -> None:
+    from ctu_assistant.ai.retrieval import BudgetConfig
+
+    owner, _, drivers = infra
+    _, versions, _ = active_release
+    ref = versions["d5-k2@2026-02-01"]
+    duty = "Cán bộ cần nộp báo cáo tổng kết."
+
+    def handle(task: str, payload: dict[str, Any]) -> object:
+        if task == "router":
+            return {"intents": ["deadline"], "complexity": "simple", "out_of_scope": False}
+        if task == "answer":
+            control = {"claim_id": "a", "text": duty, "evidence_refs": [ref]}
+            if mode == "gap" or (mode == "new-target" and "verification_feedback" in payload):
+                return {
+                    "claims": [control],
+                    "gaps": [
+                        {
+                            "gap_id": "limit",
+                            "description": "PRIVATE_GAP",
+                            "retrieval_target": "Điều 5",
+                        }
+                    ],
+                }
+            if mode == "forgotten" and "verification_feedback" in payload:
+                return {
+                    "claims": [
+                        control,
+                        {"claim_id": "b", "text": "Cán bộ nộp báo cáo.", "evidence_refs": [ref]},
+                    ]
+                }
+            return {
+                "claims": [
+                    control,
+                    {
+                        "claim_id": "b",
+                        "text": "Thời hạn nộp là 99 ngày làm việc.",
+                        "evidence_refs": [ref],
+                    },
+                ],
+                "gaps": [
+                    {
+                        "gap_id": "limit",
+                        "description": "PRIVATE_GAP",
+                        "retrieval_target": None if mode == "new-target" else "Điều 5",
+                    }
+                ],
+            }
+        assert task == "verifier"
+        return {
+            "verdicts": [
+                {"claim_id": c["claim_id"], "support_status": "SUPPORTED"}
+                for c in payload["claims"]
+            ]
+        }
+
+    with make_client(
+        owner,
+        model=ScriptedChatModel(handle),
+        embeddings=SemanticEmbeddings(),
+        graphs=drivers,
+        budget_config=BudgetConfig(max_regenerations=int(mode in ("forgotten", "new-target"))),
+    ) as web:
+        login(web, "USER")
+        _, events, saved = ask_and_read(web, "Thời hạn nộp báo cáo tổng kết thế nào?")
+    assert events[-1]["status"] == saved[1]["status"] == "PARTIAL"
+    assert saved[1]["text"].startswith(duty)
+    assert "99 ngày" not in str(events) + str(saved)
+    assert "PRIVATE_GAP" not in str(events) + str(saved)
+    assert [e.get("stage") for e in events].count("retrieving") == 2
+    assert "chưa đủ căn cứ để kết luận về thời hạn" in saved[1]["text"]
+    assert "Thông tin từ Trợ lý chỉ mang tính tham khảo." in saved[1]["text"]
+
+
 def test_verifier_blocks_wrong_version_number_date_meaning_and_never_leaks_draft(
     infra: tuple[str, dict[str, Neo4jContainer], dict[str, Driver]],
     active_release: tuple[str, dict[str, str], Path],
@@ -928,7 +1322,7 @@ def test_verifier_blocks_wrong_version_number_date_meaning_and_never_leaks_draft
                     "claims": [
                         {
                             "claim_id": "c1",
-                            "text": "NHAP_SAI_NGHIA: Cán bộ được miễn nộp báo cáo trong 07 ngày từ 01/02/2026.",
+                            "text": "NHAP_SAI_NGHIA: Cán bộ được miễn nộp báo cáo trong 07 ngày làm việc từ 01/02/2026.",
                             "evidence_refs": [v2_active],
                         }
                     ]
@@ -938,7 +1332,7 @@ def test_verifier_blocks_wrong_version_number_date_meaning_and_never_leaks_draft
                     "claims": [
                         {
                             "claim_id": "c1",
-                            "text": "NHAP_VERIFIER_LOI: Nộp báo cáo trong 07 ngày từ 01/02/2026.",
+                            "text": "NHAP_VERIFIER_LOI: Nộp báo cáo trong 07 ngày làm việc từ 01/02/2026.",
                             "evidence_refs": [v2_active],
                         }
                     ]
@@ -1082,7 +1476,6 @@ def test_verifier_blocks_wrong_version_number_date_meaning_and_never_leaks_draft
                 "ABSTAINED",
                 "insufficient_evidence",
             ),
-            ("Thử hai nhận định?", "NHAP_HAI", "ABSTAINED", "insufficient_evidence"),
             ("Thử vượt ngữ cảnh?", "NHAP_DAI", "UNAVAILABLE", "model_unavailable"),
             ("Thử quá nhiều tham chiếu?", "NHAP_REF_LA", "ABSTAINED", "insufficient_evidence"),
             (
@@ -1110,6 +1503,13 @@ def test_verifier_blocks_wrong_version_number_date_meaning_and_never_leaks_draft
             assert saved[1]["claims"] == []
             assert V2_REPORT_TEXT not in json.dumps(sse, ensure_ascii=False)
             assert saved[1]["citations"] == []
+
+        # Ticket 21 retains the independently verified part of a mixed draft.
+        _, mixed, history = ask_and_read(web, "Thử hai nhận định?")
+        assert mixed[-1]["status"] == history[1]["status"] == "PARTIAL"
+        assert "NHAP_HAI" not in str(mixed) + str(history)
+        assert [c["claim_id"] for c in history[1]["claims"]] == ["c1"]
+        assert [c["claim_id"] for c in history[1]["citations"]] == ["c1"]
 
         # Bounded regeneration: attempt 1 draft is never leaked; verified attempt 2 is emitted/saved.
         _, regen_sse, regen_saved = ask_and_read(web, "Thử sửa lần hai về thời hạn nộp báo cáo?")

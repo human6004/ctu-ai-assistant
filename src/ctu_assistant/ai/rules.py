@@ -707,6 +707,59 @@ def _extract_subject_matches(text: str) -> tuple[dict[str, str], list[tuple[str,
     return found, excluded
 
 
+_GENERAL_SUBJECT = re.compile(
+    r"\b(?:cán bộ|giáo viên|công chức|học viên|người lao động|nhân viên|người học)\b"
+)
+
+
+def preserves_case_condition(claim: str, source: str) -> bool:
+    """Keep a qualified provision intact unless the qualification concerns a separate act."""
+    text, quote = _norm_key(claim), _norm_key(source)
+    if text == quote:
+        return True
+    if re.search(r"\b(?:từ đủ|trở lên|không trong thời gian)\b", quote):
+        return False
+    if "trường hợp" not in quote:
+        return True
+    # Only accept a verbatim first clause followed by a distinct, explicitly named activity.
+    # The Verifier still checks the meaning against the entire quote.
+    parts = re.split(r"[;.]\s+", quote, maxsplit=1)
+    if len(parts) != 2 or parts[0] != text.rstrip(".") or "trường hợp" in parts[0]:
+        return False
+    activity = re.match(r"việc (.+?) trong trường hợp\b", parts[1])
+    if not activity or re.search(
+        r"\b(?:này|đó|trên|nêu trên|chi trả|thanh toán|giải ngân|thực hiện)\b", activity[1]
+    ):
+        return False
+    return set(activity[1].split()).isdisjoint(parts[0].split())
+
+
+def subjects_match_source(claim: str, source: str) -> bool:
+    """A Claim can mention multiple groups in one dimension, unlike a profile."""
+
+    def groups(text: str) -> set[str] | None:
+        normalized = _norm_key(text)
+        spans = set()
+        for _, _, pattern in (*_SUBJECT_DIMENSION_PATTERNS, ("", "", _GENERAL_SUBJECT)):
+            for match in pattern.finditer(normalized):
+                if _NEGATED_SUBJECT_PREFIX.search(normalized[: match.start()]):
+                    return None  # Preserve exclusions verbatim.
+                spans.add(match.span())
+        # A title such as “Phó trưởng khoa” is not also a mention of “Trưởng khoa”.
+        names = set()
+        end = 0
+        for start, stop in sorted(spans, key=lambda span: (span[0], -span[1])):
+            if start >= end:
+                names.add(normalized[start:stop])
+                end = stop
+        return names
+
+    if _norm_key(claim) == _norm_key(source):
+        return True
+    claimed, stated = groups(claim), groups(source)
+    return claimed is not None and stated is not None and claimed <= stated
+
+
 def extract_subject_dimensions(text: str) -> dict[str, str]:
     """Deterministically extract verified subject dimensions from a position label or question."""
     return _extract_subject_matches(text)[0]
