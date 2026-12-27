@@ -141,6 +141,9 @@ class State(TypedDict, total=False):
     last_verified: answer_mod.VerifiedResult | None
     exact_verbatim: bool
     feedback: str | None
+    retry_result: answer_mod.VerifiedResult | None
+    retry_topics: dict[str, str]
+    retry_gaps: tuple[answer_mod.EvidenceGap, ...]
     next_step: Literal["generate_legal", "retrieve_targeted", "await_clarification", "__end__"]
     after_targeted: Literal[
         "generate_legal", "verify_legal", "respond_fixed", "await_clarification"
@@ -209,18 +212,17 @@ def route_after_verify_legal(
 def _relevant_external_refs(
     question: str,
     evidences: list[EvidenceItem],
-    draft: answer_mod.GeneratedDraft,
+    result: answer_mod.VerifiedResult,
+    gaps: Sequence[answer_mod.EvidenceGap],
     external_refs: list[ExternalRef],
 ) -> list[ExternalRef]:
     """Scope external references to cited claims, top evidence, or explicit target/question matches."""
     if not external_refs:
         return []
-    cited_versions = {ref for claim in draft.claims for ref in claim.evidence_refs}
+    cited_versions = {ref for claim in result.claims for ref in claim.evidence_refs}
     top_unit = evidences[0].unit_id if evidences else None
-    targets = [
-        (gap.retrieval_target or "").casefold() for gap in draft.gaps if gap.retrieval_target
-    ]
-    gap_reasons = {gap.source_gap for gap in draft.gaps if gap.source_gap}
+    targets = [(gap.retrieval_target or "").casefold() for gap in gaps if gap.retrieval_target]
+    gap_reasons = {gap.source_gap for gap in gaps if gap.source_gap}
     q_low = question.casefold()
     matched: list[ExternalRef] = []
     for ref in external_refs:
@@ -358,6 +360,7 @@ def _build_gap_note(
     *,
     partial: bool,
     address: str,
+    missing_part: str | None = None,
 ) -> str:
     """Render deterministic gap/missing-reference explanation; never echo unverified LLM gap text."""
     matching = [
@@ -382,9 +385,13 @@ def _build_gap_note(
             address,
         )
     if partial:
+        limit = (
+            f"Trợ lý chưa đủ căn cứ để kết luận về {missing_part}. "
+            if missing_part
+            else "Một số nội dung liên quan trong câu hỏi chưa đủ căn cứ để kết luận. "
+        )
         return address_template(
-            "Một số nội dung liên quan trong câu hỏi chưa đủ căn cứ để kết luận. "
-            "Trợ lý không suy diễn phần còn thiếu; Anh/Chị vui lòng kiểm tra bản chính thức "
+            limit + "Anh/Chị vui lòng kiểm tra bản chính thức "
             "hoặc liên hệ đơn vị phụ trách để được hướng dẫn.",
             address,
         )
@@ -592,6 +599,14 @@ class Runtime:
     ) -> Answer:
         action: PolicyAction | None = decision.action if decision else None
         version = decision.version if decision else None
+        if (
+            status in ("ANSWERED", "PARTIAL")
+            and claims
+            and answer_mod.needs_disclaimer(claims, state["decision"].classification.intents)
+        ):
+            text += "\n\n" + address_template(
+                answer_mod.DISCLAIMER, state["run"].user_context.form_of_address
+            )
         return Answer(
             text=text,
             status=status,
@@ -695,6 +710,9 @@ class Runtime:
             clarify_units=(),
             generated_draft=None,
             last_verified=None,
+            retry_result=None,
+            retry_topics={},
+            retry_gaps=(),
             feedback=None,
             pending_target=None,
         )
@@ -1080,6 +1098,9 @@ class Runtime:
             "pending_target": None,
             "generated_draft": None,
             "last_verified": None,
+            "retry_result": None,
+            "retry_topics": {},
+            "retry_gaps": (),
             "feedback": None,
             "exact_verbatim": False,
         }
@@ -1574,6 +1595,9 @@ class Runtime:
             "tried_targets": tried,
             "pending_target": None,
             "feedback": None,
+            "retry_result": None if found_new else state.get("retry_result"),
+            "retry_topics": {} if found_new else state.get("retry_topics", {}),
+            "retry_gaps": () if found_new else state.get("retry_gaps", ()),
             "last_verified": None if found_new else state.get("last_verified"),
             "after_targeted": "generate_legal" if found_new else "verify_legal",
         }
@@ -1592,6 +1616,7 @@ class Runtime:
                 )
             }
         as_of, event_date, _ = self._effective_dates(state)
+        previous = state.get("retry_result")
         try:
             draft = await answer_mod.generate_short_draft(
                 state["run"].question,
@@ -1602,11 +1627,14 @@ class Runtime:
                 budget=self._budget(state),
                 model_timeout=self.model_timeout,
                 feedback=state.get("feedback"),
+                retry_claim_ids=tuple(state.get("retry_topics", {})),
                 external_refs=state.get("external_refs", ()),
                 regulation_resolution=state.get("regulation_resolution"),
                 user_facts=self._user_facts_payload(state) or None,
             )
         except BudgetExceededError:
+            if previous:
+                return {"last_verified": previous}
             return {"fixed": self._insufficient(state, profile=self.model.profile)}
         except answer_mod.GeneratorUnavailableError:
             return {
@@ -1619,11 +1647,19 @@ class Runtime:
                     decision=None,
                 )
             }
+        if state.get("retry_topics"):
+            # Repeating one statement under a second ID cannot repair an omitted topic.
+            unique: dict[tuple[str, frozenset[str]], answer_mod.DraftClaim] = {}
+            for claim in draft.claims:
+                key = (answer_mod.claim_key(claim.text), frozenset(claim.evidence_refs))
+                unique.setdefault(key, claim)
+            draft = draft.model_copy(update={"claims": list(unique.values())})
         return {"generated_draft": draft, "last_verified": None, "next_step": "__end__"}
 
     async def verify_legal(self, state: State) -> State:
         write = get_stream_writer()
         cached = state.get("last_verified")
+        previous = state.get("retry_result")
         if cached is None:
             write("verifying")
         run = state["run"]
@@ -1662,6 +1698,7 @@ class Runtime:
                     disallowed_version_ids=disallowed_ids,
                     conflicting_version_ids=conflicting_ids,
                     resolution=reg_res,
+                    fallback=previous,
                 )
             except SourceUnavailableError:
                 write(self._source_unavailable(state))
@@ -1679,95 +1716,78 @@ class Runtime:
                 )
                 return {"next_step": "__end__"}
             except BudgetExceededError:
-                write(self._insufficient(state, profile=profile))
-                return {"next_step": "__end__"}
+                if not previous:
+                    write(self._insufficient(state, profile=profile))
+                    return {"next_step": "__end__"}
+                result = previous
 
-        # Any asserted claim failing H1 rejects the entire draft (no faulty claim ever leaks).
+        # Recheck the complete replacement before releasing any part of it.
+        retry_topics = state.get("retry_topics", {})
+        if result.claim_signals and not result.claims:
+            previous = None
+        # Without new evidence a retry cannot resolve an outstanding gap by omission.
+        gaps = tuple(dict.fromkeys((*state.get("retry_gaps", ()), *draft.gaps)))
+        retry_limit = None
         if not result.passed:
             if (
                 not exact_verbatim
                 and budget.regenerations < budget.max_regenerations
                 and budget.model_calls + 2 <= budget.max_model_calls
+                and budget.tool_calls < budget.max_tool_calls
+                and not budget.exhausted_reason
+                and not budget.is_expired()
             ):
                 try:
                     budget.consume_regeneration()
                 except BudgetExceededError:
-                    if reg_res is not None and reg_res.conflicts:
-                        write(await self._conflict_abstain(state, reg_res, profile=profile))
-                        return {"next_step": "__end__"}
-                    write(self._insufficient(state, profile=profile))
-                    return {"next_step": "__end__"}
-                return {"feedback": result.failure_reason, "next_step": "generate_legal"}
+                    pass  # Deadline crossed. Finish with the verified subset.
+                else:
+                    return {
+                        "feedback": result.failure_reason,
+                        "retry_result": result if result.claims else previous,
+                        "retry_topics": {
+                            **retry_topics,
+                            **{c.claim_id: answer_mod.missing_part(c) for c in draft.claims},
+                        },
+                        "retry_gaps": gaps,
+                        "next_step": "generate_legal",
+                    }
             if not exact_verbatim:
                 if budget.regenerations >= budget.max_regenerations:
-                    budget.mark_exhausted("max_regenerations")
+                    retry_limit = "max_regenerations"
                 elif budget.model_calls + 2 > budget.max_model_calls:
-                    budget.mark_exhausted("max_model_calls")
-            # When unresolved conflict persists after regeneration budget, keep only verified
-            # independent claims (PARTIAL/conflict) or abstain with conflict warning (AC5).
+                    retry_limit = "max_model_calls"
+                elif budget.tool_calls >= budget.max_tool_calls:
+                    retry_limit = "max_tool_calls"
+
+        # A gap-only retry cannot erase independent support from the same evidence and facts.
+        # A source or verifier outage has already returned UNAVAILABLE above.
+        if not result.claims and previous:
+            result = previous
+        if not result.claims and not gaps:
+            if retry_limit:
+                budget.mark_exhausted(retry_limit)
             if reg_res is not None and reg_res.conflicts:
-                safe_claims = [
-                    c
-                    for c in draft.claims
-                    if not (set(c.evidence_refs) & (conflicting_ids | disallowed_ids))
-                ]
-                recovered = None
-                if safe_claims:
-                    try:
-                        filtered = answer_mod.GeneratedDraft(claims=safe_claims, gaps=draft.gaps)
-                        recovered = await answer_mod.verify_draft(
-                            filtered,
-                            release=release,
-                            as_of=as_of,
-                            event_date=event_date,
-                            as_of_source=as_of_source,
-                            evidences=state["evidences"],
-                            retriever=self.retriever,
-                            model=self.model,
-                            budget=budget,
-                            model_timeout=self.model_timeout,
-                            exact_verbatim=False,
-                            required_companions=state.get("required_companions"),
-                            disallowed_version_ids=disallowed_ids,
-                            conflicting_version_ids=conflicting_ids,
-                            resolution=reg_res,
-                        )
-                    except SourceUnavailableError:
-                        write(self._source_unavailable(state))
-                        return {"next_step": "__end__"}
-                    except answer_mod.VerifierUnavailableError:
-                        write(
-                            self._with_policy(
-                                state,
-                                text=UNAVAILABLE_MODEL,
-                                status="UNAVAILABLE",
-                                profile=profile,
-                                reason="model_unavailable",
-                                decision=None,
-                            )
-                        )
-                        return {"next_step": "__end__"}
-                    except BudgetExceededError:
-                        recovered = None
-                if recovered is not None and recovered.passed:
-                    result = recovered
-                else:
-                    write(await self._conflict_abstain(state, reg_res, profile=profile))
-                    return {"next_step": "__end__"}
+                write(await self._conflict_abstain(state, reg_res, profile=profile))
             else:
                 write(self._insufficient(state, profile=profile))
-                return {"next_step": "__end__"}
+            return {"next_step": "__end__"}
 
-        # All asserted claims passed H1. Evaluate Decision Policy over verified claims + gaps + conflicts.
+        # Only verified claims can be rendered. Failed signals keep the decision partial.
         relevant_refs = _relevant_external_refs(
             run.question,
             state.get("evidences", []),
-            draft,
+            result,
+            gaps,
             state.get("external_refs", []),
         )
         tried = set(state.get("tried_targets", ()))
         gap_signals: list[ClaimSignal] = []
-        for idx, gap in enumerate(draft.gaps, start=1):
+        current_ids = {c.claim_id for c in draft.claims} | {c.claim_id for c in result.claims}
+        omitted = [topic for key, topic in retry_topics.items() if key not in current_ids]
+        if omitted:
+            gap_signals.append(ClaimSignal("gap:omitted", "UNSUPPORTED", False, False))
+        for idx, gap in enumerate(gaps, start=1):
             target = (gap.retrieval_target or "").strip() or None
             if target and _norm_target(target) in tried:
                 target = None
@@ -1791,9 +1811,7 @@ class Runtime:
             elif budget.is_expired():
                 budget.mark_exhausted("deadline_ms")
 
-        unresolved_temporal = _matching_unresolved_temporal(
-            state.get("resolutions", []), draft.gaps
-        )
+        unresolved_temporal = _matching_unresolved_temporal(state.get("resolutions", []), gaps)
         temporal_signals: list[ClaimSignal] = []
         for idx, item in enumerate(unresolved_temporal, start=1):
             if item.resolution.status == "NEEDS_CLARIFICATION" and item.resolution.missing_fact:
@@ -1866,6 +1884,8 @@ class Runtime:
                 "next_step": "retrieve_targeted",
             }
 
+        if retry_limit:
+            budget.mark_exhausted(retry_limit)
         address = run.user_context.form_of_address
         assumption_note = (
             answer_mod.format_assumptions_note(reg_res.used_assumptions, address=address)
@@ -1968,6 +1988,11 @@ class Runtime:
                 relevant_refs,
                 partial=(pol.action == "PARTIAL"),
                 address=address,
+                missing_part=", ".join(
+                    dict.fromkeys(part for part in (result.missing_part, *omitted) if part)
+                )
+                or (previous.missing_part if previous else None)
+                or answer_mod.missing_topic(state["decision"].classification.intents),
             )
         )
 
@@ -2194,6 +2219,9 @@ class Runtime:
             last_verified=None,
             exact_verbatim=False,
             feedback=None,
+            retry_result=None,
+            retry_topics={},
+            retry_gaps=(),
             next_step="__end__",
         )
         async for event in self._consume(run, initial):

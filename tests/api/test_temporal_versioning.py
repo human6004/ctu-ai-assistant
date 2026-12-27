@@ -1228,6 +1228,55 @@ def test_ac3_old_keyword_match_note_and_unverified_merge_cites_both_clauses(
         assert MERGE_AMEND_TEXT not in json.dumps([events, incomplete], ensure_ascii=False)
 
 
+def test_h1_drops_orphaned_provision_but_keeps_independent_support(
+    infra: tuple[str, dict[str, Driver]],
+    active_release: tuple[str, dict[str, str], dict[str, str]],
+) -> None:
+    owner, drivers = infra
+    _, versions, _ = active_release
+
+    def handle(task: str, payload: dict[str, Any]) -> object:
+        if task == "router":
+            return {"intents": ["amount_limit"], "complexity": "simple", "out_of_scope": False}
+        if task == "answer":
+            return {
+                "claims": [
+                    {"claim_id": cid, "text": text, "evidence_refs": [versions[key]]}
+                    for cid, text, key in (
+                        ("training", NEW_TRAINING_V2, "d5-k1@2026-02-01"),
+                        ("field", MERGE_ORIG_TEXT, "d6-merge@2026-01-02"),
+                        ("change", MERGE_AMEND_TEXT, "d3-amend@2026-02-03"),
+                    )
+                ]
+            }
+        assert task == "verifier"
+        return {
+            "verdicts": [
+                {
+                    "claim_id": c["claim_id"],
+                    "support_status": "UNSUPPORTED" if c["claim_id"] == "change" else "SUPPORTED",
+                }
+                for c in payload["claims"]
+            ]
+        }
+
+    with make_client(
+        owner,
+        model=ScriptedChatModel(handle),
+        embeddings=ControlledEmbeddings(),
+        graphs=drivers,
+        clock=lambda: date(2026, 3, 15),
+    ) as web:
+        login(web, "USER")
+        _, events, saved, _ = ask_and_read(
+            web, "Mức bồi dưỡng chuyên môn và trợ cấp thực địa hiện nay?"
+        )
+    assert saved[1]["status"] == events[-1]["status"] == "PARTIAL", events[-1]
+    assert [c["claim_id"] for c in saved[1]["claims"]] == ["training"]
+    assert [c["quote"] for c in saved[1]["citations"]] == [NEW_TRAINING_V2]
+    assert MERGE_ORIG_TEXT not in str(saved) + str(events)
+
+
 def test_ac4_promulgates_undetermined_scope_and_effective_to_boundary_tbd(
     infra: tuple[str, dict[str, Driver]],
     active_release: tuple[str, dict[str, str], dict[str, str]],
