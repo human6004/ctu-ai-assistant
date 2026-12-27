@@ -1,22 +1,83 @@
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Download, MessageCircle, Pencil, PencilLine, Search, Trash2 } from "lucide-react";
 import { uiPreview } from "../app/preview";
 import { conversationTitle as title } from "../app/user.sample";
 import { PreviewDialog } from "../app/PreviewDialog";
 import { StateView } from "../app/StateView";
 import { SampleCitationLink } from "./AnswerParts";
+import {
+  conversations, exportConversations, maxConversationTitle, maxHistoryQuery, type Conversation,
+} from "../transport/chat";
 import { normalizeTitle, titleOf, type ChatController } from "./Chat";
 
+export function ExportHistory({ sessionId, id }: { sessionId: string; id?: string }) {
+  const pending = useRef<AbortController | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  useEffect(() => () => pending.current?.abort(), [sessionId, id]);
+  const label = id ? "Xuất hội thoại" : "Xuất toàn bộ lịch sử";
+
+  async function download() {
+    const request = new AbortController();
+    pending.current = request;
+    setBusy(true);
+    setError("");
+    try {
+      await exportConversations(sessionId, request.signal, id);
+    } catch {
+      if (!request.signal.aborted) setError("Không thể tải lịch sử. Hãy thử lại.");
+    } finally {
+      if (!request.signal.aborted) setBusy(false);
+    }
+  }
+
+  return <>
+    <button className={id ? "icon" : "btn-secondary"} aria-label={label} title={label}
+      type="button" disabled={busy} onClick={download}>
+      <Download />{!id && (busy ? "Đang tải…" : label)}
+    </button>
+    {error && <p role="alert">{error}</p>}
+  </>;
+}
+
 export function HistoryPage({ controller, onChat }: { controller: ChatController; onChat: () => void }) {
-  const { list, listError, loading, busy, open, startNew } = controller;
-  const waitingForList = loading || (busy && !list.length);
+  const { list, listError, loading, busy, open, startNew, rename, sessionId } = controller;
   const [query, setQuery] = useState("");
+  const [editing, setEditing] = useState<string>();
+  const [name, setName] = useState("");
+  const [error, setError] = useState<string>();
   const search = useRef<HTMLInputElement>(null);
-  const filter = normalizeTitle(query).toLocaleLowerCase("vi");
-  const matches = list.filter(item => titleOf(item).toLocaleLowerCase("vi").includes(filter));
+  const filter = normalizeTitle(query);
+  const [results, setResults] = useState<Conversation[]>();
+  const [searchError, setSearchError] = useState("");
+  const matches = filter ? results ?? [] : list;
+  const waitingForList = loading || (busy && !list.length) || (!!filter && !results && !searchError);
+
+  useEffect(() => {
+    if (!filter) return;
+    const request = new AbortController();
+    const timer = setTimeout(async () => {
+      try {
+        const items = await conversations(sessionId, request.signal, filter);
+        if (!request.signal.aborted) setResults(items);
+      } catch {
+        if (!request.signal.aborted) setSearchError("Không thể tìm hội thoại. Hãy thử lại.");
+      }
+    }, 250);
+    return () => { clearTimeout(timer); request.abort(); };
+  }, [filter, sessionId]);
+
+  function changeQuery(text: string) {
+    if (normalizeTitle(text) !== filter) {
+      setResults(undefined);
+      setSearchError("");
+      setEditing(undefined);
+    }
+    setQuery(text);
+  }
 
   function resetSearch() {
-    setQuery("");
+    changeQuery("");
     search.current?.focus();
   }
 
@@ -34,7 +95,7 @@ export function HistoryPage({ controller, onChat }: { controller: ChatController
             <div className="input search-input">
               <Search />
               <input ref={search} type="search" aria-label="Tìm theo tiêu đề" placeholder="Tìm theo tiêu đề hội thoại…"
-                value={query} onChange={event => setQuery(event.target.value)} />
+                value={query} disabled={busy} maxLength={maxHistoryQuery} onChange={event => changeQuery(event.target.value)} />
             </div>
           )}
           {waitingForList && <StateView kind="loading" title="Đang tải lịch sử…" />}
@@ -46,8 +107,8 @@ export function HistoryPage({ controller, onChat }: { controller: ChatController
             !waitingForList && !listError && <StateView kind="empty" title="Chưa có hội thoại nào." description="Bắt đầu hỏi để xem lại hội thoại tại đây." />
           ) : (
             <div role="status">
-              {!matches.length && (
-                <StateView kind="empty" title="Không tìm thấy hội thoại" description="Thử tiêu đề khác trong danh sách đã tải."
+              {!waitingForList && !matches.length && (
+                <StateView kind={searchError ? "error" : "empty"} title={searchError || "Không tìm thấy hội thoại"}
                   actions={<button className="btn-secondary" onClick={resetSearch}>Bỏ lọc</button>} />
               )}
             </div>
@@ -56,19 +117,47 @@ export function HistoryPage({ controller, onChat }: { controller: ChatController
             <ul className="result-list">
               {matches.map(item => (
                 <li key={item.conversation_id}>
-                  <button className="result-link"
-                    onClick={() => { onChat(); void open(item); }}>
-                    <MessageCircle />
-                    <span>{titleOf(item)}
-                      {item.updated_at && <time dateTime={item.updated_at}>{new Date(item.updated_at).toLocaleString("vi-VN", {
-                        dateStyle: "short", timeStyle: "short",
-                      })}</time>}
-                    </span>
-                  </button>
+                  {editing === item.conversation_id ? (
+                    <form className="history-rename" onSubmit={async event => {
+                      event.preventDefault();
+                      if (busy || !name.trim()) return;
+                      const failure = await rename(editing, name.trim());
+                      setError(failure);
+                      if (!failure) {
+                        setEditing(undefined);
+                        changeQuery("");
+                      }
+                    }}>
+                      <input className="control" aria-label="Tên mới" autoFocus required maxLength={maxConversationTitle}
+                        disabled={busy} value={name} onChange={event => setName(event.target.value)} />
+                      <button className="btn-primary" disabled={busy || !name.trim()}>Lưu tên</button>
+                      <button className="btn-secondary" type="button" disabled={busy}
+                        onClick={() => setEditing(undefined)}>Hủy</button>
+                      {error && <p role="alert">{error}</p>}
+                    </form>
+                  ) : <>
+                    <button className="result-link"
+                      onClick={() => { onChat(); void open(item); }}>
+                      <MessageCircle />
+                      <span>{titleOf(item)}
+                        {item.updated_at && <time dateTime={item.updated_at}>{new Date(item.updated_at).toLocaleString("vi-VN", {
+                          dateStyle: "short", timeStyle: "short",
+                        })}</time>}
+                      </span>
+                    </button>
+                    <button type="button" className="icon" aria-label="Đổi tên hội thoại" title="Đổi tên hội thoại"
+                      disabled={busy || loading} onClick={() => {
+                        setName(titleOf(item));
+                        setError(undefined);
+                        setEditing(item.conversation_id);
+                      }}><Pencil /></button>
+                    <ExportHistory sessionId={sessionId} id={item.conversation_id} />
+                  </>}
                 </li>
               ))}
             </ul>
           )}
+          {!!list.length && <ExportHistory sessionId={sessionId} />}
         </section>
         {uiPreview && <HistoryPreview />}
       </div>
@@ -84,7 +173,7 @@ export function HistoryPreview({ account = false }: { account?: boolean }) {
     <section className="shell-card sample-panel" aria-label="Thao tác mẫu">
       <span className="state-badge">Dữ liệu mẫu</span>
       <h3>{title}</h3>
-      <p>Thử các thao tác trên hội thoại minh họa. Chưa thể thay đổi hay xuất lịch sử thật.</p>
+      <p>Các nút trong phần minh họa này không thay đổi hay xuất lịch sử của bạn.</p>
       <div className="action-row">
         {!account && <button className="btn-secondary" onClick={() => setAction("rename")}><Pencil />{actionLabels.rename}</button>}
         <button className="btn-secondary" onClick={() => setAction("export")}><Download />{actionLabels.export}</button>

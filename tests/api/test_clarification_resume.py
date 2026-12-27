@@ -1303,6 +1303,7 @@ def test_foreign_reads_do_not_lock_overdue_runs(
     ) as web:
         login_account(web, "user_a@example.org")
         run, _ = start_wait(web)
+        cid = web.get("conversations").json()[0]["conversation_id"]
         login_account(web, "user_b@example.org")
         with psycopg.connect(owner) as db, ThreadPoolExecutor(max_workers=1) as pool:
             db.execute("UPDATE app.runs SET clarify_expires_at=now() WHERE run_id=%s", (run,))
@@ -1310,11 +1311,17 @@ def test_foreign_reads_do_not_lock_overdue_runs(
             db.execute("SELECT 1 FROM app.runs WHERE run_id=%s FOR UPDATE", (run,))
             try:
                 assert pool.submit(web.get, f"runs/{run}").result(timeout=2).status_code == 404
+                export = pool.submit(web.get, "me/conversations/export").result(timeout=2)
+                assert export.is_success and cid not in export.text
                 assert (
                     pool.submit(web.post, f"runs/{run}/cancel").result(timeout=2).status_code == 404
                 )
             finally:
                 db.rollback()
+        login_account(web, "user_a@example.org")
+        item = web.get("me/conversations/export", params={"conversation_id": cid}).json()[0]
+        assert item["messages"][-1]["execution"] == "expired"
+        assert item["messages"] == web.get(f"conversations/{cid}/messages").json()
 
 
 def test_restart_expires_wait_without_a_client_read(

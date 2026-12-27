@@ -1,7 +1,7 @@
 import { isApk } from "./android";
 import * as api from "./generated";
-import { QuestionSchema } from "./generated/schemas.gen";
-import { authorizedChat as authorized, requestError } from "./session";
+import { ConversationSearchSchema, QuestionSchema, RenameConversationSchema } from "./generated/schemas.gen";
+import { authorizedChat as authorized, requestError, storageFor } from "./session";
 
 export type {
   Citation,
@@ -15,16 +15,54 @@ export type {
   StreamEvent,
 } from "./generated";
 export const maxQuestion = QuestionSchema.properties.question.maxLength;
+export const maxHistoryQuery = ConversationSearchSchema.properties.query.maxLength;
+export const maxConversationTitle = RenameConversationSchema.properties.title.maxLength;
 
 // Keep the verified retry inside the session lock, but bound the wait for other tabs.
 function retrySignal(signal: AbortSignal, retry: boolean) {
   return retry ? AbortSignal.any([signal, AbortSignal.timeout(10_000)]) : signal;
 }
 
-export function conversations(owner: string, signal: AbortSignal) {
-  return authorized(owner, async (auth, retry) =>
-    (await api.listConversations({ auth, signal: retrySignal(signal, retry), throwOnError: true })).data
-  );
+async function readPages<T>(
+  load: (cursor?: string) => Promise<{ data: T[]; response: Response }>,
+) {
+  const pages: T[][] = [];
+  let cursor: string | undefined;
+  do {
+    const { data, response } = await load(cursor);
+    pages.push(data);
+    cursor = response.headers.get("X-Next-Cursor") ?? undefined;
+  } while (cursor);
+  return pages;
+}
+
+export async function conversations(owner: string, signal: AbortSignal, query = "") {
+  const pages = await readPages(cursor => authorized(owner, (auth, retry) => {
+    const options = { auth, signal: retrySignal(signal, retry), throwOnError: true } as const;
+    return query
+      ? api.searchConversations({ ...options, body: { query, cursor } })
+      : api.listConversations({ ...options, query: { cursor } });
+  }));
+  return pages.flat();
+}
+
+export function renameConversation(owner: string, conversation_id: string, title: string) {
+  return authorized(owner, async auth => (await api.renameConversation({
+    auth, path: { conversation_id }, body: { title }, signal: AbortSignal.timeout(10_000), throwOnError: true,
+  })).data);
+}
+
+export async function exportConversations(owner: string, signal: AbortSignal, conversation_id?: string) {
+  const { data } = await authorized(owner, (auth, retry) => api.exportConversations({
+    auth, query: { conversation_id }, signal: retrySignal(signal, retry), throwOnError: true,
+  }));
+  signal.throwIfAborted();
+  storageFor(owner); // A response may arrive after logout or a change of account.
+  const link = document.createElement("a");
+  link.download = conversation_id ? "hoi-thoai.json" : "lich-su-hoi-thoai.json";
+  link.href = URL.createObjectURL(new Blob([JSON.stringify(data)], { type: "application/json" }));
+  link.click();
+  URL.revokeObjectURL(link.href);
 }
 
 export function createConversation(owner: string, key: string, signal: AbortSignal) {
@@ -33,10 +71,12 @@ export function createConversation(owner: string, key: string, signal: AbortSign
   );
 }
 
-export function messages(owner: string, conversation_id: string, signal: AbortSignal) {
-  return authorized(owner, async (auth, retry) =>
-    (await api.listMessages({ auth, signal: retrySignal(signal, retry), path: { conversation_id }, throwOnError: true })).data
-  );
+export async function messages(owner: string, conversation_id: string, signal: AbortSignal) {
+  const pages = await readPages(cursor => authorized(owner, (auth, retry) => api.listMessages({
+    auth, signal: retrySignal(signal, retry), path: { conversation_id }, query: { cursor }, throwOnError: true,
+  })));
+  // API returns the newest page first, but messages within a page are chronological.
+  return pages.reverse().flat();
 }
 
 export function send(owner: string, conversation_id: string, question: string, key: string, signal: AbortSignal) {

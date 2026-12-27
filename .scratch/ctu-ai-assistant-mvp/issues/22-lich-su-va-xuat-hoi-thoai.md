@@ -1,6 +1,6 @@
 # 22: Tìm, đổi tên và xuất hội thoại với trích dẫn gốc
 
-Status: ready-for-agent
+Status: done
 
 Blocked by: 11
 
@@ -36,9 +36,26 @@ Dùng chung Lịch sử và Cài đặt. Kiểm trang cắt giữa câu hỏi v�
 
 ## Tiêu chí nghiệm thu
 
-- [ ] Tìm thấy hội thoại của mình, đổi tên rồi tải lại vẫn thấy tên mới. Duyệt qua nhiều trang không lẫn tin nhắn giữa các hội thoại.
-- [ ] Mở lại sau khi đổi release vẫn thấy thời điểm trả lời, `release_id`, trạng thái, nội dung và trích dẫn nguyên văn đúng phiên bản cũ. Cảnh báo dữ liệu có thể đã đổi chỉ khi release khác. Không gọi lại mô hình.
-- [ ] Xuất một hội thoại chỉ chứa lịch sử đã chọn. Xuất tất cả bao phủ đủ các trang của chủ sở hữu, không kèm checkpoint, bộ đệm SSE hay Long-term Memory.
-- [ ] Thử đổi định danh bằng tài khoản khác, kể cả ADMIN, không đọc, tìm, đổi tên hoặc xuất được lịch sử của chủ sở hữu. Nội dung không lọt vào log hoặc vết run.
+- [x] Tìm thấy hội thoại của mình, đổi tên rồi tải lại vẫn thấy tên mới. Duyệt qua nhiều trang không lẫn tin nhắn giữa các hội thoại.
+- [x] Mở lại sau khi đổi release vẫn thấy thời điểm trả lời, `release_id`, trạng thái, nội dung và trích dẫn nguyên văn đúng phiên bản cũ. Cảnh báo dữ liệu có thể đã đổi chỉ khi release khác. Không gọi lại mô hình.
+- [x] Xuất một hội thoại chỉ chứa lịch sử đã chọn. Xuất tất cả bao phủ đủ các trang của chủ sở hữu, không kèm checkpoint, bộ đệm SSE hay Long-term Memory.
+- [x] Thử đổi định danh bằng tài khoản khác, kể cả ADMIN, không đọc, tìm, đổi tên hoặc xuất được lịch sử của chủ sở hữu. Nội dung không lọt vào log hoặc vết run.
 
 ## Comments
+
+### 27/12/2026 · Nghiệm thu chức năng trên dữ liệu thử
+
+[Biên bản, lệnh và ảnh kiểm tra](../evidence/22/README.md) · [Kiểm thử Public API](../../../tests/api/test_history.py). Nhánh `feat/22-conversation-history` từ `b191209`.
+
+- **AC1 đạt.** Tìm theo tiêu đề toàn bộ lịch sử, đổi tên và tải lại, phân trang không lẫn hội thoại. Đọc đủ cặp cho Feedback cả khi trang cắt giữa câu hỏi và câu trả lời.
+- **AC2 đạt.** Hai Graph Release thử nối tiếp. SSE, bản lưu và JSON khớp nội dung, trạng thái, thời điểm đã lưu và Citation nguyên văn. Cảnh báo riêng từng câu có release khác. Không tăng bộ đếm model lúc đọc hoặc xuất.
+- **AC3 đạt.** Kiểm tệp tải một và tất cả qua Lịch sử và Tài khoản. API xuất đủ 101 hội thoại và 202 tin trong hội thoại dài, không kèm dữ liệu nội bộ.
+- **AC4 đạt.** LEGAL_OFFICER và ADMIN không đọc, tìm, đổi tên hay xuất được của USER. Kiểm log, vết run, cursor chéo và thu hồi phiên khi đọc chậm.
+
+Kiểm sau review qua 27 ca API, 1 kiểm tra import, 43 ca Playwright chọn lọc và 10 ca chạy lại sau chỉnh chữ giao diện. Ruff, mypy, ESLint, TypeScript và build Web đạt. Chưa kiểm tải tệp APK native. Full regression dành cho CI. Không dùng dataset thật hoặc model local.
+
+### 27/12/2026 · Review độc lập trước PR
+
+**4/4 AC đạt trên dữ liệu thử.** Standards và Spec Compliance đã kiểm lại các bản sửa, không còn lỗi chặn. Đã sửa quyền gọi API xuất của WebView, thứ tự lưu tên, đọc lại khi chuyển màn hình hoặc có thay đổi ở tab khác và sự phụ thuộc thứ tự giữa hai ca thử. [Biên bản và kiểm thử chọn lọc](../evidence/22/README.md#review-độc-lập-trước-pr) gồm 13/13 ca lịch sử, 8/8 ca Android qua API, 4/4 ca đảo thứ tự và 34/34 ca Playwright ở lượt cuối. Chưa kiểm lưu tệp trên APK native.
+
+[PR #41](https://github.com/human6004/ctu-ai-assistant/pull/41) · [Kiểm nâng cấp sau CI](../evidence/22/README.md#kiểm-nâng-cấp-sau-ci). Bổ sung kỳ vọng tiêu đề chưa đặt cho dữ liệu trước migration 013. Hai ca nâng cấp và cài lại đạt.

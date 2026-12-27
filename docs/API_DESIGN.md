@@ -135,6 +135,16 @@ Dùng phiên Web ADMIN đã đồng ý điều khoản. Các lệnh không cần
 
 `EventSource` của trình duyệt không gửi header `Authorization`. Web và Mobile dùng chung codebase nên đều đọc SSE bằng `fetch` streaming.
 
+### Lịch sử hội thoại (Ticket 22)
+
+Các tuyến sau lấy chủ sở hữu từ phiên đã đồng ý xử lý dữ liệu, kể cả khi người dùng là ADMIN. Định danh hợp lệ của người khác cho kết quả 404. Phản hồi có `Cache-Control: no-store`.
+
+- `GET /conversations` trả mảng hội thoại mới cập nhật trước. `POST /conversations/search` nhận `{"query":"nghỉ phép"}` để giữ từ khóa ngoài URL. Tìm chuỗi con trong tiêu đề, gộp khoảng trắng và bỏ phân biệt hoa thường. Nếu chưa đổi tên, API dùng 64 ký tự đầu của câu hỏi đầu tiên sau khi gộp khoảng trắng, hoặc “Hội thoại trống” khi tìm hội thoại chưa có câu hỏi.
+- `PATCH /conversations/{conversation_id}` nhận `{"title":"Tên mới"}` dài 1–120 ký tự sau khi bỏ khoảng trắng hai đầu. Trả hội thoại đã cập nhật. Migration 013 bổ sung cột tiêu đề mã hóa. Tin nhắn và trích dẫn giữ nguyên.
+- `GET /conversations/{conversation_id}/messages` trả trang mới nhất theo thứ tự thời gian tăng dần trong trang. Ghép trang cũ vào **đầu** danh sách để đọc đủ cặp hỏi đáp theo `run_id`. Mỗi tin có `created_at`. Khi có descriptor, `release_activated_at` là mốc kích hoạt đầu tiên của Graph Release đã dùng, tách biệt với ngày xét `as_of`. Trợ lý có `release_changed=true` khi cả hai mã release đều có và khác nhau, kể cả sau rollback.
+- Ba tuyến danh sách, tìm và đọc tin nhận `limit` và `cursor` trong query của GET hoặc JSON của POST. Mỗi trang tối đa 100 hội thoại hoặc 200 tin. Khi còn trang, chuyển nguyên giá trị header `X-Next-Cursor` vào `cursor` của yêu cầu tiếp theo, giữ nguyên bộ lọc. Tải lại từ đầu để thấy các thay đổi mới.
+- `GET /me/conversations/export` trả tệp JSON gồm mảng hội thoại, mỗi mục thêm `messages` theo thứ tự thời gian. Thêm `?conversation_id=<UUID>` để chỉ lấy một hội thoại. Truy vấn tiêu đề và tin nhắn dùng chung một snapshot PostgreSQL, không giới hạn theo kích thước trang. Chỉ dùng lịch sử đã lưu và metadata release, không chạy lại model hay đọc checkpoint, SSE hoặc Long-term Memory.
+
 ### 4.2. Vòng đời một lượt hỏi
 
 **Đối soát hai giao dịch (CONFIRMED, Ticket 04).** Client tạo khóa riêng trước mỗi POST. Dùng header `Idempotency-Key` cho cả POST và GET đối soát. Thiếu khóa trả 422. Không đưa khóa vào URL, log hay `history.state`. Server xác thực và kiểm chủ từ phiên.

@@ -483,9 +483,9 @@ def test_reload_shows_the_latest_turns_of_a_long_conversation(web: http.Client) 
     assert [m["created_at"] for m in history] == sorted(m["created_at"] for m in history)
 
 
-@pytest.mark.parametrize("cancel_first", [False, True])
+@pytest.mark.parametrize("first_read", ["missing", "cancel", "export"])
 def test_failed_run_is_reconciled_even_if_the_next_read_is_not_found(
-    cancel_first: bool, web: http.Client, stack: tuple[str, str, DockerContainer]
+    first_read: str, web: http.Client, stack: tuple[str, str, DockerContainer]
 ) -> None:
     _, owner, _ = stack
     cid = create(web)
@@ -504,7 +504,10 @@ def test_failed_run_is_reconciled_even_if_the_next_read_is_not_found(
         finally:
             db.execute("ALTER TABLE app.runs DROP CONSTRAINT test_mark_down")
             db.execute("ALTER TABLE app.messages DROP CONSTRAINT test_answer_down")
-    if cancel_first:
+    if first_read == "export":
+        exported = web.get("me/conversations/export", params={"conversation_id": cid}).json()
+        assert [m["execution"] for m in exported[0]["messages"]] == ["failed"]
+    if first_read == "cancel":
         assert web.post(f"runs/{run}/cancel").json()["execution"] == "failed"
     # The database is back. The owner's next read targets something that does not exist.
     assert web.get(f"conversations/{uuid4()}/messages").status_code == 404
@@ -1533,6 +1536,22 @@ def test_android_personal_routes_through_proxy(
         saved = phone.get(f"conversations/{cid}/messages")
         assert saved.headers["access-control-allow-origin"] == "https://ctu.localhost"
         assert saved.json()[1]["text"] == INTRO
+        export = "me/conversations/export"
+        allowed = phone.options(
+            export,
+            headers={
+                "Access-Control-Request-Method": "GET",
+                "Access-Control-Request-Headers": "authorization,x-ctu-client",
+            },
+        )
+        assert allowed.status_code == 200
+        assert allowed.headers["access-control-allow-origin"] == "https://ctu.localhost"
+        for params in ({"conversation_id": cid}, {}):
+            response = phone.get(export, params=params)
+            assert response.status_code == 200
+            assert response.headers["access-control-allow-origin"] == "https://ctu.localhost"
+            assert [c["conversation_id"] for c in response.json()] == [cid]
+            assert response.json()[0]["messages"] == saved.json()
         headers = {
             "Idempotency-Key": "first",
             "X-Operation": "send_message",

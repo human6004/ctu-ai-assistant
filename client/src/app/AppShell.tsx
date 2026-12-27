@@ -33,7 +33,7 @@ import { Audit } from "../admin/Audit";
 import { Accounts } from "../admin/Accounts";
 import { SettingsPreview } from "../account/SettingsPreview";
 import { ChatMain, ChatRecents, useChat } from "../chat/Chat";
-import { HistoryPage, HistoryPreview } from "../chat/HistoryPage";
+import { ExportHistory, HistoryPage, HistoryPreview } from "../chat/HistoryPage";
 import { Documents, createDocumentViews } from "../documents/Documents";
 import type { ProposalDraft } from "../legal/legal.sample";
 import type { AppChannel } from "./channel";
@@ -378,6 +378,7 @@ export function AppShell(props: AccountProps & { channel?: AppChannel }) {
                 <Account {...accountProps} />
                 <div className="account-history">
                   <a className="user-link" href="#/history">Xem lịch sử hội thoại</a>
+                  <ExportHistory sessionId={user.login_session_id} />
                 </div>
               </section>
               {uiPreview ? <SettingsPreview /> : <Settings {...accountProps} />}

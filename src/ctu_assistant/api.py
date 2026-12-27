@@ -55,6 +55,7 @@ def check_channel(request: Request, web_origin: str) -> None:
             "/me/password",
             "/me/preferences",
             "/me/units",
+            "/me/conversations/export",
             "/conversations",
             "/requests/reconcile",
         } or path.startswith(("/conversations/", "/runs/"))
@@ -233,7 +234,7 @@ def create_app(
             "X-Operation",
             "X-Conversation-ID",
         ],
-        expose_headers=["Retry-After", "X-Request-ID"],
+        expose_headers=["Retry-After", "X-Request-ID", "X-Next-Cursor"],
     )
     app.state.limits = limits or Limits()
     app.state.session_key = session_key

@@ -454,6 +454,10 @@ def test_upgrade_preserves_003_and_rolls_back_failed_ddl(empty_database: str) ->
                       SELECT run_id,'user','ciphertext' FROM app.runs""")
         tables = ["audit_log", "conversations", "runs", "messages"]
         snapshot = [db.execute(f"TABLE app.{t}").fetchall() for t in tables]
+        # Migration 013 leaves legacy titles unset so history still uses the first question.
+        snapshot[tables.index("conversations")] = [
+            (*row, None) for row in snapshot[tables.index("conversations")]
+        ]
         # Existing runs have no cancellation, policy/trace, or clarification metadata when upgrading.
         snapshot[tables.index("runs")] = [
             (*row, False, None, None, None, None, None, 0) for row in snapshot[tables.index("runs")]
