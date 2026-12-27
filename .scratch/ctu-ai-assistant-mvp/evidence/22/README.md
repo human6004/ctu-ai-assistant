@@ -53,6 +53,12 @@ Playwright đạt 36/36 ca chọn lọc trước các chỉnh sửa cuối và 3
 npm.cmd --prefix client test -- user.spec.ts chat.spec.ts mobile.spec.ts --grep '22 ·|Tìm tiêu đề nhiều|Nhóm 3–5 · Tình huống|[Ll]ịch sử|Back khớp hội thoại|Hội thoại mới không xóa|Đăng nhập lại cùng tài khoản|Back hai lần và Forward'
 ```
 
+### Kiểm nâng cấp sau CI
+
+[CI push đầu tiên](https://github.com/human6004/ctu-ai-assistant/actions/runs/52138541148) báo 567 ca qua và 1 lỗi so sánh cấu trúc khi nâng từ schema 003. [CI PR cùng SHA](https://github.com/human6004/ctu-ai-assistant/actions/runs/52138550743) ghi nhận cùng lỗi rồi hết hạn 20 phút. Đã tái hiện riêng ca lỗi. Migration 013 thêm cột `title` có giá trị `NULL` cho dòng có sẵn. Bổ sung đúng cột đó vào kỳ vọng, giữ so sánh toàn bộ dữ liệu cũ và kiểm rollback. Không đổi mã chạy, migration hoặc workflow.
+
+`uv run --frozen pytest -q tests/api/test_identity.py -k "upgrade_preserves_003 or reinstall_preserves"` đạt 2/2. Ruff, kiểm định dạng và mypy đạt trên tệp kiểm thử đã sửa.
+
 ## Phạm vi và giới hạn
 
 - Tìm tiêu đề đã giải mã trong phạm vi chủ sở hữu. Chi phí tăng theo số hội thoại. Client nối trang trong RAM. Xuất JSON gom dữ liệu trước khi tải, chưa đo giới hạn kích thước ở tải lớn.

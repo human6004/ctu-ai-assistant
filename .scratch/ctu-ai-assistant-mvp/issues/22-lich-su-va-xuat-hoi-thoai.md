@@ -57,3 +57,5 @@ Kiểm sau review qua 27 ca API, 1 kiểm tra import, 43 ca Playwright chọn l�
 ### 27/12/2026 · Review độc lập trước PR
 
 **4/4 AC đạt trên dữ liệu thử.** Standards và Spec Compliance đã kiểm lại các bản sửa, không còn lỗi chặn. Đã sửa quyền gọi API xuất của WebView, thứ tự lưu tên, đọc lại khi chuyển màn hình hoặc có thay đổi ở tab khác và sự phụ thuộc thứ tự giữa hai ca thử. [Biên bản và kiểm thử chọn lọc](../evidence/22/README.md#review-độc-lập-trước-pr) gồm 13/13 ca lịch sử, 8/8 ca Android qua API, 4/4 ca đảo thứ tự và 34/34 ca Playwright ở lượt cuối. Chưa kiểm lưu tệp trên APK native.
+
+[PR #41](https://github.com/human6004/ctu-ai-assistant/pull/41) · [Kiểm nâng cấp sau CI](../evidence/22/README.md#kiểm-nâng-cấp-sau-ci). Bổ sung kỳ vọng tiêu đề chưa đặt cho dữ liệu trước migration 013. Hai ca nâng cấp và cài lại đạt.
