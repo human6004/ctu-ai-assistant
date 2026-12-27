@@ -1330,6 +1330,7 @@ def test_ac4_promulgates_undetermined_scope_and_effective_to_boundary_tbd(
             "event": "run.completed",
             "status": "PARTIAL",
             "abstain_reason": "insufficient_evidence",
+            "contact_guidance": {"kind": "unknown", "units": []},
         }
         assert r_part["policy_action"] == "PARTIAL"
         assert [c["version"]["version_id"] for c in m_part[1]["citations"]] == [

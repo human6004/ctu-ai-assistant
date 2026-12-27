@@ -302,6 +302,7 @@ def make_client(
     model: ScriptedChatModel | None,
     embeddings: SemanticEmbeddings | None,
     graphs: dict[str, Driver] | None,
+    **kwargs: Any,
 ) -> TestClient:
     origin = "https://localhost:8443"
     app = create_app(
@@ -312,6 +313,7 @@ def make_client(
         embeddings=embeddings,
         graphs=graphs,
         limits=Limits(ip_limit=1000, account_limit=1000),
+        **kwargs,
     )
     return TestClient(
         app, base_url=origin + "/api/v1/", headers={"Origin": origin, "X-CTU-Client": "web"}
@@ -497,6 +499,7 @@ def test_exact_lookup_returns_verbatim_with_citation_without_llm(
         "event": "run.completed",
         "status": "ABSTAINED",
         "abstain_reason": "insufficient_evidence",
+        "contact_guidance": {"kind": "unknown", "units": []},
     }
     assert missing_saved[1]["citations"] == []
 
@@ -544,9 +547,70 @@ def test_citation_uses_explicit_as_of_on_sse_and_in_history(
         assert invalid[-1]["status"] == "ABSTAINED"
 
 
+@pytest.mark.parametrize(
+    "fabrication",
+    [
+        "Hội Sinh viên nhận hồ sơ.",
+        "Công đoàn nhận báo cáo.",
+        "HTX ABC quản lý tài liệu.",
+        "Trạm y tế nhận hồ sơ.",
+        "Viettel xử lý hồ sơ.",
+        "Viettel hỗ trợ công tác phí.",
+        "Viettel thanh toán công tác phí.",
+        "Công ty ĐHCT hỗ trợ công tác phí.",
+        "Viettel hỗ trợ xử lý hồ sơ công tác phí.",
+        "Liên chi hội quản lý hồ sơ.",
+    ],
+)
+def test_model_cannot_add_an_organization_to_a_source_without_any_contact(
+    infra: tuple[str, dict[str, Neo4jContainer], dict[str, Driver]],
+    active_release: tuple[str, dict[str, str], Path],
+    fabrication: str,
+) -> None:
+    owner, _, drivers = infra
+    _, versions, _ = active_release
+
+    def handle(task: str, payload: dict[str, Any]) -> object:
+        if task == "router":
+            return {"intents": ["amount_limit"], "complexity": "simple", "out_of_scope": False}
+        if task == "answer":
+            return {
+                "claims": [
+                    {
+                        "claim_id": "c1",
+                        "text": fabrication,
+                        "evidence_refs": [versions["d8-k1@2026-01-02"]],
+                    }
+                ]
+            }
+        assert task == "verifier"
+        return {"verdicts": [{"claim_id": "c1", "support_status": "SUPPORTED"}]}
+
+    with make_client(
+        owner, model=ScriptedChatModel(handle), embeddings=SemanticEmbeddings(), graphs=drivers
+    ) as web:
+        login(web, "USER")
+        _, events, messages = ask_and_read(
+            web, "Mức chi tối đa cho mỗi đợt công tác phí là bao nhiêu?"
+        )
+    assert events[-1]["status"] == "ABSTAINED"
+    assert fabrication not in str([events, messages])
+
+
+@pytest.mark.parametrize(
+    "summary",
+    [
+        "Mức hỗ trợ công tác phí tối đa là 1.500.000 đồng mỗi đợt từ ngày 01/02/2026.",
+        "Mỗi đợt được hỗ trợ tối đa 1.500.000 đồng.",
+        "Số tiền tối đa cho mỗi đợt công tác phí là 1.500.000 đồng.",
+        "Khoản 1 Điều 8 quy định mức hỗ trợ công tác phí tối đa là 1.500.000 đồng mỗi đợt.",
+        "Mức tối đa hỗ trợ công tác phí là 1.500.000 đồng mỗi đợt kể từ ngày 01/02/2026.",
+    ],
+)
 def test_vector_lookup_answers_paraphrased_question_with_citations(
     infra: tuple[str, dict[str, Neo4jContainer], dict[str, Driver]],
     active_release: tuple[str, dict[str, str], Path],
+    summary: str,
 ) -> None:
     owner, _, drivers = infra
     release_id, versions, _ = active_release
@@ -570,7 +634,7 @@ def test_vector_lookup_answers_paraphrased_question_with_citations(
                 "claims": [
                     {
                         "claim_id": "c1",
-                        "text": "Mức hỗ trợ công tác phí tối đa là 1.500.000 đồng mỗi đợt từ ngày 01/02/2026.",
+                        "text": summary,
                         "evidence_refs": [versions["d8-k1@2026-01-02"]],
                     }
                 ]
@@ -623,7 +687,7 @@ def test_vector_lookup_answers_paraphrased_question_with_citations(
         {
             "claim_id": "c1",
             "kind": "summary",
-            "text": "Mức hỗ trợ công tác phí tối đa là 1.500.000 đồng mỗi đợt từ ngày 01/02/2026.",
+            "text": summary,
             "evidence_refs": [versions["d8-k1@2026-01-02"]],
         }
     ]
@@ -1036,6 +1100,11 @@ def test_verifier_blocks_wrong_version_number_date_meaning_and_never_leaks_draft
                 "event": "run.completed",
                 "status": expected_status,
                 "abstain_reason": expected_reason,
+                **(
+                    {"contact_guidance": {"kind": "unknown", "units": []}}
+                    if expected_status == "ABSTAINED"
+                    else {}
+                ),
             }
             assert saved[1]["status"] == expected_status
             assert saved[1]["claims"] == []
@@ -1139,6 +1208,7 @@ def test_source_embedding_failure_and_staging_isolation(
         "event": "run.completed",
         "status": "ABSTAINED",
         "abstain_reason": "insufficient_evidence",
+        "contact_guidance": {"kind": "unknown", "units": []},
     }
     assert staging_saved[1]["citations"] == []
 

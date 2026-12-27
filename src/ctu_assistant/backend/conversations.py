@@ -24,6 +24,7 @@ from ctu_assistant.ai import public
 from ctu_assistant.models import EmbeddingProfile
 
 from . import identity
+from .contacts import contact_guidance
 from .events import (
     DEFAULT_HEARTBEAT_SECONDS,
     Cancelled,
@@ -87,6 +88,9 @@ class Content(BaseModel):
     question_standalone: str | None = None
     claims: list[public.Claim] = Field(default_factory=list)
     citations: list[public.Citation] = Field(default_factory=list)
+    contact_guidance: public.ContactGuidance | None = Field(
+        default=None, exclude_if=lambda v: v is None
+    )
     missing_facts: list[str] = Field(default_factory=list)
     clarify_options: list[str] = Field(default_factory=list)
 
@@ -930,7 +934,7 @@ class Runs:
 
     def save(
         self, run: public.Run, answer: public.Answer, progress: float | None, start: float
-    ) -> None:
+    ) -> public.ContactGuidance | None:
         user_id = run.user_context.user_id
         content = Content(
             text=answer.text,
@@ -943,6 +947,7 @@ class Runs:
             stream.next_id + (2 if answer.citations else 1) if stream is not None else 0
         )
         with self.pool.connection() as db:
+            content.contact_guidance = contact_guidance(db, run, answer)
             seq_row = db.execute(
                 "SELECT COALESCE(MAX(turn_seq), 0) + 1 AS next_seq FROM app.messages WHERE run_id=%s",
                 (run.run_id,),
@@ -1001,6 +1006,8 @@ class Runs:
                    WHERE user_id=%s AND conversation_id=%s""",
                 (user_id, run.conversation_id),
             )
+
+        return content.contact_guidance
 
     def _write_failed(
         self, db: identity.DB, run_id: UUID, user_id: UUID, progress: float | None, duration: float
@@ -1118,7 +1125,9 @@ class Runs:
                 )
             else:
                 assert answer is not None
-                await run_in_threadpool(self.save, run, answer, stream.first_progress, start)
+                guidance = await run_in_threadpool(
+                    self.save, run, answer, stream.first_progress, start
+                )
                 stream.emit(
                     Delta(
                         text=answer.text,
@@ -1128,7 +1137,13 @@ class Runs:
                 )
                 if answer.citations:
                     stream.emit(Citations(as_of=run.as_of, citations=list(answer.citations)))
-                stream.emit(Completed(status=answer.status, abstain_reason=answer.reason))
+                stream.emit(
+                    Completed(
+                        status=answer.status,
+                        abstain_reason=answer.reason,
+                        contact_guidance=guidance,
+                    )
+                )
         except asyncio.CancelledError:
             if stream.closed:
                 raise

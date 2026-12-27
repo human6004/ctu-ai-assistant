@@ -37,7 +37,10 @@ CTU_GEN_GV = "Quy định chung CTU: mức hỗ trợ tài liệu bồi dưỡng
 CTU_GEN_CV = (
     "Quy định chung CTU: mức hỗ trợ bồi dưỡng nghiệp vụ cho chuyên viên là 400.000 đồng mỗi học kỳ."
 )
-CNTT_SUP_GV = "Quy định riêng Khoa Công nghệ Thông tin: bổ sung phụ cấp thiết bị thực hành cho giảng viên 300.000 đồng mỗi học kỳ."
+CNTT_SUP_GV = (
+    "Quy định riêng Khoa Công nghệ Thông tin: bổ sung phụ cấp thiết bị thực hành cho giảng viên 300.000 đồng mỗi học kỳ. "
+    "Khoa Công nghệ Thông tin phụ trách cấp thiết bị thực hành."
+)
 KT_SUP_CV = "Quy định riêng Khoa Kinh tế: bổ sung hỗ trợ số hóa hồ sơ cho chuyên viên 250.000 đồng mỗi học kỳ."
 
 # Scenario 2: Structured condition (tenure >= 5 EXCLUDE probation) + unencoded free-text condition
@@ -60,7 +63,16 @@ CTU_RULE_TEXT = (
 CNTT_CONF_TEXT = "Quy định riêng Khoa Công nghệ Thông tin: mức hỗ trợ dự hội thảo khoa học cho giảng viên là 800.000 đồng mỗi đợt."
 
 # Scenario 4: Unresolved conflict (no verified precedence rule) + independent verified provision
-CTU_PUB_TEXT = "Quy định chung CTU: mức hỗ trợ công bố bài báo quốc tế là 2.000.000 đồng mỗi bài."
+PUB_DUTIES = (
+    ("KT", "Khoa Kinh tế phụ trách bước 1 đồng thời tiếp nhận hồ sơ theo Mẫu 01A tại phòng 101A."),
+    ("CNTT", "Khoa Công nghệ Thông tin chỉ tiếp nhận hồ sơ có mức hỗ trợ 2.000.000 đ."),
+    ("CNTT", "Khoa Công nghệ Thông tin chỉ tiếp nhận hồ sơ có mức hỗ trợ 2 triệu đồng."),
+    ("CNTT", "Khoa Công nghệ Thông tin chỉ tiếp nhận hồ sơ có khoản 2000000 đồng."),
+)
+CTU_PUB_TEXT = (
+    "Quy định chung CTU: mức hỗ trợ công bố bài báo quốc tế là 2.000.000 đồng mỗi bài. "
+    + " ".join(text for _, text in PUB_DUTIES)
+)
 CNTT_PUB_TEXT = "Quy định riêng Khoa Công nghệ Thông tin: mức hỗ trợ công bố bài báo quốc tế là 3.500.000 đồng mỗi bài."
 CTU_PRINT_TEXT = "Quy định chung CTU: mức hỗ trợ in ấn giáo trình chuẩn là 200.000 đồng mỗi học kỳ."
 
@@ -187,6 +199,17 @@ def build_ticket18_snapshot(root: Path) -> str:
                     "effective_from": "2025-01-01",
                 },
             ],
+            "functions": [
+                {
+                    "organization": organization,
+                    "source": "u-ctu-pub",
+                    "topic": "Công bố quốc tế",
+                    "text": duty,
+                    "verified": True,
+                    "effective_from": "2026-01-02",
+                }
+                for organization, duty in PUB_DUTIES
+            ],
             "units": [
                 {
                     "text": CTU_GEN_GV,
@@ -306,8 +329,8 @@ def build_ticket18_snapshot(root: Path) -> str:
                         "verified": True,
                         "topic": "Công bố quốc tế",
                         "organization": "CTU",
-                        "norm_aspect": "publication_cap",
-                        "norm_value": "2000000",
+                        "norm_aspect": "BASE_SUPPORT",
+                        "norm_value": "2.000.000",
                     },
                 },
                 {
@@ -359,6 +382,16 @@ def build_ticket18_snapshot(root: Path) -> str:
             "legal_rank": 5,
             "authority_verified": True,
             "audience": ["Giảng viên"],
+            "functions": [
+                {
+                    "organization": "CNTT",
+                    "source": "u-cntt-sup",
+                    "topic": "cấp thiết bị thực hành",
+                    "text": "Khoa Công nghệ Thông tin phụ trách cấp thiết bị thực hành.",
+                    "verified": True,
+                    "effective_from": "2026-02-01",
+                }
+            ],
             "units": [
                 {
                     "text": CNTT_SUP_GV,
@@ -406,7 +439,7 @@ def build_ticket18_snapshot(root: Path) -> str:
                         "verified": True,
                         "topic": "Công bố quốc tế",
                         "organization": "CNTT",
-                        "norm_aspect": "publication_cap",
+                        "norm_aspect": "base_support",
                         "norm_value": "3500000",
                     },
                 },
@@ -967,6 +1000,7 @@ def test_s1_conditions_clarify_materiality_freetext_and_account_only_unit(
             "event": "run.completed",
             "status": "ABSTAINED",
             "abstain_reason": "insufficient_evidence",
+            "contact_guidance": {"kind": "unknown", "units": []},
         }
         assert info_prob["policy_action"] != "CLARIFY"
         assert "1.000.000" not in msgs_prob[1]["text"]
@@ -979,6 +1013,7 @@ def test_s1_conditions_clarify_materiality_freetext_and_account_only_unit(
             "event": "run.completed",
             "status": "ABSTAINED",
             "abstain_reason": "insufficient_evidence",
+            "contact_guidance": {"kind": "unknown", "units": []},
         }
         assert info_ft["policy_action"] != "CLARIFY"
         assert "1.500.000" not in msgs_ft[1]["text"]
@@ -992,6 +1027,7 @@ def test_s1_conditions_clarify_materiality_freetext_and_account_only_unit(
             "event": "run.completed",
             "status": "ABSTAINED",
             "abstain_reason": "insufficient_evidence",
+            "contact_guidance": {"kind": "unknown", "units": []},
         }
         assert info_imm["policy_action"] != "CLARIFY"
         assert "1.000.000" not in msgs_imm[1]["text"]
@@ -1164,6 +1200,7 @@ def test_s1_verified_precedence_rule_vs_unresolved_conflict_and_partial_with_bad
             "event": "run.completed",
             "status": "ABSTAINED",
             "abstain_reason": "conflict",
+            "contact_guidance": {"kind": "unknown", "units": []},
         }
         assert info_bnd["policy_action"] == "ABSTAIN"
         assert "effective_to" in msgs_bnd[1]["text"]
@@ -1178,10 +1215,33 @@ def test_s1_verified_precedence_rule_vs_unresolved_conflict_and_partial_with_bad
             web, "Mức hỗ trợ công bố bài báo quốc tế hiện nay là bao nhiêu?"
         )
         assert pub_attempts["n"] == 3  # Initial + 2 regenerations, all blocked by H1!
+        # The amount is disputed. The same provision explicitly assigns intake.
+        intake = next(c for c in msgs_pub[1]["citations"] if c["quote"] == CTU_PUB_TEXT)
+        guidance = {
+            "kind": "assigned",
+            "units": [
+                {
+                    "org_id": "KT",
+                    "name": "Khoa Kinh tế",
+                    "claim_ids": [intake["claim_id"]],
+                    "phone": None,
+                    "email": None,
+                    "address": None,
+                }
+            ],
+        }
+        assert msgs_pub[1]["contact_guidance"] == guidance, msgs_pub[1]["contact_guidance"]
+        _, _, direct, saved, _ = ask_and_read(
+            web, "Đơn vị nào phụ trách tiếp nhận hồ sơ công bố quốc tế?"
+        )
+        assert direct[-1]["contact_guidance"]["kind"] == "assigned", direct[-1]
+        assert [u["org_id"] for u in saved[-1]["contact_guidance"]["units"]] == ["KT"]
+        assert any(c["quote"] == CTU_PUB_TEXT for c in saved[-1]["citations"])
         assert sse_pub[-1] == {
             "event": "run.completed",
             "status": "ABSTAINED",
             "abstain_reason": "conflict",
+            "contact_guidance": guidance,
         }
         assert info_pub["policy_action"] == "ABSTAIN"
         assert msgs_pub[1]["claims"] == []
@@ -1204,6 +1264,7 @@ def test_s1_verified_precedence_rule_vs_unresolved_conflict_and_partial_with_bad
             "event": "run.completed",
             "status": "PARTIAL",
             "abstain_reason": "conflict",
+            "contact_guidance": guidance,
         }
         assert info_part["policy_action"] == "PARTIAL"
         assert [c["claim_id"] for c in msgs_part[1]["claims"]] == ["c-print"]

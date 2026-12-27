@@ -6,6 +6,7 @@ import asyncio
 import json
 import re
 import unicodedata
+from collections import Counter
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import date
@@ -21,9 +22,13 @@ from .public import (
     CitationSource,
     CitationVersion,
     Claim,
+    ContactGuidance,
+    ContactUnit,
     GraphRelease,
+    Run,
 )
 from .retrieval import (
+    Assignment,
     Budget,
     BudgetExceededError,
     EvidenceItem,
@@ -46,6 +51,16 @@ from .rules import (
 
 EXACT_PROFILE = "ctu-exact-v1"
 MAX_CLAIMS = 8
+CONTACT_CLAIM = re.compile(
+    r"@|\b(?:phụ trách|chịu trách nhiệm|được giao|chủ trì|đầu mối|liên hệ|"
+    r"địa chỉ|điện thoại|email|hotline|tiếp nhận|thẩm quyền giải quyết|"
+    r"phòng(?! nghỉ\b)|ban(?! hành\b)|bộ phận|bộ môn|trung tâm|viện|khoa(?! học\b)|"
+    r"công ty|công đoàn|đoàn thanh niên|đảng ủy|hội sinh viên|nhận hồ sơ|"
+    r"do [^.!?]+ (?:xử lý|duyệt|nhận|giải quyết|thực hiện)|đảm nhiệm|"
+    r"trường(?! hợp\b)|hội đồng|tổ(?! chức\b)|đơn vị|văn phòng|"
+    r"(?:gửi|nộp|chuyển|hỏi)\b[^.!?]*\b(?:tại|đến|tới|cho|qua))\b",
+    re.IGNORECASE,
+)
 
 ANSWER_SYSTEM = (
     "Bạn là Trợ lý tra cứu văn bản Trường Đại học Cần Thơ. "
@@ -657,6 +672,86 @@ async def _run_semantic_verifier(
     raise VerifierUnavailableError("verifier_failed")
 
 
+def needs_guidance(
+    question: str, status: str, reason: str | None, citations: Sequence[Citation]
+) -> bool:
+    if status in ("PARTIAL", "ABSTAINED"):
+        return reason not in ("out_of_scope", "needs_planner")
+    if status != "ANSWERED":
+        return False
+    return any(
+        re.search(
+            r"\b(?:diễn giải|giải thích|ý kiến|thẩm quyền|đánh giá|thẩm định)\b.{0,40}\bchuyên môn\b",
+            _norm(text).casefold(),
+        )
+        for text in (question, *(c.quote for c in citations))
+    )
+
+
+async def assignment_guidance(
+    assignments: Sequence[Assignment],
+    run: Run,
+    retriever: Retriever,
+    budget: Budget,
+    existing: Sequence[Citation] = (),
+) -> tuple[ContactGuidance, VerifiedResult]:
+    assert run.release is not None
+    units: dict[str, ContactUnit] = {}
+    draft: list[DraftClaim] = []
+    evidence: list[EvidenceItem] = []
+    # A shared Claim may cite unrelated provisions. Link each unit only to its own.
+    counts = Counter(c.claim_id for c in existing)
+    by_version = {c.version.version_id: c.claim_id for c in existing if counts[c.claim_id] == 1}
+    used_ids = set(counts)
+
+    def citation_for(ev: EvidenceItem) -> str:
+        claim_id = by_version.get(ev.version_id)
+        if claim_id is None:
+            index = len(draft) + 1
+            while f"assignment-{index}" in used_ids:
+                index += 1
+            claim_id = f"assignment-{index}"
+            used_ids.add(claim_id)
+            by_version[ev.version_id] = claim_id
+            draft.append(
+                DraftClaim(claim_id=claim_id, text=ev.quote, evidence_refs=[ev.version_id])
+            )
+            evidence.append(ev)
+        return claim_id
+
+    for item in assignments:
+        if item.org_id not in units:
+            units[item.org_id] = ContactUnit(
+                org_id=item.org_id,
+                name=item.name,
+                claim_ids=[citation_for(ev) for ev in (item.evidence, *item.companions)],
+            )
+    guidance = ContactGuidance(kind="assigned" if units else "unknown", units=list(units.values()))
+    claims: list[Claim] = []
+    citations: list[Citation] = []
+    signals: list[ClaimSignal] = []
+    for start in range(0, len(draft), MAX_CLAIMS):
+        checked = await verify_draft(
+            GeneratedDraft(claims=draft[start : start + MAX_CLAIMS]),
+            release=run.release,
+            as_of=run.as_of,
+            event_date=run.submission_date,
+            as_of_source=run.as_of_source,
+            evidences=evidence[start : start + MAX_CLAIMS],
+            retriever=retriever,
+            budget=budget,
+            model=None,
+            model_timeout=0,
+            exact_verbatim=True,
+        )
+        if not checked.passed:
+            return ContactGuidance(kind="unknown", units=[]), checked
+        claims.extend(checked.claims)
+        citations.extend(checked.citations)
+        signals.extend(checked.claim_signals)
+    return guidance, VerifiedResult(True, "", tuple(claims), tuple(citations), tuple(signals))
+
+
 def build_single_citation(claim_id: str, ev: EvidenceItem) -> Citation:
     return Citation(
         claim_id=claim_id,
@@ -805,6 +900,37 @@ async def verify_draft(
         return VerifiedResult(False, "", (), (), failure_reason="wrong_version")
     for claim in draft.claims:
         sources = [readback[ref][0] for ref in claim.evidence_refs]
+        # Responsibility and contact details must not originate in generated prose.
+        text = _norm(claim.text)
+        quotes = [_norm(ev.quote) for ev in sources]
+        # Names and acronyms introduced by a summary also need a source,
+        # even when the actor is not labelled as an organizational unit.
+        # Document identifiers and locators are checked separately below.
+        # Their abbreviations cannot establish the name of an organization.
+        source_text = " ".join(_mask_document_numbers(q)[1] for q in quotes)
+        source_words = set(re.findall(r"\w+", source_text.casefold()))
+        _, prose = _extract_unit_refs(_mask_document_numbers(text)[1])
+        # Check sentence-initial names too. Only neutral summary openings
+        # may introduce an uncited first word, regardless of the next verb.
+        neutral_opening = re.match(
+            r"(?:theo|việc|mức|mỗi|khi|nếu|trong|từ|đối với|có thể|chi trả|thanh toán|số tiền|giới hạn|tối đa|thời hạn|hạn mức)\b",
+            text.casefold(),
+        )
+        new_name = any(
+            (match[0][0].isupper() if match.start() else not neutral_opening)
+            and match[0].casefold() not in source_words
+            for match in re.finditer(r"\b[^\W\d_]+\b", prose)
+        )
+        if (
+            (new_name or CONTACT_CLAIM.search(text))
+            and text not in quotes
+            and not any(
+                text.rstrip(".!?") == sentence.rstrip(".!?")
+                for quote in quotes
+                for sentence in re.split(r"(?<=[.!?])\s+", quote)
+            )
+        ):
+            return VerifiedResult(False, "", (), (), failure_reason="unsupported_contact")
         if not check_numbers_and_dates(claim.text, sources):
             return VerifiedResult(False, "", (), (), failure_reason="number_or_date_mismatch")
 

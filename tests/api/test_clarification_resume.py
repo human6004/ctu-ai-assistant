@@ -20,6 +20,7 @@ from uuid import UUID, uuid4
 
 import psycopg
 import pytest
+from api.test_contact_guidance import seed_contacts
 from fastapi.testclient import TestClient
 from fixtures.builder import API_PASSWORD, BUILDER_PASSWORD, PASSWORD, login, worker_dsn
 from fixtures.intake import decode
@@ -876,6 +877,7 @@ def test_ac1_ac3_clarify_resume_h1_event_ids_transition_and_limit(
         assert "chuyển tiếp" in tr_msgs[-1]["text"].casefold(), tr_msgs[-1]
 
         # 6. Exhausted clarification limit (max_clarify_per_turn=1): vague answer -> NO second wait loop!
+        seed_contacts(owner, rel1, "CNTT", topics=("đào tạo",))
         cid_lim = web.post(
             "conversations", json={}, headers={"Idempotency-Key": str(uuid4())}
         ).json()["conversation_id"]
@@ -889,13 +891,18 @@ def test_ac1_ac3_clarify_resume_h1_event_ids_transition_and_limit(
         assert (
             web.post(
                 f"runs/{run_lim}/clarification",
-                json={"clarification_id": lim_cl["clarification_id"], "answer": "Tôi không nhớ rõ"},
+                json={
+                    "clarification_id": lim_cl["clarification_id"],
+                    "answer": "Tôi không nhớ rõ, cần hỏi thêm về đào tạo",
+                },
             ).status_code
             == 202
         )
         lim_w2 = parse_sse_with_ids(web.get(f"runs/{run_lim}/events").text)
         assert all(e["event"] != "clarify" for e in lim_w2)
         assert lim_w2[-1]["status"] == "ABSTAINED"
+        assert lim_w2[-1]["contact_guidance"]["kind"] == "suggested"
+        assert lim_w2[-1]["contact_guidance"]["units"][0]["org_id"] == "CNTT"
         assert web.get(f"runs/{run_lim}").json()["execution"] == "completed"
 
 
