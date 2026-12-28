@@ -1,6 +1,13 @@
 name: CI
 
-on: [push, pull_request]
+on:
+  push:
+    branches: [master]
+  pull_request:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 permissions:
   contents: read
@@ -38,13 +45,30 @@ jobs:
 
   integration:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        group: [builder, api-heavy, remaining]
     steps:
       - *checkout
       - *uv
       - run: uv sync --locked
-      - name: Pytest · HTTP, SSE, imports, docker build and production layers
-        run: uv run --locked pytest -v
+      - name: Pytest
+        run: |
+          # Keep modules intact and let pytest discover new tests in the remaining group.
+          heavy_api=(
+            tests/api/test_clarification_resume.py
+            tests/api/test_direct_citation.py
+            tests/api/test_responsible_unit.py
+          )
+          case "${{ matrix.group }}" in
+            builder)   args=(tests/builder) ;;
+            api-heavy) args=("${heavy_api[@]}") ;;
+            remaining) args=(--ignore=tests/builder "${heavy_api[@]/#/--ignore=}") ;;
+            *) exit 1 ;;
+          esac
+          uv run --locked pytest -v "${args[@]}"
 
   audit:
     runs-on: ubuntu-latest

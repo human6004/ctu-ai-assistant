@@ -117,7 +117,9 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\deploy\test-web.ps1
 
 Pytest dùng PostgreSQL testcontainers. Playwright dùng Compose riêng ở cổng 9443, cấp tài khoản mới theo từng ca từ ADMIN tạm, hủy môi trường thử sau khi chạy. Ảnh nằm trong `client/test-results/`. Build Docker tự sinh SDK và schema từ OpenAPI của FastAPI, bao gồm giới hạn độ dài mật khẩu. Khi sửa API và kiểm tra Web ngoài Docker, chạy lại hai lệnh xuất hợp đồng và sinh SDK trước khi build.
 
-[CI lượt hỏi](.github/workflows/ci.yml) có ba job song song trên push và pull request. `quality` kiểm mã, sinh lại SDK, build Web và chạy test Node. `integration` chạy toàn bộ pytest, gồm HTTP/SSE và [kiểm import, build và quét các lớp image production](tests/ci/). `audit` kiểm hai lockfile. [Dependabot](.github/dependabot.yml) kiểm phiên bản hằng tuần. Playwright chạy riêng trên Compose thử. Không cần GPU, model thật hay dữ liệu người dùng.
+[CI lượt hỏi](.github/workflows/ci.yml) chạy khi mở, mở lại hoặc cập nhật pull request và khi push vào `master`. Commit mới hủy lượt cũ của cùng PR hoặc cùng nhánh `master`. `quality` kiểm mã, sinh lại SDK, build Web và chạy test Node. `audit` kiểm hai lockfile. [Dependabot](.github/dependabot.yml) kiểm phiên bản hằng tuần. Playwright chạy riêng trên Compose thử. Không cần GPU, model thật hay dữ liệu người dùng.
+
+`integration` chạy toàn bộ pytest trên ba runner độc lập. `builder` chạy `tests/builder`, `api-heavy` chạy ba module API tốn thời gian, `remaining` tự thu nhận các ca còn lại, gồm HTTP/SSE và [kiểm import, build và quét các lớp image production](tests/ci/). Mỗi nhóm có 30 phút và vẫn chạy khi nhóm khác lỗi. Cả ba phải đạt. Khi đổi tên hoặc di chuyển module trong danh sách `heavy_api`, cập nhật danh sách đó trong workflow.
 
 Chạy nhanh `uv run --locked pytest -q tests/ci` nếu chỉ sửa ranh giới hoặc đóng gói. Khi thêm image chạy thật, thêm target vào `test_production_image`. Các ca mới dưới `tests/` được pytest thu nhận theo quy ước đặt tên. Dùng testcontainers khi cần kho thật và `tmp_path` cho File Storage tạm. Xem [bằng chứng và giới hạn của 05](.scratch/ctu-ai-assistant-mvp/evidence/05/results.md).
 
