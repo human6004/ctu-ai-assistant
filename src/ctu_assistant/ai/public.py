@@ -3,7 +3,7 @@
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
 from datetime import date
-from typing import Literal, Protocol
+from typing import Literal, Protocol, TypedDict
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -130,6 +130,16 @@ class GraphRelease:
     embedding: EmbeddingProfile
 
 
+class PreviousTurn(TypedDict):
+    run_id: str
+    message_id: str
+    as_of: str
+    as_of_source: str | None
+    question: str
+    replies: list[tuple[str, str, list[str]]]
+    documents: list[str]
+
+
 @dataclass(frozen=True)
 class Run:
     request_id: str
@@ -162,6 +172,7 @@ class Answer:
     contact_guidance: ContactGuidance | None = None
     allow_contact_suggestion: bool = False
     evidence_version_ids: frozenset[str] = frozenset()
+    as_of: date | None = None
 
 
 @dataclass(frozen=True)
@@ -175,6 +186,7 @@ class ClarificationRequest:
     policy_version: str | None = None
     policy_action: PolicyAction = "CLARIFY"
     trace: RunTrace | None = None
+    as_of: date | None = None
 
 
 class Assistant(Protocol):

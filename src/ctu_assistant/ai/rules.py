@@ -682,9 +682,19 @@ _NEGATED_ORG_PREFIX = re.compile(
     re.IGNORECASE,
 )
 _SPEAKER_SELF_CUE = re.compile(
-    r"\btôi\s+(?:là|ở|thuộc|đang|có|làm|công\s+tác)\b",
+    r"\b(?:(?:còn|cho|của|với) (?:tôi|mình)|bản thân|"
+    r"(?:tôi|mình) (?:là|ở|thuộc|đang|có|làm|công tác|được|hưởng|không phải|thì|sinh|(?:đã )?nộp))\b",
     re.IGNORECASE,
 )
+
+
+def same_colleague(text: str) -> bool:
+    return bool(re.search(r"\bđồng nghiệp (?:đó|ấy|này|vừa nêu)\b", _norm_key(text)))
+
+
+def refers_to_speaker(text: str) -> bool:
+    normalized = " ".join(unicodedata.normalize("NFC", text).split())
+    return _SPEAKER_SELF_CUE.search(normalized) is not None
 
 
 def _extract_subject_matches(text: str) -> tuple[dict[str, str], list[tuple[str, str]]]:
@@ -766,9 +776,14 @@ def extract_subject_dimensions(text: str) -> dict[str, str]:
 
 
 _ASKING_FOR_OTHER_CUE = re.compile(
-    r"\b(?:hỏi\s+thay|hỏi\s+giúp|tra\s+giúp|tra\s+thay|hỏi\s+cho\s+đồng\s+nghiệp|"
+    r"\b(?:hỏi\s+(?:hộ|thay|giúp)|tra\s+giúp|tra\s+thay|hỏi\s+cho\s+đồng\s+nghiệp|"
     r"cho\s+đồng\s+nghiệp|của\s+đồng\s+nghiệp|đồng\s+nghiệp(?:\s+của\s+tôi|\s+là|\s+ở|\s+thuộc)?|"
     r"bạn\s+đồng\s+nghiệp)\b",
+    re.IGNORECASE,
+)
+_OTHER_FILING = re.compile(
+    r"\b(?:không phải (?:là )?hồ sơ của (?:tôi|mình)(?: năm \d{4})?,? )?"
+    r"mà là hồ sơ (?:(?:vừa nêu|đó|ấy|cũ|trước) )?của người khác\b",
     re.IGNORECASE,
 )
 _TENURE_DURATION = r"(?:(dưới|chưa đủ|ít hơn|từ đủ|đủ|từ|trên|hơn) )?(\d{1,2})\s*năm\b( trở lên)?"
@@ -783,13 +798,29 @@ _BARE_TENURE_CUE = re.compile(
 _TENURE_BOUND = re.compile(r"(<|>|>=)(\d{1,2})")
 _BOUND_OPS: dict[str, ConditionOp] = {"<": "lt", ">": "gt", ">=": "gte"}
 _PROBATION_CUE = re.compile(
-    r"\b(?:(?P<active>đang|chưa hết|chưa qua|trong thời gian|còn)|"
+    r"\b(?:(?P<active>đang|chưa hết|chưa qua|trong thời gian|còn|giảng viên)|"
     r"không(?: còn| đang| trong thời gian)?|đã hết|hết|qua) tập sự\b"
 )
 _HAS_PHD_CUE = re.compile(
     r"\b(?:có\s+(?:bằng\s+)?tiến\s+sĩ|học\s+vị\s+tiến\s+sĩ|là\s+tiến\s+sĩ)\b", re.IGNORECASE
 )
 _NO_PHD_CUE = re.compile(r"\b(?:chưa|không)\s+có\s+(?:bằng\s+)?tiến\s+sĩ\b", re.IGNORECASE)
+DATE_TOKEN = r"(?:\d{4}-\d{2}-\d{2}|\d{1,2}[/.-]\d{1,2}[/.-]\d{4})"
+NON_LEGAL_DATE_PHRASE = re.compile(
+    r"(?:\b(?:ngày\s+)?(?:ban hành|ký(?:\s+ban\s+hành)?|ghi nhận|cập nhật|"
+    r"kích hoạt(?:\s+release)?|phát hành)\s*:?\s*(?:(?:vào|lúc|là)\s+)?(?:ngày\s+)?"
+    + DATE_TOKEN
+    + r"|(?:\bsố\s+\d+|[0-9A-Za-zÀ-ỹĐđ]+[/-][0-9A-Za-zÀ-ỹĐđ/.-]+)\s+ngày\s+"
+    + DATE_TOKEN
+    + r")",
+    re.IGNORECASE,
+)
+NON_SUBMISSION_DATE = re.compile(
+    r"\b(?:chưa|không|phải|cần|sẽ|dự kiến|dự định|hạn(?: cuối)?(?: để)?)\s+"
+    r"(?:được\s+)?nộp(?:\s+hồ\s+sơ)?\s*(?:(?:là|vào|trước|đến|tới|chậm nhất)\s+)?"
+    r"(?:ngày\s+)?" + DATE_TOKEN,
+    re.IGNORECASE,
+)
 _CLARIFY_DATE_VN = re.compile(
     r"\b(?:ngày\s+)?(\d{1,2})\s+tháng\s+(\d{1,2})\s+năm\s+(\d{4})\b", re.IGNORECASE
 )
@@ -865,8 +896,48 @@ def _extract_facts_from_clause(
     return facts, excluded
 
 
+def without_unrelated_dates(text: str) -> str:
+    return NON_SUBMISSION_DATE.sub(" ", NON_LEGAL_DATE_PHRASE.sub(" ", text))
+
+
 def _parse_clarify_date(text: str) -> date | None:
-    cleaned = _CLARIFY_DATE_VN.sub(r"\1/\2/\3", text)
+    normalized = _CLARIFY_DATE_VN.sub(r"\1/\2/\3", text)
+    # A cutoff or discarded filing is not an answer to “when was it filed?”.
+    relevant = re.sub(
+        r"\b(?:bỏ qua hồ sơ (?:cũ )?(?:đã )?nộp |xét (?:tại |vào )?)(?:ngày )?" + DATE_TOKEN,
+        " ",
+        normalized,
+        flags=re.IGNORECASE,
+    )
+    cleaned = without_unrelated_dates(
+        re.sub(r"\btính (?:đến|tới) (?:ngày )?" + DATE_TOKEN, " ", relevant, flags=re.IGNORECASE)
+    )
+    # Alternatives belong to the same proposed or discarded filing.
+    label = r"ngày nộp(?: hồ sơ)?(?: là|:)?"
+    submission = rf"(?:{label}|nộp(?: hồ sơ)?(?: vào)?)"
+    cleaned = re.sub(
+        rf"\bbỏ qua hồ sơ(?: cũ)?\s*\({label}[^()]*\)"
+        rf"|\b(?:dự kiến|dự định|bỏ qua hồ sơ(?: cũ)?)\s*\(?{label}\s*(?:ngày )?{DATE_TOKEN}"
+        r"(?:,? (?:hoặc|hay)\b.*?(?=[.!?;](?: |$)|,? (?:nhưng |thực tế |cuối cùng |"
+        r"(?:tôi |mình )?đã nộp)(?!(?:(?:tôi|mình) )?(?:đang )?định nộp\b)|$))?",
+        " ",
+        cleaned,
+        flags=re.IGNORECASE,
+    )
+    # An intention is not proof of filing. Keep all dates in the ambiguity
+    # check so removing a planned date cannot promote a different candidate.
+    without_plans = re.sub(
+        r"\b(?:đang|tôi|mình) định nộp(?: hồ sơ)?(?: vào)? (?:ngày )?" + DATE_TOKEN,
+        " ",
+        cleaned,
+        flags=re.IGNORECASE,
+    )
+    if without_plans != relevant and not re.search(
+        rf"\b{submission} (?:ngày )?{DATE_TOKEN}",
+        without_plans,
+        re.IGNORECASE,
+    ):
+        return None
     found: set[date | None] = set()
     for match in _CLARIFY_DATE_ISO.finditer(cleaned):
         try:
@@ -883,6 +954,59 @@ def _parse_clarify_date(text: str) -> date | None:
     return next(iter(found))
 
 
+def _other_subject(text: str) -> re.Match[str] | None:
+    proxy = _ASKING_FOR_OTHER_CUE.search(text)
+    filing = _OTHER_FILING.search(text)
+    if not filing or (proxy and proxy.start() < filing.start()):
+        return proxy
+    # Keep the corrected filing unless the speaker describes their own case
+    # again before asking for someone else.
+    if proxy and refers_to_speaker(text[filing.end() : proxy.start()]):
+        return proxy
+    return filing
+
+
+def target_clause(text: str) -> str:
+    normalized = " ".join(unicodedata.normalize("NFC", text).split())
+    other = _other_subject(normalized)
+    if other and refers_to_speaker(normalized[: other.start()]):
+        return normalized[other.end() :].strip()
+    return normalized
+
+
+def clarification_mentions_date(reply: str) -> bool:
+    text = target_clause(reply)
+    return any(
+        pattern.search(text) for pattern in (_CLARIFY_DATE_VN, _CLARIFY_DATE_ISO, _CLARIFY_DATE_DMY)
+    )
+
+
+def refers_to_same_filing(reply: str, filing: str) -> bool:
+    text = target_clause(reply).casefold()
+    other_year = rf"(?: của (?:tôi|mình))?(?: (?:đã )?nộp)? năm (?!{filing[:4]}\b)\d{{4}}\b"
+    skip = r"(?:^|(?<=[.!?] ))bỏ qua "
+    # Only discard a separate, complete exclusion. In “không phải A hay B”
+    # the negation still applies to B.
+    text = re.sub(
+        rf"(?:\bkhông phải (?:là )?|{skip})"
+        rf"hồ sơ(?: cũ)?(?: của người khác|{other_year})"
+        r"(?=[.!?]|$|,? mà là\b|, vẫn là\b)",
+        "",
+        text,
+    )
+    reference = r"(?:cùng hồ sơ|hồ sơ (?:vừa nêu|đó|ấy|cũ|trước))"
+    if not re.search(rf"\b{reference}\b", text) or re.search(
+        rf"\b{reference}(?:{other_year}| của người khác\b)", text
+    ):
+        return False
+    return not re.search(
+        rf"(?:{skip}|\b(?:không|chẳng) (?:phải |còn )(?:là )?)"
+        rf"(?:{reference}|hồ sơ của (?:tôi|mình))\b"
+        r"|\b(?:hồ sơ (?:khác|mới)|(?:chưa|không) (?:biết|nhớ) ngày nộp)\b",
+        text,
+    )
+
+
 def extract_clarification_facts(
     reply: str,
     *,
@@ -890,7 +1014,7 @@ def extract_clarification_facts(
     org_aliases: Sequence[tuple[str, str]] = (),
 ) -> tuple[tuple[SourcedFact, ...], tuple[tuple[str, str], ...], date | None]:
     """Deterministically extract user_facts and optional filing date from a clarification reply."""
-    normalized = " ".join(unicodedata.normalize("NFC", reply).split())
+    normalized = target_clause(reply)
     masked_dates = _CLARIFY_DATE_VN.sub(" ", normalized)
     asked = set(asked_facts)
     raw_facts, excluded = _extract_facts_from_clause(
@@ -985,15 +1109,22 @@ def extract_question_applicability(
 ) -> QuestionApplicability:
     """Deterministically extract explicit subject/org/condition facts and colleague-ask cue."""
     normalized = " ".join(unicodedata.normalize("NFC", question).split())
-    other = _ASKING_FOR_OTHER_CUE.search(normalized)
+    other = _other_subject(normalized)
     asking_for_other = other is not None
     if other:
         facts, excluded = _extract_facts_from_clause(normalized[other.end() :], org_aliases)
         before = normalized[: other.start()]
-        if not facts and not excluded and not _SPEAKER_SELF_CUE.search(before):
+        if not facts and not excluded and not refers_to_speaker(before):
             facts, excluded = _extract_facts_from_clause(before, org_aliases)
     else:
         facts, excluded = _extract_facts_from_clause(normalized, org_aliases)
+        # “Thế còn giảng viên tập sự?” changes the case, not the speaker's job.
+        if (
+            re.match(r"(?:(?:thế|vậy) )?còn ", normalized, re.IGNORECASE)
+            and not refers_to_speaker(normalized)
+            and _IDENTITY_DIMS.intersection(facts)
+        ):
+            asking_for_other = True
 
     return QuestionApplicability(
         asking_for_other=asking_for_other,
@@ -1124,7 +1255,7 @@ class ApplicabilityUnitInput:
 class UsedAssumption:
     key: str
     value: str
-    source: Literal["profile", "long_term_memory"]
+    source: Literal["profile", "long_term_memory", "short_term_memory"]
     label: str | None = None
 
 
@@ -1391,7 +1522,7 @@ def _eval_condition_expr(
 
 
 def _record_assumption(fact: SourcedFact, bucket: list[UsedAssumption]) -> None:
-    if fact.source not in ("profile", "long_term_memory"):
+    if fact.source not in ("profile", "long_term_memory", "short_term_memory"):
         return
     item = UsedAssumption(fact.key, str(fact.value), fact.source, label=fact.label)
     if item not in bucket:

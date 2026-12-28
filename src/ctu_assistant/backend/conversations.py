@@ -4,6 +4,7 @@ import logging
 from collections.abc import AsyncIterator
 from dataclasses import replace
 from datetime import date, datetime
+from itertools import pairwise
 from secrets import token_bytes
 from time import perf_counter
 from typing import Annotated, Literal
@@ -453,6 +454,8 @@ def read_messages(
     conversation_id: UUID | None,
     anchor: DictRow | None = None,
     limit: int | None = None,
+    *,
+    only_run: UUID | None = None,
 ) -> dict[UUID, list[Message]]:
     rows = db.execute(
         """SELECT latest.*,
@@ -476,6 +479,7 @@ def read_messages(
                  FROM app.messages m JOIN app.runs r USING (run_id)
                  JOIN app.conversations c USING (conversation_id)
                  WHERE c.user_id=%s AND (%s::uuid IS NULL OR c.conversation_id=%s)
+                 AND (%s::uuid IS NULL OR r.run_id=%s)
                  AND (%s OR (r.started_at, r.run_id, m.turn_seq) < (%s,%s,%s))
                  AND (m.role='user' OR m.message_kind='clarify' OR r.execution='completed')
                  ORDER BY r.started_at DESC, r.run_id DESC, m.turn_seq DESC
@@ -487,6 +491,8 @@ def read_messages(
             owner,
             conversation_id,
             conversation_id,
+            only_run,
+            only_run,
             anchor is None,
             anchor and anchor["started_at"],
             anchor and anchor["run_id"],
@@ -542,8 +548,47 @@ def export_conversations(
     ]
 
 
+def read_turn(
+    pool: identity.Pool, cipher: AESGCM, run: public.Run, previous_id: UUID | None
+) -> public.PreviousTurn | None:
+    """Read the last completed turn after admission, or a deferred turn of this owner."""
+    owner, cid = run.user_context.user_id, run.conversation_id
+    with pool.connection() as db:
+        row = db.execute(
+            """SELECT r.run_id, r.trace->>'as_of_source' AS as_of_source
+               FROM app.runs r JOIN app.conversations c USING (conversation_id)
+               WHERE c.user_id=%s AND c.conversation_id=%s AND r.execution='completed'
+                 AND COALESCE(r.abstain_reason,'') NOT IN ('queue_full','queue_timeout','clarification_pending')
+                 AND (%s::uuid IS NULL OR r.run_id=%s)
+               ORDER BY r.started_at DESC, r.run_id DESC LIMIT 1""",
+            (owner, cid, previous_id, previous_id),
+        ).fetchone()
+        if not row:
+            return None
+        messages = read_messages(db, cipher, owner, cid, only_run=row["run_id"])[cid]
+    return public.PreviousTurn(
+        run_id=str(messages[0].run_id),
+        message_id=str(messages[0].message_id),
+        as_of=messages[0].as_of.isoformat(),
+        as_of_source=row["as_of_source"],
+        question=messages[0].text,
+        replies=[
+            (str(reply.message_id), reply.text, prompt.missing_facts)
+            for prompt, reply in pairwise(messages)
+            if reply.message_kind == "clarification_reply"
+        ],
+        documents=list(
+            dict.fromkeys(c.document.number or c.document.title for c in messages[-1].citations)
+        ),
+    )
+
+
 def record_question(
-    pool: identity.Pool, cipher: AESGCM, run: public.Run, key: bytes, login_session_id: UUID
+    pool: identity.Pool,
+    cipher: AESGCM,
+    run: public.Run,
+    key: bytes,
+    login_session_id: UUID,
 ) -> public.Run:
     user, conversation_id, run_id = run.user_context, run.conversation_id, run.run_id
     expired: list[tuple[UUID, UUID | None]] = []
@@ -1088,6 +1133,7 @@ class Runs:
             row = db.execute(
                 """UPDATE app.runs r
                    SET execution='waiting_clarification',
+                       as_of=%s,
                        status='CLARIFY',
                        abstain_reason=%s,
                        model_profile=%s,
@@ -1104,6 +1150,7 @@ class Runs:
                      AND r.run_id=%s AND c.user_id=%s AND r.execution='running'
                    RETURNING r.clarify_expires_at""",
                 (
+                    run.as_of,
                     clarify.reason,
                     clarify.model_profile,
                     clarify.policy_version,
@@ -1172,7 +1219,7 @@ class Runs:
             first_content = (perf_counter() - start) * 1000
             finished = db.execute(
                 """UPDATE app.runs r SET execution='completed', status=%s, abstain_reason=%s,
-                          model_profile=%s, policy_version=%s, policy_action=%s, trace=%s,
+                          as_of=%s, model_profile=%s, policy_version=%s, policy_action=%s, trace=%s,
                           clarify_event_id=NULL, clarify_expires_at=NULL,
                           last_event_id=GREATEST(r.last_event_id, %s),
                           first_progress_ms=COALESCE(r.first_progress_ms, %s),
@@ -1182,6 +1229,7 @@ class Runs:
                 (
                     answer.status,
                     answer.reason,
+                    run.as_of,
                     answer.model_profile,
                     answer.policy_version,
                     answer.policy_action,
@@ -1282,6 +1330,11 @@ class Runs:
                     self.ai.resume_run(run, reply) if reply is not None else self.ai.start_run(run)
                 )
                 async for event in events:
+                    if (
+                        isinstance(event, (public.Answer, public.ClarificationRequest))
+                        and event.as_of
+                    ):
+                        run = replace(run, as_of=event.as_of)
                     if isinstance(event, public.Answer):
                         answer = event
                     elif isinstance(event, public.ClarificationRequest):
