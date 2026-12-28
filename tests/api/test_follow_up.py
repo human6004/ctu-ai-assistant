@@ -8,6 +8,7 @@ from typing import Any
 from uuid import uuid4
 
 import psycopg
+import pytest
 from api import test_clarification_resume as trial
 from api.test_clarification_resume import (
     ScriptedChatModel,
@@ -31,6 +32,14 @@ TENURE = "Mức phụ cấp thâm niên hiện nay là bao nhiêu?"
 KNOWN = "Tôi có thâm niên 6 năm và đã hết tập sự"
 FOLLOW = "Thế còn mỗi tháng thì sao?"
 STANDALONE = "Mỗi tháng tôi được hưởng phụ cấp thâm niên bao nhiêu?"
+
+
+@pytest.fixture(autouse=True)
+def isolate_request_counts(dual_infra: Infra) -> None:
+    # The module shares one PostgreSQL container, client IP and test accounts.
+    # Keep the full request limits within each test, including client restarts.
+    with psycopg.connect(dual_infra[0]) as db:
+        db.execute("DELETE FROM app.rate_limits")
 
 
 def client(

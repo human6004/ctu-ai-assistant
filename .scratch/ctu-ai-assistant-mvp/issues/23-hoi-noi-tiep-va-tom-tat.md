@@ -63,3 +63,5 @@ Kết quả cuối 16/16 ca S1 Ticket 23 và 214/214 ca trong nhóm hồi quy cu
 ### 28/12/2026 · Đồng bộ PR #43 và nghiệm thu lại
 
 Nhập `af924b6` vào [PR #42](https://github.com/human6004/ctu-ai-assistant/pull/42) không có xung đột. Kiểm lại đủ 4/4 AC trên fixture. Hai hướng review đã kiểm lại các lỗi P2 về ngày nộp khi đổi người, sửa dữ kiện, thay đổi hồ sơ và hỏi lại sau tóm tắt. Nhóm chọn lọc đạt 96/96, gồm 32 ca Ticket 23. [Bằng chứng](../evidence/23/README.md).
+
+[CI tại 896a27c](https://github.com/human6004/ctu-ai-assistant/actions/runs/52292560301) có 9 ca gặp HTTP 429. Đã cách ly bộ đếm giữa các ca Ticket 23 trên PostgreSQL thử. Hai hướng rà lại fixture không còn lỗi mở. Chạy lại 32/32 ca đạt tại máy, giữ nguyên hạn mức và assertion.
