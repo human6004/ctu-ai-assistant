@@ -150,9 +150,9 @@ CONFIRMED (12/12/2026, J-03). Không dùng WAL. Không có module hay màn hình
 
 ## 6. CI
 
-CONFIRMED (12/12/2026, J-04). Dùng GitHub Actions, không có máy chủ CI riêng, không có Continuous Deployment. Triển khai làm thủ công. File workflow viết khi có mã nguồn.
+CONFIRMED (12/12/2026, J-04, cập nhật phạm vi ngày 28/12/2026). Dùng GitHub Actions, không có máy chủ CI riêng, không có Continuous Deployment. Triển khai làm thủ công.
 
-Workflow mặc định chạy khi push và khi mở pull request:
+[Workflow CI](../.github/workflows/ci.yml) chạy khi mở, mở lại hoặc cập nhật bất kỳ pull request nào và khi push vào `master`. Push lên nhánh khác hoặc tag không kích hoạt thêm lượt CI. Commit mới hủy lượt cũ trên cùng PR hoặc trên `master`. Mỗi lượt chạy đủ các bước dưới đây.
 
 | Bước | Công cụ |
 |---|---|

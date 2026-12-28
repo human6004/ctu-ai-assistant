@@ -179,7 +179,7 @@ Từ phía người dùng:
 116. Là tác giả, tôi muốn phát triển hằng ngày bằng API model với bộ thử riêng được phép gửi ra ngoài và chỉ bật Colab khi đánh giá hoặc demo, chuyển giữa hai chế độ chỉ bằng cấu hình.
 117. Là tác giả, tôi muốn chạy toàn bộ hệ thống trừ LLM trên laptop Windows bằng Docker Compose, với endpoint LLM cấu hình được vì đổi theo phiên Colab.
 118. Là tác giả, tôi muốn mở tunnel HTTPS tạm thời cho cán bộ dùng thử từ xa, chỉ lộ reverse proxy, bắt buộc đăng nhập và có rate limit.
-119. Là tác giả, tôi muốn CI chạy lint, kiểm kiểu, test, kiểm build image và quét dependency khi push và mở pull request, không tải LLM lớn.
+119. Là tác giả, tôi muốn CI chạy lint, kiểm kiểu, test, kiểm build image và quét dependency trên mọi pull request và khi push vào `master`, không tải LLM lớn.
 
 ## Implementation Decisions
 
@@ -314,7 +314,7 @@ Từ phía người dùng:
 - Health check mọi service; `api` báo trạng thái model server, embedding, Neo4j active. Cảnh báo khi model server không phản hồi, hàng đợi đầy, tỷ lệ `UNAVAILABLE` tăng, đĩa gần đầy, build thất bại (PROPOSED).
 - Vết run trong PostgreSQL, không thêm container quan sát ở giai đoạn luận văn (CONFIRMED). Trang giám sát đọc từ vết run và endpoint `/metrics` của vLLM khi Colab bật.
 - **Điểm tích hợp đánh giá offline** (CONFIRMED, spec MVP): công cụ đánh giá và benchmark DEFERRED. MVP chỉ chuẩn bị interface và thông tin kỹ thuật: chạy một lượt hỏi với `release_id`, `as_of` và cấu hình xử lý được chỉ định từ bên ngoài luồng hội thoại người dùng; vết run đủ trường để so sánh cấu hình. Không dùng hội thoại phát sinh trên hệ thống (G-05).
-- CI GitHub Actions khi push và pull request: `ruff`, `mypy`, ESLint, `pytest`, `docker build` không đẩy registry, Dependabot, `pip-audit`, `npm audit`; không CD; không tải LLM lớn; kiểm tra cần model chạy bằng workflow riêng khi cần (CONFIRMED, J-04).
+- GitHub Actions chạy trên mọi pull request và khi push vào `master`. Giữ `ruff`, `mypy`, ESLint, `pytest`, `docker build` không đẩy registry, Dependabot, `pip-audit` và `npm audit`. Không CD, không tải LLM lớn. Kiểm tra cần model chạy bằng workflow riêng khi cần (CONFIRMED, J-04).
 
 ### Client Web và Mobile
 
