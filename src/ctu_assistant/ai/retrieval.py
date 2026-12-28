@@ -1637,6 +1637,7 @@ class Retriever:
         query: str,
         as_of: date,
         budget: Budget,
+        original_question: str | None = None,
         document_numbers: tuple[str, ...] = (),
         unit_labels: tuple[str, ...] = (),
         top_k: int | None = None,
@@ -1778,6 +1779,7 @@ class Retriever:
             event_date,
             as_of_source,
             user_context,
+            original_question=original_question,
             state_facts=state_facts,
             excluded_state_facts=excluded_state_facts,
         )
@@ -1795,6 +1797,7 @@ class Retriever:
         as_of_source: AsOfSource,
         user_context: UserContext | None,
         *,
+        original_question: str | None = None,
         state_facts: Sequence[SourcedFact] = (),
         excluded_state_facts: Sequence[tuple[str, str]] = (),
     ) -> HybridSearchResult:
@@ -1981,7 +1984,7 @@ class Retriever:
         )
 
         q_app = extract_question_applicability(
-            args.query,
+            original_question or args.query,
             org_aliases=unit_org_aliases,
         )
         profile_hint = (
@@ -1994,8 +1997,19 @@ class Retriever:
             if user_context is not None
             else None
         )
+        # A later clarification can replace a stated value. Keep tenure bounds
+        # for the compatibility check in resolve_effective_facts.
+        updated = {f.key for f in state_facts if f.source == "state"}
         app_ctx = ApplicabilityContext(
-            question_facts=q_app.facts,
+            question_facts=tuple(
+                f
+                for f in q_app.facts
+                if (f.key, f.value) not in excluded_state_facts
+                and (
+                    f.key not in updated
+                    or (f.key == "years_of_service" and isinstance(f.value, str))
+                )
+            ),
             excluded_facts=(*q_app.excluded_facts, *excluded_state_facts),
             state_facts=tuple(state_facts),
             profile=profile_hint,

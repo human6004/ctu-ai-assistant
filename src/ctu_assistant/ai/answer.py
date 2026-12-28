@@ -306,10 +306,18 @@ def format_assumptions_note(
     for item in assumptions:
         key_label = _ASSUMPTION_KEY_LABELS.get(item.key, item.key)
         val_label = item.label or item.value
+        if item.key == "years_of_service":
+            val_label = f"{val_label} năm"
+        elif val_label in ("True", "False"):
+            val_label = "Có" if val_label == "True" else "Không"
         entry = f"{key_label}: {val_label}"
         if entry not in parts:
             parts.append(entry)
-        src_label = "hồ sơ tài khoản" if item.source == "profile" else "bộ nhớ dài hạn"
+        src_label = {
+            "profile": "hồ sơ tài khoản",
+            "short_term_memory": "hội thoại này",
+            "long_term_memory": "bộ nhớ dài hạn",
+        }[item.source]
         if src_label not in sources:
             sources.append(src_label)
     src_text = " và ".join(sources)

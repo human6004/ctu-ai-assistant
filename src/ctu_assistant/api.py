@@ -191,6 +191,9 @@ def create_app(
                             budget_config=budget_config,
                             model_timeout=model_timeout,
                             checkpointer=checkpointer,
+                            read_turn=lambda run, prior: conversations.read_turn(
+                                pool, app.state.cipher, run, prior
+                            ),
                         ),
                         tasks,
                         event_ttl,

@@ -682,9 +682,19 @@ _NEGATED_ORG_PREFIX = re.compile(
     re.IGNORECASE,
 )
 _SPEAKER_SELF_CUE = re.compile(
-    r"\btôi\s+(?:là|ở|thuộc|đang|có|làm|công\s+tác)\b",
+    r"\b(?:(?:còn|cho|của|với) (?:tôi|mình)|bản thân|"
+    r"(?:tôi|mình) (?:là|ở|thuộc|đang|có|làm|công tác|được|hưởng|không phải|thì|sinh|(?:đã )?nộp))\b",
     re.IGNORECASE,
 )
+
+
+def same_colleague(text: str) -> bool:
+    return bool(re.search(r"\bđồng nghiệp (?:đó|ấy|này|vừa nêu)\b", _norm_key(text)))
+
+
+def refers_to_speaker(text: str) -> bool:
+    normalized = " ".join(unicodedata.normalize("NFC", text).split())
+    return _SPEAKER_SELF_CUE.search(normalized) is not None
 
 
 def _extract_subject_matches(text: str) -> tuple[dict[str, str], list[tuple[str, str]]]:
@@ -766,7 +776,7 @@ def extract_subject_dimensions(text: str) -> dict[str, str]:
 
 
 _ASKING_FOR_OTHER_CUE = re.compile(
-    r"\b(?:hỏi\s+thay|hỏi\s+giúp|tra\s+giúp|tra\s+thay|hỏi\s+cho\s+đồng\s+nghiệp|"
+    r"\b(?:hỏi\s+(?:hộ|thay|giúp)|tra\s+giúp|tra\s+thay|hỏi\s+cho\s+đồng\s+nghiệp|"
     r"cho\s+đồng\s+nghiệp|của\s+đồng\s+nghiệp|đồng\s+nghiệp(?:\s+của\s+tôi|\s+là|\s+ở|\s+thuộc)?|"
     r"bạn\s+đồng\s+nghiệp)\b",
     re.IGNORECASE,
@@ -783,7 +793,7 @@ _BARE_TENURE_CUE = re.compile(
 _TENURE_BOUND = re.compile(r"(<|>|>=)(\d{1,2})")
 _BOUND_OPS: dict[str, ConditionOp] = {"<": "lt", ">": "gt", ">=": "gte"}
 _PROBATION_CUE = re.compile(
-    r"\b(?:(?P<active>đang|chưa hết|chưa qua|trong thời gian|còn)|"
+    r"\b(?:(?P<active>đang|chưa hết|chưa qua|trong thời gian|còn|giảng viên)|"
     r"không(?: còn| đang| trong thời gian)?|đã hết|hết|qua) tập sự\b"
 )
 _HAS_PHD_CUE = re.compile(
@@ -883,6 +893,14 @@ def _parse_clarify_date(text: str) -> date | None:
     return next(iter(found))
 
 
+def target_clause(text: str) -> str:
+    normalized = " ".join(unicodedata.normalize("NFC", text).split())
+    other = _ASKING_FOR_OTHER_CUE.search(normalized)
+    if other and refers_to_speaker(normalized[: other.start()]):
+        return normalized[other.end() :].strip()
+    return normalized
+
+
 def extract_clarification_facts(
     reply: str,
     *,
@@ -890,7 +908,7 @@ def extract_clarification_facts(
     org_aliases: Sequence[tuple[str, str]] = (),
 ) -> tuple[tuple[SourcedFact, ...], tuple[tuple[str, str], ...], date | None]:
     """Deterministically extract user_facts and optional filing date from a clarification reply."""
-    normalized = " ".join(unicodedata.normalize("NFC", reply).split())
+    normalized = target_clause(reply)
     masked_dates = _CLARIFY_DATE_VN.sub(" ", normalized)
     asked = set(asked_facts)
     raw_facts, excluded = _extract_facts_from_clause(
@@ -990,10 +1008,17 @@ def extract_question_applicability(
     if other:
         facts, excluded = _extract_facts_from_clause(normalized[other.end() :], org_aliases)
         before = normalized[: other.start()]
-        if not facts and not excluded and not _SPEAKER_SELF_CUE.search(before):
+        if not facts and not excluded and not refers_to_speaker(before):
             facts, excluded = _extract_facts_from_clause(before, org_aliases)
     else:
         facts, excluded = _extract_facts_from_clause(normalized, org_aliases)
+        # “Thế còn giảng viên tập sự?” changes the case, not the speaker's job.
+        if (
+            re.match(r"(?:(?:thế|vậy) )?còn ", normalized, re.IGNORECASE)
+            and not refers_to_speaker(normalized)
+            and _IDENTITY_DIMS.intersection(facts)
+        ):
+            asking_for_other = True
 
     return QuestionApplicability(
         asking_for_other=asking_for_other,
@@ -1124,7 +1149,7 @@ class ApplicabilityUnitInput:
 class UsedAssumption:
     key: str
     value: str
-    source: Literal["profile", "long_term_memory"]
+    source: Literal["profile", "long_term_memory", "short_term_memory"]
     label: str | None = None
 
 
@@ -1391,7 +1416,7 @@ def _eval_condition_expr(
 
 
 def _record_assumption(fact: SourcedFact, bucket: list[UsedAssumption]) -> None:
-    if fact.source not in ("profile", "long_term_memory"):
+    if fact.source not in ("profile", "long_term_memory", "short_term_memory"):
         return
     item = UsedAssumption(fact.key, str(fact.value), fact.source, label=fact.label)
     if item not in bucket:

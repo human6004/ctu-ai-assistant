@@ -1,6 +1,6 @@
 # 23: Hỏi nối tiếp sau khi hội thoại dài hoặc đổi Graph Release
 
-Status: ready-for-agent
+Status: done
 
 Blocked by: 19, 21
 
@@ -34,9 +34,28 @@ User story: 10, 11, 18, 21, 22, 52, 57, 58
 
 ## Tiêu chí nghiệm thu
 
-- [ ] Lượt nối tiếp được viết lại thành câu độc lập từ tóm tắt và các lượt vừa cửa sổ ngữ cảnh của profile. Giữ `user_facts` kèm lượt cung cấp, kể cả dữ kiện vừa làm rõ. Không hỏi lại dữ kiện đã biết.
-- [ ] Khi vượt ngưỡng token, Local LLM tóm tắt các lượt cũ. Sau khi mở lại, Trợ lý vẫn hiểu chủ đề, văn bản, dữ kiện và câu hỏi còn mở. Tóm tắt được mã hóa khi lưu và không coi kết luận cũ là sự thật.
-- [ ] Khi hỏi thay hoặc đính chính dữ kiện, đối tượng người dùng vừa nêu được ưu tiên. Nếu hồ sơ ảnh hưởng câu trả lời, nêu rõ giả định. Không mang dữ kiện ngắn hạn sang hội thoại khác.
-- [ ] Đổi active giữa hai lượt độc lập tạo run mới trên release mới, truy xuất và kiểm chứng lại qua H1. Căn cứ cũ bị rút hoặc tóm tắt sai không đủ để kết luận. Resume đúng lượt đang chờ vẫn giữ release của lượt đó.
+- [x] Lượt nối tiếp được viết lại thành câu độc lập từ tóm tắt và các lượt vừa cửa sổ ngữ cảnh của profile. Giữ `user_facts` kèm lượt cung cấp, kể cả dữ kiện vừa làm rõ. Không hỏi lại dữ kiện đã biết.
+- [x] Khi vượt ngưỡng token, Local LLM tóm tắt các lượt cũ. Sau khi mở lại, Trợ lý vẫn hiểu chủ đề, văn bản, dữ kiện và câu hỏi còn mở. Tóm tắt được mã hóa khi lưu và không coi kết luận cũ là sự thật.
+- [x] Khi hỏi thay hoặc đính chính dữ kiện, đối tượng người dùng vừa nêu được ưu tiên. Nếu hồ sơ ảnh hưởng câu trả lời, nêu rõ giả định. Không mang dữ kiện ngắn hạn sang hội thoại khác.
+- [x] Đổi active giữa hai lượt độc lập tạo run mới trên release mới, truy xuất và kiểm chứng lại qua H1. Căn cứ cũ bị rút hoặc tóm tắt sai không đủ để kết luận. Resume đúng lượt đang chờ vẫn giữ release của lượt đó.
 
 ## Comments
+
+### 28/12/2026 · Nghiệm thu Seam 1
+
+Nhánh `feat/23-follow-up`, gốc `53ece84`. [Bằng chứng theo từng AC](../evidence/23/README.md) · [Ảnh trình duyệt](../evidence/23/follow.png) · [Kiểm thử S1](../../../tests/api/test_follow_up.py).
+
+- AC1 đạt. Lượt mới giữ câu gốc, viết lại câu độc lập và dùng dữ kiện gắn với ID tin làm rõ. Kiểm riêng trường hợp xếp hàng và giữ mốc ngày xét.
+- AC2 đạt. Vượt cửa sổ, mở lại sau khi đổi client và giảm cửa sổ, giữ tóm tắt cùng nguồn dữ kiện. Xác minh checkpoint mã hóa và loại kết luận giả khỏi căn cứ.
+- AC3 đạt. Ưu tiên đối tượng mới và đính chính, ghi giả định từ hồ sơ hoặc hội thoại. Kiểm cách ly giữa hội thoại và tài khoản.
+- AC4 đạt. Ghim nguồn cũ cho resume. Run mới dùng release mới, H1 chặn mức tiền cũ kể cả khi adapter ngữ nghĩa chấp nhận.
+
+Nghiệm thu trên fixture với adapter giả, PostgreSQL và hai Neo4j thật. Chromium kiểm làm rõ, hỏi tiếp và tải lại. Playwright toàn Web còn 1 lỗi đã tái hiện trên master tại `user.spec.ts:1629`. Chưa đánh giá Local LLM hay dữ liệu thật. Không triển khai Ticket 24.
+
+Kết quả cuối 16/16 ca S1 Ticket 23 và 214/214 ca trong nhóm hồi quy cuối đạt. Tổng hợp nhiều lượt chạy theo ID của 584 ca Python, lần gần nhất của mỗi ca đều đạt. Ruff, mypy và 21 ca Node đạt.
+
+### 28/12/2026 · Review độc lập trước PR
+
+Đủ 4/4 AC trên fixture. Standards và Spec Compliance đã rà toàn bộ diff với `53ece84`, gồm bốn file mới, rồi kiểm lại các bản sửa. Không còn Blocking, Major, P1 hoặc P2. [Kết quả và giới hạn](../evidence/23/README.md).
+
+Đã sửa cách giữ lượt chờ, phục hồi tóm tắt, đính chính, hỏi hộ và ngày xét. Nhóm cuối đạt 72/72, gồm 31 ca Ticket 23. Ruff và mypy đạt. Ca Playwright còn lỗi tại `user.spec.ts:1629` trượt giống nhau trên master và nhánh trước sửa. Giữ nguyên assertion và client. Hồi quy toàn bộ chạy trên GitHub Actions.

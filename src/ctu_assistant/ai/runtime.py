@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import AsyncIterator, Mapping, Sequence
+from collections.abc import AsyncIterator, Callable, Mapping, Sequence
 from dataclasses import replace
 from datetime import date
 from time import monotonic
@@ -21,16 +21,18 @@ from neo4j import Driver
 from ctu_assistant.models import ChatModelPort, EmbeddingPort, RerankerPort
 
 from . import answer as answer_mod
-from . import planning
+from . import memory, planning
 from .public import (
     Answer,
     Citation,
     ClarificationRequest,
     ContactGuidance,
     PolicyAction,
+    PreviousTurn,
     Run,
     RunTrace,
     Stage,
+    UserContext,
 )
 from .retrieval import (
     Budget,
@@ -59,6 +61,7 @@ from .rules import (
     build_clarification_options,
     decide,
     extract_clarification_facts,
+    extract_question_applicability,
 )
 
 INTRO = (
@@ -108,6 +111,10 @@ _STAGES: dict[str, Stage] = {
 
 class State(TypedDict, total=False):
     run: Run
+    rewritten: str | None
+    history: memory.History | None
+    other: bool
+    subject_question: str
     user_facts: dict[str, dict[str, Any]]
     excluded_state_facts: list[tuple[str, str]]
     clarify_replies: list[str]
@@ -413,12 +420,14 @@ class Runtime:
         budget_config: BudgetConfig | None = None,
         model_timeout: float = DEFAULT_MODEL_TIMEOUT,
         checkpointer: BaseCheckpointSaver[Any] | None = None,
+        read_turn: Callable[[Run, UUID | None], PreviousTurn | None] | None = None,
     ):
         if model_timeout <= 0:
             raise ValueError("Thời gian chờ mô hình phải lớn hơn 0.")
         self.active: dict[UUID, asyncio.Task[Any]] = {}
         self._budgets: dict[UUID, Budget] = {}
         self.model = model
+        self.read_turn = read_turn
         self.retrieval_config = retrieval_config or RetrievalConfig()
         self.budget_config = budget_config or BudgetConfig()
         self.retriever = Retriever(
@@ -511,7 +520,12 @@ class Runtime:
     def _state_facts(state: State) -> tuple[SourcedFact, ...]:
         raw = state.get("user_facts") or {}
         return tuple(
-            SourcedFact(key, entry["value"], "state", label=entry.get("label"))
+            SourcedFact(
+                key,
+                entry["value"],
+                "short_term_memory" if "message_id" in entry else "state",
+                label=entry.get("label"),
+            )
             for key, entry in raw.items()
             if isinstance(entry, dict) and "value" in entry
         )
@@ -544,8 +558,9 @@ class Runtime:
     def _question_standalone(state: State) -> str | None:
         replies = state.get("clarify_replies") or ()
         if not replies:
-            return None
-        return f"{state['run'].question} (Bổ sung: {'; '.join(replies)})"
+            return state.get("rewritten")
+        question = state.get("rewritten") or state["run"].question
+        return f"{question} (Bổ sung: {'; '.join(replies)})"
 
     def _trace(self, state: State) -> RunTrace:
         run = state.get("run")
@@ -955,12 +970,15 @@ class Runtime:
             org_aliases=org_aliases,
         )
         merged_facts = dict(state.get("user_facts") or {})
-        for fact in new_facts:
-            merged_facts[fact.key] = {"value": fact.value, "label": fact.label}
         merged_excluded = list(state.get("excluded_state_facts") or ())
-        for pair in new_excluded:
-            if pair not in merged_excluded:
-                merged_excluded.append(pair)
+        other = state.get("other", False)
+        subject_question = state.get("subject_question") or run.question
+        if changed := memory.changed_subject(state.get("history"), reply_text, other, org_aliases):
+            subject_question = reply_text
+            subject, other = changed
+            merged_facts, merged_excluded = subject["user_facts"], subject["excluded"]
+            run = replace(run, submission_date=None)
+        memory.merge_supplied(merged_facts, merged_excluded, new_facts, new_excluded)
         replies = [*list(state.get("clarify_replies") or ()), reply_text]
         event_iso = (
             new_event_date.isoformat() if new_event_date else state.get("clarify_event_date")
@@ -971,6 +989,8 @@ class Runtime:
         return {
             "run": run,
             "user_facts": merged_facts,
+            "other": other,
+            "subject_question": subject_question,
             "excluded_state_facts": merged_excluded,
             "clarify_replies": replies,
             "clarify_event_date": event_iso,
@@ -1068,6 +1088,84 @@ class Runtime:
         get_stream_writer()("understanding")
         run = state["run"]
         budget = self._budget(state)
+        history = state.get("history")
+        other = state.get("other", False)
+        if (
+            self.model
+            and run.release
+            and self.read_turn
+            and not state.get("clarify_replies")
+            and (turn := await asyncio.to_thread(self.read_turn, run, None))
+        ):
+            if run.as_of_source != "explicit_as_of" and planning.references_previous_date(
+                run.question
+            ):
+                run = replace(
+                    run, as_of=date.fromisoformat(turn["as_of"]), as_of_source="explicit_as_of"
+                )
+            aliases = state.get("org_aliases", ())
+            rewritten = None
+            previous_dates = planning.extract_temporal_dates(turn["question"])
+            history, older = memory.extend_history(
+                history,
+                turn,
+                budget,
+                aliases=aliases,
+                filing=None if previous_dates.invalid_date else previous_dates.submission_date,
+            )
+            try:
+                await memory.summarize(history, older, self.model, budget, self.model_timeout)
+                while deferred := history["deferred"]:
+                    prior = await asyncio.to_thread(self.read_turn, run, UUID(deferred[0]))
+                    if not prior:
+                        raise ValueError("Không đọc được lượt chờ tóm tắt.")
+                    deferred.pop(0)
+                    await memory.summarize(history, [prior], self.model, budget, self.model_timeout)
+                explicit = extract_question_applicability(run.question, org_aliases=aliases)
+                subject, other = memory.applicable_facts(history, run.question, explicit)
+                facts = subject["user_facts"]
+                if run.submission_date:
+                    facts.pop("event_date", None)
+                current_text = planning.normalize_text(run.question).casefold().rstrip(" ?!.…")
+                is_meta = planning.META.fullmatch(current_text) is not None
+                if not is_meta:
+                    rewritten = await planning.rewrite_question(
+                        self.model, budget, self.model_timeout, run.question, history, facts
+                    )
+            except BudgetExceededError:
+                return {"run": run, "history": history, "route": "budget_exceeded"}
+            except Exception:  # noqa: BLE001 - isolate model failures without logging private data
+                # The user's message remains valid even if the adapter failed.
+                return {"run": run, "history": history, "route": "model_unavailable"}
+            prior_text = planning.normalize_text(turn["question"]).casefold().rstrip(" ?!.…")
+            if not rewritten and current_text != prior_text:
+                previous = history["colleague"] if other else history["speaker"]
+                if facts.pop("event_date", None) and previous and not is_meta:
+                    previous["user_facts"].pop("event_date", None)
+            elif filing := facts.get("event_date"):
+                submitted = date.fromisoformat(filing["value"])
+                run = replace(run, submission_date=submitted)
+                if run.as_of_source == "question_date":
+                    if filing.get("as_of") and not planning.CURRENT_DAY_CUE.search(run.question):
+                        run = replace(
+                            run,
+                            as_of=date.fromisoformat(filing["as_of"]),
+                            as_of_source=filing["as_of_source"],
+                        )
+                    else:
+                        run = replace(run, as_of_source="explicit_as_of")
+            state = {
+                **state,
+                "run": run,
+                "rewritten": rewritten,
+                "user_facts": facts,
+                "excluded_state_facts": subject["excluded"],
+            }
+        if other:
+            user = run.user_context
+            run = replace(
+                run, user_context=UserContext(user.user_id, form_of_address=user.form_of_address)
+            )
         decision = await planning.route_question(
             self._question_standalone(state) or run.question,
             has_release=run.release is not None,
@@ -1076,6 +1174,12 @@ class Runtime:
             model_timeout=self.model_timeout,
         )
         return {
+            "run": run,
+            "history": history,
+            "other": other,
+            "excluded_state_facts": state["excluded_state_facts"],
+            "rewritten": state.get("rewritten"),
+            "user_facts": state["user_facts"],
             "route": decision.path,
             "decision": decision,
             "pending_clarification": None,
@@ -1129,7 +1233,7 @@ class Runtime:
             assignments, result = await self.retriever.find_assignments(
                 run.release,
                 question=question,
-                original_question=run.question,
+                original_question=state.get("subject_question") or run.question,
                 user_context=run.user_context,
                 state_facts=self._state_facts(state),
                 excluded_state_facts=state.get("excluded_state_facts") or (),
@@ -1420,14 +1524,16 @@ class Runtime:
         if release is None:
             return {"fixed": self._source_unavailable(state)}
         as_of, event_date, as_of_source = self._effective_dates(state)
-        doc_numbers, unit_labels = planning.extract_exact_cues(run.question)
+        query = state.get("rewritten") or run.question
+        doc_numbers, unit_labels = planning.extract_exact_cues(query)
         slots = state["decision"].classification.slots
         if slots.document_number and slots.document_number not in doc_numbers:
             doc_numbers = (*doc_numbers, slots.document_number)
         try:
             res = await self.retriever.hybrid_search(
                 release,
-                query=run.question,
+                query=query,
+                original_question=state.get("subject_question") or run.question,
                 as_of=as_of,
                 event_date=event_date,
                 as_of_source=as_of_source,
@@ -1468,7 +1574,9 @@ class Runtime:
                 ),
                 None,
             )
-            if clarify_item is not None:
+            # A scoped rule was evaluated already. A lower-ranked unrelated hit
+            # cannot make its missing filing date relevant to this subject.
+            if clarify_item is not None and reg_res is None:
                 clarify_update = await self._clarify_missing_temporal_fact(
                     merged_state, clarify_item, profile=TEMPLATES
                 )
@@ -1526,7 +1634,7 @@ class Runtime:
             res = await self.retriever.targeted_retrieve(
                 release,
                 target=target,
-                question=run.question,
+                question=state.get("subject_question") or run.question,
                 user_context=run.user_context,
                 seed_unit_ids=[ev.unit_id for ev in state.get("evidences", ())],
                 as_of=as_of,
@@ -1619,7 +1727,7 @@ class Runtime:
         previous = state.get("retry_result")
         try:
             draft = await answer_mod.generate_short_draft(
-                state["run"].question,
+                state.get("rewritten") or state["run"].question,
                 state["evidences"],
                 as_of=as_of,
                 event_date=event_date,
@@ -1775,7 +1883,7 @@ class Runtime:
 
         # Only verified claims can be rendered. Failed signals keep the decision partial.
         relevant_refs = _relevant_external_refs(
-            run.question,
+            state.get("rewritten") or run.question,
             state.get("evidences", []),
             result,
             gaps,
@@ -1892,6 +2000,10 @@ class Runtime:
             if reg_res is not None
             else None
         )
+
+        if "event_date" in state.get("user_facts", {}) and event_date:
+            filing_note = f"Giả định theo hội thoại này, ngày nộp hồ sơ là {event_date:%d/%m/%Y}."
+            assumption_note = "\n".join(filter(None, (assumption_note, filing_note)))
 
         if pol.action == "ANSWER":
             extra_notes = _cited_temporal_notes(state.get("resolutions", []), result.citations)
@@ -2053,7 +2165,7 @@ class Runtime:
             assignments, result = await self.retriever.find_assignments(
                 run.release,
                 question=question,
-                original_question=run.question,
+                original_question=state.get("subject_question") or run.question,
                 user_context=run.user_context,
                 state_facts=self._state_facts(state),
                 excluded_state_facts=state.get("excluded_state_facts") or (),
@@ -2162,16 +2274,20 @@ class Runtime:
                                 event,
                                 text=address_template(event.text, run.user_context.form_of_address),
                             )
-                        yield await self._with_guidance(run, event, resumed)
+                        yield await self._with_guidance(
+                            run, replace(event, as_of=run.as_of), resumed
+                        )
                     elif isinstance(event, str) and event in _STAGES:
                         yield _STAGES[event]
                     else:
                         raise TypeError("Sự kiện không hợp lệ.")
                 elif (
-                    mode == "updates" and isinstance(event, dict) and "await_clarification" in event
+                    mode == "updates"
+                    and isinstance(event, dict)
+                    and ("understand" in event or "await_clarification" in event)
                 ):
-                    # The checkpoint owns the original dates and the facts supplied on resume.
-                    resumed = event["await_clarification"]
+                    # Guidance uses the same facts and dates as the main search.
+                    resumed.update(event.get("understand") or event["await_clarification"])
                     _, event_date, source = self._effective_dates(resumed)
                     run = replace(resumed["run"], submission_date=event_date, as_of_source=source)
                 elif mode == "updates" and isinstance(event, dict) and "__interrupt__" in event:
@@ -2179,7 +2295,7 @@ class Runtime:
                     if interrupts and isinstance(interrupts[0], Interrupt):
                         payload = interrupts[0].value
                         if isinstance(payload, ClarificationRequest):
-                            yield payload
+                            yield replace(payload, as_of=run.as_of)
         finally:
             self.active.pop(run.run_id, None)
             self._budgets.pop(run.run_id, None)
@@ -2187,6 +2303,9 @@ class Runtime:
     async def start_run(self, run: Run) -> AsyncIterator[Stage | ClarificationRequest | Answer]:
         initial = State(
             run=run,
+            rewritten=None,
+            other=extract_question_applicability(run.question).asking_for_other,
+            subject_question=run.question,
             user_facts={},
             excluded_state_facts=[],
             clarify_replies=[],
@@ -2205,7 +2324,6 @@ class Runtime:
             conflicting_evidences=[],
             clarify_evidences=[],
             clarify_units=(),
-            org_aliases=(),
             channels_used=[],
             allowlist_version=None,
             fulltext_variant=None,

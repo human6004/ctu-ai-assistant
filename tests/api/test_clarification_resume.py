@@ -619,6 +619,8 @@ def make_qa_handler(*, wrong_first_tenure: bool = False) -> StructuredHandler:
     attempts = {"tenure": 0}
 
     def handle(task: str, payload: dict[str, Any]) -> object:
+        if task == "rewrite":
+            return {"question": None}
         if task == "router":
             return {
                 "intents": ["entitlement_condition"],
@@ -1009,6 +1011,10 @@ def test_queued_question_cannot_replace_the_waiting_checkpoint(
         )
         assert resumed.status_code == 202
         assert parse_sse_with_ids(web.get(f"runs/{first}/events").text)[-1]["status"] == "ANSWERED"
+        follow = ask("Mức phụ cấp thâm niên hiện nay là bao nhiêu?")
+        continued = parse_sse_with_ids(web.get(f"runs/{follow}/events").text)
+        assert continued[-1]["status"] == "ANSWERED", continued[-1]
+        assert "6 năm" in str(continued) and "1.000.000" in str(continued)
 
 
 @pytest.mark.parametrize(
