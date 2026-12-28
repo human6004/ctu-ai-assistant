@@ -16,7 +16,7 @@ from ctu_assistant.models import ChatMessage, ChatModelPort
 
 from .memory import History, context_call, summarize
 from .retrieval import Budget, BudgetExceededError
-from .rules import AsOfSource, resolve_as_of, target_clause
+from .rules import DATE_TOKEN, AsOfSource, resolve_as_of, target_clause, without_unrelated_dates
 
 
 class Rewrite(BaseModel):
@@ -109,26 +109,10 @@ MULTI_INTENT_CUE = re.compile(
 )
 DATE_ISO = re.compile(r"\b(\d{4})-(\d{2})-(\d{2})\b")
 DATE_DMY = re.compile(r"\b(\d{1,2})[/.-](\d{1,2})[/.-](\d{4})\b")
-DATE_TOKEN = r"(?:\d{4}-\d{2}-\d{2}|\d{1,2}[/.-]\d{1,2}[/.-]\d{4})"
 AS_OF_CUE = re.compile(
     r"\b(?:tại|vào|tính đến|tính tới|xét(?:\s+tại|\s+vào)?|"
     r"áp dụng(?:\s+tại|\s+vào|\s+từ)?|(?:có\s+)?hiệu lực(?:\s+tại|\s+vào)?)\s+"
     r"(?:ngày\s+)?(?=\d)",
-    re.IGNORECASE,
-)
-NON_LEGAL_DATE_PHRASE = re.compile(
-    r"(?:\b(?:ngày\s+)?(?:ban hành|ký(?:\s+ban\s+hành)?|ghi nhận|cập nhật|"
-    r"kích hoạt(?:\s+release)?|phát hành)\s*:?\s*(?:(?:vào|lúc|là)\s+)?(?:ngày\s+)?"
-    + DATE_TOKEN
-    + r"|(?:\bsố\s+\d+|[0-9A-Za-zÀ-ỹĐđ]+[/-][0-9A-Za-zÀ-ỹĐđ/.-]+)\s+ngày\s+"
-    + DATE_TOKEN
-    + r")",
-    re.IGNORECASE,
-)
-NON_SUBMISSION_DATE = re.compile(
-    r"\b(?:chưa|không|phải|cần|sẽ|dự kiến|dự định|hạn(?: cuối)?(?: để)?)\s+"
-    r"(?:được\s+)?nộp(?:\s+hồ\s+sơ)?\s*(?:(?:là|vào|trước|đến|tới|chậm nhất)\s+)?"
-    r"(?:ngày\s+)?" + DATE_TOKEN,
     re.IGNORECASE,
 )
 EVENT_DATE_PHRASE = re.compile(
@@ -228,6 +212,7 @@ class ExtractedDates:
     event_date: date | None = None
     invalid_date: bool = False
     submission_date: date | None = None
+    invalid_filing: bool = False
 
 
 def extract_temporal_dates(text: str, *, question_date: date | None = None) -> ExtractedDates:
@@ -238,9 +223,7 @@ def extract_temporal_dates(text: str, *, question_date: date | None = None) -> E
         normalize_text(text),
         flags=re.IGNORECASE,
     )
-    cleaned = normalize_text(
-        NON_SUBMISSION_DATE.sub(" ", NON_LEGAL_DATE_PHRASE.sub(" ", normalized))
-    )
+    cleaned = normalize_text(without_unrelated_dates(normalized))
 
     # Only personal events are scoped to the subject. A cutoff can precede “hỏi hộ”.
     target = target_clause(cleaned)
@@ -248,6 +231,7 @@ def extract_temporal_dates(text: str, *, question_date: date | None = None) -> E
     filings = [m for m in events if "nộp" in m[0].casefold()]
     dates = {_parse_date_token(m[1]) for m in filings or events}
     invalid = None in dates or len(dates) > 1
+    invalid_filing = bool(filings) and invalid
     event_val = next(iter(dates), None)
     scoped = EVENT_DATE_PHRASE.sub(" ", target)
     # A review of the speaker's own file is not a cutoff for the colleague.
@@ -311,7 +295,8 @@ def extract_temporal_dates(text: str, *, question_date: date | None = None) -> E
         explicit_as_of=explicit_val,
         event_date=event_val,
         invalid_date=invalid,
-        submission_date=event_val if filings else None,
+        submission_date=event_val if filings and not invalid_filing else None,
+        invalid_filing=invalid_filing,
     )
 
 

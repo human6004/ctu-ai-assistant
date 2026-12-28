@@ -6,6 +6,7 @@ import asyncio
 from collections.abc import AsyncIterator, Callable, Mapping, Sequence
 from dataclasses import replace
 from datetime import date
+from hashlib import sha256
 from time import monotonic
 from typing import Any, Literal, TypedDict
 from uuid import UUID
@@ -59,6 +60,7 @@ from .rules import (
     SourcedFact,
     SourceGap,
     build_clarification_options,
+    clarification_mentions_date,
     decide,
     extract_clarification_facts,
     extract_question_applicability,
@@ -973,16 +975,28 @@ class Runtime:
         merged_excluded = list(state.get("excluded_state_facts") or ())
         other = state.get("other", False)
         subject_question = state.get("subject_question") or run.question
-        if changed := memory.changed_subject(state.get("history"), reply_text, other, org_aliases):
+        event_iso = state.get("clarify_event_date")
+        if changed := memory.changed_subject(
+            state.get("history"),
+            reply_text,
+            other,
+            org_aliases,
+            asks_event_date="event_date" in req.missing_facts,
+        ):
             subject_question = reply_text
             subject, other = changed
             merged_facts, merged_excluded = subject["user_facts"], subject["excluded"]
             run = replace(run, submission_date=None)
+            event_iso = merged_facts.get("event_date", {}).get("value")
         memory.merge_supplied(merged_facts, merged_excluded, new_facts, new_excluded)
         replies = [*list(state.get("clarify_replies") or ()), reply_text]
-        event_iso = (
-            new_event_date.isoformat() if new_event_date else state.get("clarify_event_date")
-        )
+        if new_event_date:
+            event_iso = new_event_date.isoformat()
+            merged_facts.pop("event_date", None)
+        elif pending.get("asks_event_date") and clarification_mentions_date(reply_text):
+            event_iso = None
+            merged_facts.pop("event_date", None)
+            run = replace(run, submission_date=None)
         preserve = bool(
             state.get("preserve_as_of") or (pending.get("asks_event_date") and event_iso)
         )
@@ -1106,13 +1120,20 @@ class Runtime:
             aliases = state.get("org_aliases", ())
             rewritten = None
             previous_dates = planning.extract_temporal_dates(turn["question"])
+            prior_key = history.get("last_question_key") if history else None
+            prior_text = planning.normalize_text(turn["question"]).casefold().rstrip(" ?!.…")
+            if not planning.META.fullmatch(prior_text):
+                prior_key = sha256(prior_text.encode()).hexdigest()
             history, older = memory.extend_history(
                 history,
                 turn,
                 budget,
                 aliases=aliases,
-                filing=None if previous_dates.invalid_date else previous_dates.submission_date,
+                filing=previous_dates.submission_date,
+                invalid_filing=previous_dates.invalid_filing,
             )
+            if prior_key:
+                history["last_question_key"] = prior_key
             try:
                 await memory.summarize(history, older, self.model, budget, self.model_timeout)
                 while deferred := history["deferred"]:
@@ -1124,11 +1145,14 @@ class Runtime:
                 explicit = extract_question_applicability(run.question, org_aliases=aliases)
                 subject, other = memory.applicable_facts(history, run.question, explicit)
                 facts = subject["user_facts"]
-                if run.submission_date:
+                dates = planning.extract_temporal_dates(run.question, question_date=run.as_of)
+                if dates.submission_date or dates.invalid_filing:
                     facts.pop("event_date", None)
                 current_text = planning.normalize_text(run.question).casefold().rstrip(" ?!.…")
                 is_meta = planning.META.fullmatch(current_text) is not None
-                if not is_meta:
+                # Route the original invalid cutoff as usual. Rewriting it can
+                # hide the error and produce an answer for the wrong day.
+                if not is_meta and not (dates.invalid_date and dates.submission_date):
                     rewritten = await planning.rewrite_question(
                         self.model, budget, self.model_timeout, run.question, history, facts
                     )
@@ -1137,8 +1161,7 @@ class Runtime:
             except Exception:  # noqa: BLE001 - isolate model failures without logging private data
                 # The user's message remains valid even if the adapter failed.
                 return {"run": run, "history": history, "route": "model_unavailable"}
-            prior_text = planning.normalize_text(turn["question"]).casefold().rstrip(" ?!.…")
-            if not rewritten and current_text != prior_text:
+            if not rewritten and sha256(current_text.encode()).hexdigest() != prior_key:
                 previous = history["colleague"] if other else history["speaker"]
                 if facts.pop("event_date", None) and previous and not is_meta:
                     previous["user_facts"].pop("event_date", None)

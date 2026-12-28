@@ -59,3 +59,7 @@ Kết quả cuối 16/16 ca S1 Ticket 23 và 214/214 ca trong nhóm hồi quy cu
 Đủ 4/4 AC trên fixture. Standards và Spec Compliance đã rà toàn bộ diff với `53ece84`, gồm bốn file mới, rồi kiểm lại các bản sửa. Không còn Blocking, Major, P1 hoặc P2. [Kết quả và giới hạn](../evidence/23/README.md).
 
 Đã sửa cách giữ lượt chờ, phục hồi tóm tắt, đính chính, hỏi hộ và ngày xét. Nhóm cuối đạt 72/72, gồm 31 ca Ticket 23. Ruff và mypy đạt. Ca Playwright còn lỗi tại `user.spec.ts:1629` trượt giống nhau trên master và nhánh trước sửa. Giữ nguyên assertion và client. Hồi quy toàn bộ chạy trên GitHub Actions.
+
+### 28/12/2026 · Đồng bộ PR #43 và nghiệm thu lại
+
+Nhập `af924b6` vào [PR #42](https://github.com/human6004/ctu-ai-assistant/pull/42) không có xung đột. Kiểm lại đủ 4/4 AC trên fixture. Hai hướng review đã kiểm lại các lỗi P2 về ngày nộp khi đổi người, sửa dữ kiện, thay đổi hồ sơ và hỏi lại sau tóm tắt. Nhóm chọn lọc đạt 96/96, gồm 32 ca Ticket 23. [Bằng chứng](../evidence/23/README.md).

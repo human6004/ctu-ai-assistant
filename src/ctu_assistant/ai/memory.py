@@ -8,7 +8,7 @@ from collections.abc import AsyncIterator, Iterator
 from contextlib import asynccontextmanager
 from datetime import date
 from secrets import token_bytes
-from typing import Any, TypedDict
+from typing import Any, NotRequired, TypedDict
 
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
@@ -37,8 +37,10 @@ from .retrieval import Budget, BudgetExceededError
 from .rules import (
     QuestionApplicability,
     SourcedFact,
+    clarification_mentions_date,
     extract_clarification_facts,
     extract_question_applicability,
+    refers_to_same_filing,
     refers_to_speaker,
     same_colleague,
 )
@@ -58,6 +60,7 @@ class Subject(TypedDict):
 
 class History(TypedDict):
     last_message_id: str
+    last_question_key: NotRequired[str]
     deferred: list[str]
     recent: list[PreviousTurn]
     summary: dict[str, Any] | None
@@ -139,7 +142,12 @@ def applicable_facts(
 
 
 def changed_subject(
-    history: History | None, text: str, other: bool, aliases: tuple[tuple[str, str], ...]
+    history: History | None,
+    text: str,
+    other: bool,
+    aliases: tuple[tuple[str, str], ...],
+    *,
+    asks_event_date: bool,
 ) -> tuple[Subject, bool] | None:
     explicit = extract_question_applicability(text, org_aliases=aliases)
     if explicit.asking_for_other:
@@ -148,7 +156,11 @@ def changed_subject(
     elif not other or not refers_to_speaker(text):
         return None
     if history:
-        return applicable_facts(history, text, explicit)
+        subject, other = applicable_facts(history, text, explicit)
+        filing = subject["user_facts"].get("event_date")
+        if filing and (not asks_event_date or not refers_to_same_filing(text, filing["value"])):
+            subject["user_facts"].pop("event_date", None)
+        return subject, other
     return Subject(user_facts={}, excluded=[]), explicit.asking_for_other
 
 
@@ -156,11 +168,14 @@ def turn_facts(
     history: History,
     turn: PreviousTurn,
     filing: date | None,
+    invalid_filing: bool,
     aliases: tuple[tuple[str, str], ...],
 ) -> tuple[Subject, bool]:
     explicit = extract_question_applicability(turn["question"], org_aliases=aliases)
     subject, other = applicable_facts(history, turn["question"], explicit)
-    if filing:
+    if invalid_filing:
+        subject["user_facts"].pop("event_date", None)
+    elif filing:
         subject["user_facts"]["event_date"] = {
             "value": filing.isoformat(),
             "message_id": turn["message_id"],
@@ -173,7 +188,9 @@ def turn_facts(
         turn["message_id"],
     )
     for message_id, text, missing in turn["replies"]:
-        if changed := changed_subject(history, text, other, aliases):
+        if changed := changed_subject(
+            history, text, other, aliases, asks_event_date="event_date" in missing
+        ):
             subject, other = changed
         supplied, denied, event = extract_clarification_facts(
             text, asked_facts=missing, org_aliases=aliases
@@ -184,6 +201,8 @@ def turn_facts(
                 "value": event.isoformat(),
                 "message_id": message_id,
             }
+        elif "event_date" in missing and clarification_mentions_date(text):
+            subject["user_facts"].pop("event_date", None)
     stored = subject["user_facts"].get("event_date")
     if stored and turn["as_of_source"] in ("explicit_as_of", "event_date"):
         subject["user_facts"]["event_date"] = {
@@ -224,6 +243,7 @@ def extend_history(
     budget: Budget,
     *,
     filing: date | None,
+    invalid_filing: bool,
     aliases: tuple[tuple[str, str], ...],
 ) -> tuple[History, list[PreviousTurn]]:
     """Fold facts in before spending model budget. Cancelled runs can repeat a turn."""
@@ -241,7 +261,7 @@ def extend_history(
     if history["last_message_id"] == turn["message_id"]:
         return history, []
     recent.append(turn)
-    subject, other = turn_facts(history, turn, filing, aliases)
+    subject, other = turn_facts(history, turn, filing, invalid_filing, aliases)
     # As in Budget.consume_model, count UTF-8 bytes until the profile supplies a tokenizer.
     # Reserve half the window for the new question, summary, facts and instructions.
     remaining = budget.max_context_tokens // 2

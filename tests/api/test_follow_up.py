@@ -246,16 +246,10 @@ def test_new_subject_overrides_stale_rewrite_and_stays_in_its_thread(
         assert len([p for t, p in model.calls if t == "rewrite"]) == 3
 
 
-def test_filing_date_from_resume_is_reused_until_corrected(
-    dual_infra: Infra, seeded_dual_releases: dict[str, Any]
-) -> None:
-    question = "Mức kinh phí xét duyệt đề cương hiện nay là bao nhiêu?"
-    punctuated = question.rstrip("?") + "."
+def filing_qa() -> trial.StructuredHandler:
     qa = make_qa_handler()
 
     def handler(task: str, payload: dict[str, Any]) -> object:
-        if task == "rewrite":
-            return {"question": None if payload["question"] in (question, punctuated) else question}
         if task == "answer" and payload.get("event_date") == "2026-04-15":
             current = next(e for e in payload["evidence"] if e["quote"] == trial.TRANS_V2_TEXT)
             return {
@@ -267,6 +261,21 @@ def test_filing_date_from_resume_is_reused_until_corrected(
                     }
                 ]
             }
+        return qa(task, payload)
+
+    return handler
+
+
+def test_filing_date_from_resume_is_reused_until_corrected(
+    dual_infra: Infra, seeded_dual_releases: dict[str, Any]
+) -> None:
+    question = "Mức kinh phí xét duyệt đề cương hiện nay là bao nhiêu?"
+    punctuated = question.rstrip("?") + "."
+    qa = filing_qa()
+
+    def handler(task: str, payload: dict[str, Any]) -> object:
+        if task == "rewrite":
+            return {"question": None if payload["question"] in (question, punctuated) else question}
         return qa(task, payload)
 
     with client(dual_infra, seeded_dual_releases, ScriptedChatModel(handler)) as web:
@@ -281,9 +290,31 @@ def test_filing_date_from_resume_is_reused_until_corrected(
         _, repeated = ask(web, cid, punctuated)
         assert repeated[-1]["status"] == "ANSWERED" and "15/03/2026" in str(repeated), repeated[-1]
         assert ask(web, cid, "Xin chào")[1][-1]["status"] == "ANSWERED"
+        _, after_greeting = ask(web, cid, question)
+        assert after_greeting[-1]["status"] == "ANSWERED", after_greeting[-1]
+        assert "15/03/2026" in str(after_greeting)
+        _, invalid_cutoff = ask(
+            web, cid, "Tôi nộp hồ sơ ngày 15/03/2026, xét tại ngày 31/04/2026 thì sao?"
+        )
+        assert all("event_date" not in e.get("missing_facts", []) for e in invalid_cutoff), (
+            invalid_cutoff[-1]
+        )
+        assert ask(web, cid, "Xin chào")[1][-1]["status"] == "ANSWERED"
         _, follow = ask(web, cid, "Vậy mức của tôi thì sao?")
         assert follow[-1]["status"] == "ANSWERED", follow[-1]
         assert "2.000.000" in str(follow)
+        cid2 = conversation(web)
+        initial, start = ask(web, cid2, question)
+        assert "2.000.000" in str(resume(web, initial, start, "Tôi nộp hồ sơ ngày 15/03/2026"))
+        _, changed = ask(
+            web, cid2, "Tôi nộp hồ sơ ngày 15/04/2026, xét tại ngày 31/04/2026 thì sao?"
+        )
+        assert "2.000.000" not in str(changed), changed[-1]
+        assert changed[-1]["status"] == "ABSTAINED", changed[-1]
+        assert changed[-1]["abstain_reason"] == "needs_planner", changed[-1]
+        assert not any(e.get("citations") for e in changed)
+        _, repaired = ask(web, cid2, "Đúng ra xét tại ngày 20/04/2026 thì sao?")
+        assert "3.500.000" in str(repaired) and "15/04/2026" in str(repaired), repaired[-1]
         _, corrected = ask(
             web, cid, "Đính chính, tôi nộp hồ sơ ngày 15/04/2026, xét hiện nay thì sao?"
         )
@@ -608,6 +639,45 @@ def test_unrelated_follow_up_does_not_revive_filing_date(
         assert web.get(f"runs/{rid}").json()["as_of"] == "2026-05-01"
         assert "15/03/2026" not in str(events)
 
+        cid = conversation(web)
+        rid, wave = ask(web, cid, "Mức kinh phí xét duyệt đề cương hiện nay là bao nhiêu?")
+        assert "2.000.000" in str(resume(web, rid, wave, "Tôi nộp hồ sơ ngày 15/03/2026"))
+        rid, wave = ask(web, cid, "Tôi hỏi hộ một giảng viên khác. " + TENURE)
+        assert wave[-1]["status"] == "CLARIFY", wave[-1]
+        own = resume(web, rid, wave, "Đính chính, tôi hỏi cho tôi. " + KNOWN)
+        assert own[-1]["status"] == "ANSWERED", own[-1]
+        assert "15/03/2026" not in str(own)
+        _, next_turn = ask(web, cid, FOLLOW)
+        assert "15/03/2026" not in str(next_turn)
+
+
+def test_repeat_after_greetings_survives_summary(
+    dual_infra: Infra, seeded_dual_releases: dict[str, Any]
+) -> None:
+    qa = make_qa_handler()
+    question = "Mức kinh phí xét duyệt đề cương hiện nay là bao nhiêu?"
+
+    def handler(task: str, payload: dict[str, Any]) -> object:
+        if task == "summarize":
+            return {"topic": "Kinh phí", "documents": [], "open_questions": []}
+        return qa(task, payload)
+
+    model = ScriptedChatModel(handler)
+    with client(
+        dual_infra, seeded_dual_releases, model, BudgetConfig(max_context_tokens=4096)
+    ) as web:
+        login_account(web, "user_a@example.org")
+        cid = conversation(web)
+        rid, wave = ask(web, cid, question)
+        assert "2.000.000" in str(resume(web, rid, wave, "Tôi nộp hồ sơ ngày 15/03/2026"))
+        for _ in range(8):
+            ask(web, cid, "Xin chào")
+        _, repeated = ask(web, cid, question)
+        last = [p for t, p in model.calls if t == "rewrite"][-1]
+        assert last["summary"] and question not in str(last["recent"])
+        assert repeated[-1]["status"] == "ANSWERED", repeated[-1]
+        assert "15/03/2026" in str(repeated)
+
 
 def test_ambiguous_filing_is_not_a_fact(
     dual_infra: Infra, seeded_dual_releases: dict[str, Any]
@@ -622,9 +692,24 @@ def test_ambiguous_filing_is_not_a_fact(
         login_account(web, "user_a@example.org")
         cid = conversation(web)
         ask(web, cid, "Thời tiết. Tôi nộp hồ sơ ngày 15/03/2026 hoặc nộp hồ sơ ngày 15/04/2026.")
-        _, follow = ask(web, cid, question)
+        rid, follow = ask(web, cid, question)
         assert follow[-1]["status"] == "CLARIFY", follow[-1]
         assert "event_date" in next(e["missing_facts"] for e in follow if e["event"] == "clarify")
+        assert "2.000.000" in str(resume(web, rid, follow, "Tôi nộp hồ sơ ngày 15/03/2026"))
+        rid, correction = ask(
+            web,
+            cid,
+            "Đính chính, tôi nộp hồ sơ ngày 10/04/2026 hoặc nộp hồ sơ ngày 15/04/2026. "
+            "Vậy mức đó là bao nhiêu?",
+        )
+        assert correction[-1]["status"] == "CLARIFY", correction[-1]
+        assert "2.000.000" not in str(correction)
+        assert "event_date" in next(
+            e["missing_facts"] for e in correction if e["event"] == "clarify"
+        )
+        resume(web, rid, correction, "Tôi chưa biết ngày nộp.")
+        _, retry = ask(web, cid, question)
+        assert retry[-1]["status"] == "CLARIFY", retry[-1]
 
 
 def test_explicit_cutoff_before_colleague_is_not_a_personal_fact(
@@ -831,13 +916,14 @@ def test_explicit_cutoff_before_colleague_is_not_a_personal_fact(
 def test_personal_filing_date_is_not_a_colleagues(
     dual_infra: Infra, seeded_dual_releases: dict[str, Any]
 ) -> None:
-    qa = make_qa_handler()
+    qa = filing_qa()
     question = "Mức kinh phí xét duyệt đề cương hiện nay là bao nhiêu?"
 
     def handler(task: str, payload: dict[str, Any]) -> object:
         return {"question": question} if task == "rewrite" else qa(task, payload)
 
-    with client(dual_infra, seeded_dual_releases, ScriptedChatModel(handler)) as web:
+    model = ScriptedChatModel(handler)
+    with client(dual_infra, seeded_dual_releases, model) as web:
         login_account(web, "user_a@example.org")
         cid = conversation(web)
         prefix = "Tôi nộp hồ sơ ngày 15/03/2026, nhưng tôi hỏi hộ đồng nghiệp."
@@ -850,6 +936,206 @@ def test_personal_filing_date_is_not_a_colleagues(
         _, follow = ask(web, cid, "Đồng nghiệp đó được bao nhiêu?")
         assert follow[-1]["status"] == "CLARIFY", follow[-1]
         assert "event_date" in next(e["missing_facts"] for e in follow if e["event"] == "clarify")
+
+        cid = conversation(web)
+        rid, wave = ask(web, cid, question)
+        assert "2.000.000" in str(resume(web, rid, wave, "Tôi nộp hồ sơ ngày 15/03/2026"))
+        rid, wave = ask(web, cid, "Tôi hỏi hộ đồng nghiệp. " + question)
+        assert wave[-1]["status"] == "CLARIFY", wave[-1]
+        own = resume(web, rid, wave, "Đính chính, tôi hỏi cho tôi, hồ sơ vừa nêu.")
+        assert own[-1]["status"] == "ANSWERED", own[-1]
+        assert "2.000.000" in str(own) and "15/03/2026" in str(own)
+        rid, wave = ask(web, cid, "Tôi hỏi hộ đồng nghiệp. " + question)
+        own = resume(
+            web,
+            rid,
+            wave,
+            "Đính chính, tôi hỏi cho tôi. Vẫn là hồ sơ vừa nêu của tôi, không phải hồ sơ của người khác.",
+        )
+        assert "2.000.000" in str(own) and "15/03/2026" in str(own), own[-1]
+        for excluded in ("hồ sơ cũ của người khác", "hồ sơ cũ năm 2024"):
+            rid, wave = ask(web, cid, "Tôi hỏi hộ đồng nghiệp. " + question)
+            own = resume(
+                web,
+                rid,
+                wave,
+                f"Đính chính, tôi hỏi cho tôi. Vẫn là hồ sơ vừa nêu của tôi, không phải {excluded}.",
+            )
+            assert "2.000.000" in str(own) and "15/03/2026" in str(own), own[-1]
+        rid, wave = ask(web, cid, "Tôi hỏi hộ đồng nghiệp. " + question)
+        own = resume(
+            web,
+            rid,
+            wave,
+            "Đính chính, tôi hỏi cho tôi. Không phải hồ sơ cũ năm 2024, mà là hồ sơ vừa nêu của tôi.",
+        )
+        assert "2.000.000" in str(own) and "15/03/2026" in str(own), own[-1]
+        assert "15/03/2026" in str(ask(web, cid, question)[1])
+        for selection in (
+            "Vẫn là hồ sơ vừa nêu của tôi. Bỏ qua hồ sơ cũ của tôi năm 2024.",
+            "Bỏ qua hồ sơ cũ của tôi nộp năm 2025. Vẫn là hồ sơ vừa nêu của tôi nộp năm 2026.",
+            "Bỏ qua hồ sơ cũ của người khác, vẫn là hồ sơ vừa nêu của tôi.",
+            "Bỏ qua hồ sơ của tôi năm 2024. Vẫn là hồ sơ vừa nêu của tôi năm 2026.",
+        ):
+            rid, wave = ask(web, cid, "Tôi hỏi hộ đồng nghiệp. " + question)
+            own = resume(web, rid, wave, "Đính chính, tôi hỏi cho tôi. " + selection)
+            assert "2.000.000" in str(own) and "15/03/2026" in str(own), own[-1]
+            assert "15/03/2026" in str(ask(web, cid, question)[1])
+        rid, wave = ask(web, cid, "Tôi hỏi hộ đồng nghiệp. " + question)
+        unclear = resume(
+            web,
+            rid,
+            wave,
+            "Đính chính, tôi hỏi cho tôi. Tôi nộp hồ sơ ngày 10/04/2026 hoặc nộp hồ sơ ngày 15/04/2026.",
+        )
+        assert "2.000.000" not in str(unclear), unclear[-1]
+        _, again = ask(web, cid, question)
+        assert again[-1]["status"] == "CLARIFY", again[-1]
+
+        def correct_filing(reply_text: str) -> tuple[str, list[dict[str, Any]]]:
+            thread = conversation(web)
+            run, events = ask(web, thread, question)
+            assert "2.000.000" in str(resume(web, run, events, "Tôi nộp hồ sơ ngày 15/03/2026"))
+            run, events = ask(web, thread, "Tôi hỏi hộ đồng nghiệp. " + question)
+            return thread, resume(web, run, events, reply_text)
+
+        for correction in (
+            "Đây là hồ sơ khác, tôi chưa biết ngày nộp.",
+            "Không phải hồ sơ vừa nêu.",
+            "Tôi đã rút hồ sơ cũ, lần này không phải hồ sơ đó.",
+            "Hồ sơ vừa nêu không phải là hồ sơ của tôi.",
+            "Tôi hỏi hồ sơ cũ năm 2025, không phải hồ sơ cũ năm 2024.",
+            "Không phải hồ sơ cũ năm 2024, mà là hồ sơ cũ của tôi năm 2025.",
+            "Không phải hồ sơ cũ năm 2024, mà là hồ sơ cũ của tôi nộp năm 2025.",
+            "Bỏ qua hồ sơ cũ của tôi năm 2024. Bỏ qua hồ sơ cũ của tôi năm 2026.",
+            "Bỏ qua hồ sơ của tôi năm 2026. Không phải hồ sơ vừa nêu.",
+            "Bỏ qua hồ sơ cũ của tôi nộp năm 2025. Bỏ qua hồ sơ cũ của tôi nộp năm 2026.",
+            "Không phải hồ sơ cũ năm 2024 hay hồ sơ vừa nêu của tôi. Tôi chưa nộp hồ sơ.",
+        ):
+            cid, different = correct_filing("Đính chính, tôi hỏi cho tôi. " + correction)
+            assert "2.000.000" not in str(different), different[-1]
+            _, again = ask(web, cid, question)
+            assert again[-1]["status"] == "CLARIFY", again[-1]
+
+        for reference, return_to_speaker in (
+            ("hồ sơ cũ", False),
+            ("hồ sơ vừa nêu", False),
+            ("hồ sơ vừa nêu", True),
+        ):
+            cid, other = correct_filing(
+                f"Không phải hồ sơ của tôi năm 2024, mà là {reference} của người khác."
+            )
+            assert "2.000.000" not in str(other) and "15/03/2026" not in str(other), other[-1]
+            if not return_to_speaker:
+                _, again = ask(web, cid, question)
+                assert again[-1]["status"] == "CLARIFY", again[-1]
+            else:
+                _, own = ask(web, cid, "Quay lại hồ sơ vừa nêu của tôi. " + question)
+                assert "2.000.000" in str(own) and "15/03/2026" in str(own), own[-1]
+
+        cid, other = correct_filing(
+            "Không phải hồ sơ của tôi năm 2024, mà là hồ sơ vừa nêu của người khác. " + prefix
+        )
+        assert "15/03/2026" not in str(other) and "2.000.000" not in str(other), other[-1]
+        assert ask(web, cid, question)[1][-1]["status"] == "CLARIFY"
+        for preamble in ("Xét tại ngày 20/04/2026", "Bỏ qua hồ sơ cũ nộp ngày 15/03/2026"):
+            cid, unknown = correct_filing(
+                "Không phải hồ sơ của tôi, mà là hồ sơ của người khác. "
+                f"{preamble}, tôi hỏi hộ đồng nghiệp chưa biết ngày nộp."
+            )
+            assert unknown[-1]["status"] != "ANSWERED", unknown[-1]
+            assert ask(web, cid, question)[1][-1]["status"] == "CLARIFY"
+        for unrelated in (
+            (
+                "Bỏ qua hồ sơ cũ (ngày nộp hồ sơ: 15/03/2026 hoặc 20/03/2026), "
+                "tôi đang định nộp hồ sơ ngày 15/04/2026."
+            ),
+            (
+                "Bỏ qua hồ sơ cũ (ngày nộp hồ sơ: 15/03/2026 hoặc 20/03/2026, "
+                "cuối cùng tôi đã nộp hồ sơ ngày 15/04/2026). "
+                "Hồ sơ mới, tôi đang định nộp hồ sơ ngày 25/04/2026."
+            ),
+            (
+                "Chưa nộp hồ sơ. Dự kiến ngày nộp hồ sơ là 15/03/2026 hoặc 16/03/2026 "
+                "nhưng tôi đang định nộp hồ sơ ngày 15/04/2026."
+            ),
+            (
+                "Bỏ qua hồ sơ cũ (ngày nộp hồ sơ: 15/03/2026 hoặc 20/03/2026, "
+                "cuối cùng tôi đã nộp hồ sơ ngày 15/04/2026). Hồ sơ mới chưa biết ngày nộp."
+            ),
+            (
+                "Chưa nộp hồ sơ. Dự kiến ngày nộp hồ sơ là 15/03/2026 "
+                "hoặc là nộp hồ sơ ngày 01/04/2026 hoặc là tôi nộp hồ sơ ngày 15/04/2026."
+            ),
+            "Chưa nộp hồ sơ. Dự kiến ngày nộp hồ sơ là 15/03/2026 hoặc là nộp hồ sơ ngày 15/04/2026.",
+            "Chưa nộp hồ sơ. Dự kiến ngày nộp hồ sơ: 15/03/2026 hoặc nộp hồ sơ ngày 15/04/2026.",
+            "Bỏ qua hồ sơ cũ (ngày nộp hồ sơ: 15/03/2026). Dự kiến ngày nộp hồ sơ là 15/04/2026.",
+            "Văn bản ban hành ngày 16/03/2026. Dự kiến ngày nộp hồ sơ: 15/04/2026.",
+            "Tính đến ngày 20/04/2026, tôi chưa nộp hồ sơ. Dự kiến ngày nộp hồ sơ: 25/04/2026.",
+            (
+                "Bỏ qua hồ sơ cũ (ngày nộp hồ sơ: 15/03/2026). "
+                "Tính đến ngày 20/04/2026, chưa biết ngày nộp của hồ sơ mới."
+            ),
+            "Tính đến ngày 20/04/2026 tôi chưa biết ngày nộp.",
+            "Bỏ qua hồ sơ cũ nộp ngày 15/03/2026. Tính đến ngày 20/04/2026 tôi chưa biết ngày nộp.",
+            (
+                "Bỏ qua hồ sơ cũ nộp ngày 15/03/2026. Văn bản ban hành ngày 16/03/2026. "
+                "Tính đến ngày 20/04/2026 tôi chưa biết ngày nộp."
+            ),
+            (
+                "Tôi hỏi hộ đồng nghiệp. Bỏ qua hồ sơ cũ nộp ngày 15/03/2026. "
+                "Tính đến ngày 20/04/2026, chưa biết ngày nộp, chỉ biết hạn nộp là ngày 15/04/2026."
+            ),
+            (
+                "Không phải hồ sơ của tôi, mà là hồ sơ của người khác. Xét tại ngày 20/04/2026, "
+                "văn bản ban hành ngày 15/03/2026, tôi hỏi hộ đồng nghiệp chưa biết ngày nộp."
+            ),
+            (
+                "Xét tại ngày 20/04/2026, tôi hỏi hộ đồng nghiệp chưa biết ngày nộp, "
+                "chỉ biết hạn nộp là ngày 15/04/2026."
+            ),
+        ):
+            cid, unknown = correct_filing(unrelated)
+            assert unknown[-1]["status"] != "ANSWERED", unknown[-1]
+            assert ask(web, cid, question)[1][-1]["status"] == "CLARIFY"
+        for actual in (
+            (
+                "Dự kiến ngày nộp hồ sơ là 15/03/2026 hoặc 16/03/2026 "
+                "nhưng tôi đã nộp hồ sơ ngày 15/04/2026."
+            ),
+            (
+                "Dự kiến ngày nộp hồ sơ là 15/03/2026 hoặc 20/03/2026, "
+                "cuối cùng tôi đã nộp hồ sơ ngày 15/04/2026."
+            ),
+            "Dự kiến ngày nộp hồ sơ là 15/03/2026 hoặc muộn hơn. Tôi đã nộp hồ sơ ngày 15/04/2026.",
+            (
+                "Dự kiến ngày nộp hồ sơ là 15/03/2026 hoặc muộn hơn. "
+                "Thực tế tôi đã nộp hồ sơ ngày 15/04/2026."
+            ),
+        ):
+            cid, multiple = correct_filing(actual)
+            assert multiple[-1]["abstain_reason"] == "needs_planner", multiple[-1]
+            _, own = ask(web, cid, "Quay lại hồ sơ vừa nêu của tôi. " + question)
+            assert "15/04/2026" in str(own) and "3.500.000" in str(own), own[-1]
+            assert [p for t, p in model.calls if t == "answer"][-1]["event_date"] == "2026-04-15"
+
+        for filing in (
+            (
+                "Bỏ qua hồ sơ cũ nộp ngày 15/03/2026. Văn bản ban hành ngày 16/03/2026. "
+                "Ngày nộp hồ sơ: 15/04/2026."
+            ),
+            "Không phải hồ sơ của tôi, mà là hồ sơ của người khác. Xét tại ngày 01/05/2026, tôi hỏi hộ đồng nghiệp đã nộp hồ sơ ngày 15/04/2026.",
+            "Không phải hồ sơ của tôi, mà là hồ sơ của người khác nộp ngày 15/04/2026. Tôi hỏi hộ đồng nghiệp.",
+            "Không phải hồ sơ của tôi, mà là hồ sơ của người khác. Hồ sơ nộp ngày 15/04/2026 là của đồng nghiệp.",
+            "Hồ sơ nộp ngày 15/04/2026 không phải hồ sơ của tôi, mà là hồ sơ của người khác.",
+        ):
+            cid, answered = correct_filing(filing)
+            assert "3.500.000" in str(answered), answered
+            assert [p for t, p in model.calls if t == "answer"][-1]["event_date"] == "2026-04-15"
+            _, other = ask(web, cid, question)
+            assert "15/04/2026" in str(other) and "3.500.000" in str(other), other[-1]
+            _, own = ask(web, cid, "Quay lại hồ sơ vừa nêu của tôi. " + question)
+            assert "2.000.000" in str(own) and "15/03/2026" in str(own), own[-1]
 
 
 def test_hypothetical_trainee_does_not_change_speakers_probation(
