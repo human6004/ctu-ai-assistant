@@ -145,6 +145,12 @@ Các tuyến sau lấy chủ sở hữu từ phiên đã đồng ý xử lý d�
 - Ba tuyến danh sách, tìm và đọc tin nhận `limit` và `cursor` trong query của GET hoặc JSON của POST. Mỗi trang tối đa 100 hội thoại hoặc 200 tin. Khi còn trang, chuyển nguyên giá trị header `X-Next-Cursor` vào `cursor` của yêu cầu tiếp theo, giữ nguyên bộ lọc. Tải lại từ đầu để thấy các thay đổi mới.
 - `GET /me/conversations/export` trả tệp JSON gồm mảng hội thoại, mỗi mục thêm `messages` theo thứ tự thời gian. Thêm `?conversation_id=<UUID>` để chỉ lấy một hội thoại. Truy vấn tiêu đề và tin nhắn dùng chung một snapshot PostgreSQL, không giới hạn theo kích thước trang. Chỉ dùng lịch sử đã lưu và metadata release, không chạy lại model hay đọc checkpoint, SSE hoặc Long-term Memory.
 
+### Bộ nhớ dài hạn (Ticket 24)
+
+- `GET /me/memories` trả mảng mục của chủ phiên đã đồng ý xử lý dữ liệu. Mỗi mục có `id`, `key` (`role`, `unit`, `presentation` hoặc `topic`), `value`, `conversation_id`, `message_id` và `updated_at`. Mỗi khóa có tối đa một mục. Khi cập nhật, mục nhận ID mới để thao tác xóa từ danh sách cũ không xóa nhầm phiên bản mới.
+- `DELETE /me/memories/{id}` xóa một mục, trả 404 nếu ID không còn hoặc thuộc chủ khác. `DELETE /me/memories` xóa tất cả mục của chủ phiên tới mốc xóa. Cả hai giữ lịch sử hội thoại, trả 204 sau khi ghi bền vững dấu xóa và hoàn tất giao dịch. Lỗi ghi nhật ký trả 503.
+- Trích xuất chạy nền sau khi lưu kết quả lượt hỏi. Danh sách có thể chưa có mục mới ngay khi nhận `run.completed`. Khi mở hội thoại hoặc tiếp tục lượt đang chờ, hệ thống đọc lại các mục hiện còn.
+
 ### 4.2. Vòng đời một lượt hỏi
 
 **Đối soát hai giao dịch (CONFIRMED, Ticket 04).** Client tạo khóa riêng trước mỗi POST. Dùng header `Idempotency-Key` cho cả POST và GET đối soát. Thiếu khóa trả 422. Không đưa khóa vào URL, log hay `history.state`. Server xác thực và kiểm chủ từ phiên.

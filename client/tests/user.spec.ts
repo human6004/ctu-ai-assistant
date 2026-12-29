@@ -203,13 +203,14 @@ test("Lọc đủ năm trường, mở chi tiết, sang Tài khoản rồi Back 
   const detailUrl = page.url();
   await go(page, "Tài khoản");
   await expect(main.getByRole("button", { name: "Đăng xuất" })).toBeVisible();
+  await expect(main.getByRole("region", { name: "Bộ nhớ dài hạn" })).toContainText("Chưa có mục ghi nhớ");
   await page.goBack();
   await expect(page).toHaveURL(detailUrl);
   await expect(main).toContainText("Phiên bản 1");
   const back = main.getByRole("button", { name: "Quay lại kết quả" });
   await back.click();
   await checkResults();
-  expect(requests).toEqual([]);
+  expect(requests).toEqual(["GET /api/v1/me/memories"]);
   await reloadWithoutKey(page);
   await expect(main).toContainText("Chưa thể khôi phục");
   await main.getByRole("button",{name:"Tra cứu mới"}).click();
@@ -223,7 +224,14 @@ test("Lọc đủ năm trường, mở chi tiết, sang Tài khoản rồi Back 
   await expect(main).toContainText("Chưa thể khôi phục");
   await main.getByRole("button",{name:"Tra cứu mới"}).click();
   await expect(keyword).toHaveValue("");
-  expect(requests.filter(r => r.startsWith("POST"))).toEqual(["POST /api/v1/auth/refresh","POST /api/v1/auth/refresh"]);
+  // The session vault can retry the aborted key request during navigation.
+  const keyRequest = "GET /api/v1/me/session-key";
+  expect(requests).toContain(keyRequest);
+  expect(requests.filter(request => request !== keyRequest)).toEqual([
+    "GET /api/v1/me/memories",
+    "POST /api/v1/auth/refresh", "GET /api/v1/me",
+    "POST /api/v1/auth/refresh", "GET /api/v1/me",
+  ]);
 });
 
 test("Đổi tài khoản rồi Back không khôi phục từ khóa tra cứu của chủ cũ", async ({ page }) => {
@@ -1583,7 +1591,7 @@ test("Trích dẫn mẫu tách khỏi câu trả lời thật và luôn mở phi
   expect(requests).toEqual([]);
 });
 
-test("Hồ sơ thật tách khỏi thông tin công tác và bộ nhớ mẫu, không lưu lựa chọn", async ({ page }) => {
+test("Hồ sơ thật và bộ nhớ cá nhân chỉ đọc khi mở Tài khoản và Lịch sử", async ({ page }) => {
   const email = await openUser(page);
   const requests = trackApi(page);
   await go(page, "Tài khoản");
@@ -1602,15 +1610,10 @@ test("Hồ sơ thật tách khỏi thông tin công tác và bộ nhớ mẫu, k
   await expect(main).toContainText("chưa thể lưu");
   await expect(main.getByRole("button", { name: "Lưu thay đổi" })).toBeDisabled();
   const memory = main.getByRole("region", { name: "Bộ nhớ dài hạn" });
-  await expect(memory).toContainText("chưa thể xóa");
-  await expect(memory.getByRole("checkbox")).toHaveCount(2);
-  await memory.getByRole("checkbox").first().check();
-  await expect(memory.getByRole("checkbox").last()).not.toBeChecked();
-  await expect(memory.getByRole("button", { name: "Xóa 1 mục" })).toBeDisabled();
-  await memory.getByRole("button", { name: "Chọn tất cả" }).click();
-  await expect(memory.getByRole("checkbox", { checked: true })).toHaveCount(2);
-  await expect(memory.getByRole("button", { name: "Xóa 2 mục" })).toBeDisabled();
-  await page.screenshot({ path: "test-results/user-settings.png" });
+  await expect(memory).toContainText("Chưa có mục ghi nhớ");
+  await expect(memory).not.toContainText("Dữ liệu mẫu");
+  await expect(memory.getByRole("checkbox")).toHaveCount(0);
+  await expect(memory.getByRole("button", { name: "Xóa mục đã chọn" })).toBeDisabled();
   const historyActions = main.getByRole("region", { name: "Thao tác mẫu" });
   for (const action of ["Xuất", "Xóa"]) {
     await historyActions.getByRole("button", { name: action, exact: true }).click();
@@ -1620,19 +1623,75 @@ test("Hồ sơ thật tách khỏi thông tin công tác và bộ nhớ mẫu, k
     await expect(dialog.getByRole("button", { name: action, exact: true })).toBeDisabled();
     await dialog.getByRole("button", { name: "Hủy" }).click();
   }
-  expect(requests).toEqual([]);
+  expect(requests).toEqual(["GET /api/v1/me/memories"]);
   await main.getByRole("link", { name: "Xem lịch sử hội thoại" }).click();
   await expect(main.getByText("Chưa có hội thoại nào.")).toBeVisible();
   await go(page, "Tài khoản");
   await expect(office).toHaveValue("Khoa Kỹ thuật (mẫu)");
   await expect(memory.getByRole("checkbox", { checked: true })).toHaveCount(0);
-  expect(requests).toEqual([]);
+  await expect(memory).toContainText("Chưa có mục ghi nhớ");
+  expect(requests).toEqual(["GET /api/v1/me/memories", "GET /api/v1/conversations", "GET /api/v1/me/memories"]);
   await main.getByRole("button", { name: "Đổi mật khẩu" }).click();
   await expect(main.getByLabel("Mật khẩu hiện tại", { exact: true })).toBeVisible();
   await main.getByRole("button", { name: "Hủy", exact: true }).click();
   await main.getByRole("button", { name: "Đăng xuất" }).click();
   await expect(main).not.toContainText(email);
   await expect(page.getByRole("button", { name: "Đăng nhập", exact: true })).toBeVisible();
+});
+
+test("Xóa bộ nhớ chỉ sau xác nhận, giữ lịch sử và đồng bộ khi tải lại", async ({ page }) => {
+  await openUser(page);
+  await ask(page, "Tôi là giảng viên. Trả lời ngắn gọn. Tôi được nghỉ phép bao lâu?", "chưa thể kiểm tra căn cứ");
+  const endpoint = "/api/v1/me/memories";
+  const requests = trackApi(page);
+  const loaded = page.waitForResponse(r => new URL(r.url()).pathname === endpoint);
+  await go(page, "Tài khoản");
+  const memory = page.getByRole("region", { name: "Bộ nhớ dài hạn" });
+  await expect(memory.getByRole("checkbox")).toHaveCount(2);
+  const items: { id: string; key: string }[] = await (await loaded).json();
+  const role = items.find(item => item.key === "role")!;
+  const single = memory.getByRole("button", { name: "Xóa 1 mục" });
+  const selectAll = memory.getByRole("button", { name: "Chọn tất cả" });
+  await expect(memory.getByRole("button", { name: "Xóa mục đã chọn" })).toBeDisabled();
+  await memory.getByRole("checkbox", { name: /Giảng viên/ }).check();
+  await expect(memory.getByRole("checkbox", { name: /Ngắn gọn/ })).not.toBeChecked();
+  await expect(single).toBeEnabled();
+  await selectAll.click();
+  await expect(memory.getByRole("checkbox", { checked: true })).toHaveCount(2);
+  await memory.getByRole("button", { name: "Xóa 2 mục" }).click();
+  await expect(memory.getByRole("button", { name: "Xóa 2 mục" })).toBeDisabled();
+  await memory.getByRole("button", { name: "Hủy" }).click();
+  await page.screenshot({ path: "test-results/user-settings.png" });
+  expect(requests).toEqual(["GET " + endpoint]);
+  await go(page, "Lịch sử");
+  await expect(page.getByRole("main").getByRole("listitem")).toHaveCount(1);
+  await go(page, "Tài khoản");
+  await expect(memory.getByRole("checkbox")).toHaveCount(2);
+  await expect(memory.getByRole("checkbox", { checked: true })).toHaveCount(0);
+  expect(requests).toEqual(["GET " + endpoint, "GET /api/v1/conversations", "GET " + endpoint]);
+  requests.length = 0;
+  await memory.getByRole("checkbox", { name: /Giảng viên/ }).check();
+  await single.click();
+  await expect(single).toBeDisabled();
+  expect(requests).toEqual([]);
+  const confirm = memory.getByRole("button", { name: "Xác nhận xóa" });
+  await confirm.click();
+  await expect(memory.getByRole("checkbox")).toHaveCount(1);
+  await expect(memory).toContainText("Ngắn gọn");
+  expect(requests).toEqual(["DELETE " + endpoint + "/" + role.id, "GET " + endpoint]);
+  await page.reload();
+  await expect(memory.getByRole("checkbox")).toHaveCount(1);
+  await expect(memory).not.toContainText("Giảng viên");
+  requests.length = 0;
+  await selectAll.click();
+  await single.click();
+  await confirm.click();
+  await expect(memory).toContainText("Chưa có mục ghi nhớ");
+  expect(requests).toEqual(["DELETE " + endpoint, "GET " + endpoint]);
+  await page.reload();
+  await expect(memory).toContainText("Chưa có mục ghi nhớ");
+  await go(page, "Lịch sử");
+  await expect(page.getByRole("main").getByRole("listitem")).toHaveCount(1);
 });
 
 test("Không kết luận hiệu lực từ ngày xét không tồn tại trong đường dẫn", async ({ page }) => {

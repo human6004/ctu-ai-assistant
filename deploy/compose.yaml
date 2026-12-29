@@ -24,6 +24,7 @@ services:
     environment:
       ADMIN_EMAIL: ${ADMIN_EMAIL:-admin@example.org}
     secrets: [pg_password, api_password, admin_password]
+    volumes: [deletions:/var/lib/ctu-deletions]
     networks: [database]
 
   api:
@@ -50,6 +51,7 @@ services:
       CLARIFY_TIMEOUT_SECONDS: ${CLARIFY_TIMEOUT_SECONDS:-300}
       APP_TIMEZONE: ${APP_TIMEZONE:-Asia/Ho_Chi_Minh}
     secrets: [api_password, message_key, session_key]
+    volumes: [deletions:/var/lib/ctu-deletions]
     networks: [edge, database]
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/openapi.json', timeout=2)"]
@@ -87,6 +89,7 @@ networks:
 
 volumes:
   pgdata:
+  deletions:
   certs:
 
 secrets:

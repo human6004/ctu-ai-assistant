@@ -2011,7 +2011,8 @@ class Retriever:
                 )
             ),
             excluded_facts=(*q_app.excluded_facts, *excluded_state_facts),
-            state_facts=tuple(state_facts),
+            long_term_facts=tuple(f for f in state_facts if f.source == "long_term_memory"),
+            state_facts=tuple(f for f in state_facts if f.source != "long_term_memory"),
             profile=profile_hint,
             asking_for_other=q_app.asking_for_other,
             organization_parents=org_parents,

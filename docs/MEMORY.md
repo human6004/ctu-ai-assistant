@@ -97,6 +97,8 @@ CONFIRMED (12/12/2026, G-03): **tự động trích xuất có giới hạn**, k
 
 Không có màn hình Memory Control riêng. Người dùng quản lý qua **Cài đặt tài khoản**: xem danh sách mục đang lưu, xóa từng mục hoặc xóa toàn bộ, xuất và xóa lịch sử hội thoại.
 
+**Tích hợp Ticket 24.** Backend chỉ nối bộ nhớ vào luồng AI khi adapter khai báo `is_local=True`. Sau khi hoàn tất lượt, tác vụ nền xử lý các tin của chính người hỏi trong lượt đó. Khi nhiều lần trích xuất cùng khóa trả về lệch thứ tự, hệ thống so thời điểm tạo tin nguồn trên PostgreSQL. Khi tiếp tục lượt, hệ thống đọc lại danh sách hiện tại. API xem và xóa được mô tả trong [thiết kế API](API_DESIGN.md#bộ-nhớ-dài-hạn-ticket-24).
+
 ### 6.2. Phạm vi ghi nhớ (G-07)
 
 | Được phép | Ví dụ |
@@ -163,3 +165,5 @@ CONFIRMED hướng (12/12/2026, G-02): thời hạn do backend quản lý qua c�
 Người dùng xóa hội thoại hoặc memory thì xóa ngay, không chờ hết hạn.
 
 **Khôi phục (CONFIRMED, J-03).** Yêu cầu xóa vẫn có hiệu lực sau khi phục hồi bản sao cũ. Đề xuất dùng cùng thao tác xóa cho luồng trực tiếp và script `restore`, theo [DEPLOYMENT §4](DEPLOYMENT.md#4-sao-lưu-và-khôi-phục). Xóa hội thoại bao gồm tin nhắn, trích dẫn đã lưu, tóm tắt, checkpoint và nội dung lượt trong hàng đợi phản hồi. Xóa Long-term Memory áp dụng cho mục đã chọn hoặc toàn bộ mục của tài khoản tới mốc xóa. Hai phạm vi độc lập. Không dùng lại bản sao `memory_context` cũ trong checkpoint khi tiếp tục lượt, phải nạp lại các mục hiện còn.
+
+**Áp dụng cho mục ghi nhớ (phương án PROPOSED của J-03).** Volume `deletions` lưu `/var/lib/ctu-deletions/memory.jsonl` ngoài dump PostgreSQL. Mỗi dòng chỉ có chủ, phạm vi, khóa nếu có và mốc xóa. Giữ nhật ký hiện hành khi phục hồi. Trước khi cho phép truy cập lại, gọi `ctu_assistant.ai.long_term.replay_deletions(dsn, message_key, journal)` trên cơ sở dữ liệu vừa phục hồi với khóa ứng dụng và đường dẫn nhật ký. Dừng phục hồi nếu thiếu hoặc không đọc được nhật ký. Có thể áp dụng lại cùng dấu nhiều lần. Mục được cập nhật sau mốc xóa vẫn còn. Ticket 24 chỉ cung cấp thao tác này cho Long-term Memory.

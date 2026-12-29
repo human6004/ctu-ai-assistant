@@ -28,6 +28,7 @@ from .public import (
     Citation,
     ClarificationRequest,
     ContactGuidance,
+    PersonalMemory,
     PolicyAction,
     PreviousTurn,
     Run,
@@ -64,6 +65,7 @@ from .rules import (
     decide,
     extract_clarification_facts,
     extract_question_applicability,
+    extract_subject_dimensions,
 )
 
 INTRO = (
@@ -116,6 +118,7 @@ class State(TypedDict, total=False):
     rewritten: str | None
     history: memory.History | None
     other: bool
+    personal_sources: list[bool]
     subject_question: str
     user_facts: dict[str, dict[str, Any]]
     excluded_state_facts: list[tuple[str, str]]
@@ -421,6 +424,7 @@ class Runtime:
         retrieval_config: RetrievalConfig | None = None,
         budget_config: BudgetConfig | None = None,
         model_timeout: float = DEFAULT_MODEL_TIMEOUT,
+        memories: PersonalMemory | None = None,
         checkpointer: BaseCheckpointSaver[Any] | None = None,
         read_turn: Callable[[Run, UUID | None], PreviousTurn | None] | None = None,
     ):
@@ -428,6 +432,9 @@ class Runtime:
             raise ValueError("Thời gian chờ mô hình phải lớn hơn 0.")
         self.active: dict[UUID, asyncio.Task[Any]] = {}
         self._budgets: dict[UUID, Budget] = {}
+        self.memories = memories
+        # Per wave, outside checkpointed State. A resume always reads a fresh snapshot.
+        self._personal: dict[UUID, dict[str, str]] = {}
         self.model = model
         self.read_turn = read_turn
         self.retrieval_config = retrieval_config or RetrievalConfig()
@@ -518,10 +525,25 @@ class Runtime:
             self._budgets[run_id] = budget
         return budget
 
-    @staticmethod
-    def _state_facts(state: State) -> tuple[SourcedFact, ...]:
+    def _context(self, state: State) -> dict[str, str]:
+        if state.get("other"):
+            return {}
+        return self._personal.get(state["run"].run_id, {})
+
+    def _state_facts(self, state: State) -> tuple[SourcedFact, ...]:
+        context = self._context(state)
+        role = context.get("role", "")
+        hints = extract_subject_dimensions(role)
+        if role.casefold() in ("hợp đồng", "hop dong"):
+            hints["employment"] = "Hợp đồng lao động"
+        elif role and not hints:
+            hints["occupation"] = role
+        if unit := context.get("unit"):
+            hints["organization"] = unit
         raw = state.get("user_facts") or {}
         return tuple(
+            SourcedFact(key, value, "long_term_memory") for key, value in hints.items()
+        ) + tuple(
             SourcedFact(
                 key,
                 entry["value"],
@@ -1200,6 +1222,7 @@ class Runtime:
             "run": run,
             "history": history,
             "other": other,
+            "personal_sources": [*state.get("personal_sources", []), not other],
             "excluded_state_facts": state["excluded_state_facts"],
             "rewritten": state.get("rewritten"),
             "user_facts": state["user_facts"],
@@ -1762,6 +1785,9 @@ class Runtime:
                 external_refs=state.get("external_refs", ()),
                 regulation_resolution=state.get("regulation_resolution"),
                 user_facts=self._user_facts_payload(state) or None,
+                memory_context={
+                    k: v for k, v in self._context(state).items() if k in ("presentation", "topic")
+                },
             )
         except BudgetExceededError:
             if previous:
@@ -2285,6 +2311,9 @@ class Runtime:
         self.active[run.run_id] = task
         resumed: State = {}
         try:
+            if self.memories:
+                items = await asyncio.to_thread(self.memories.list_items, run.user_context.user_id)
+                self._personal[run.run_id] = {item.key: item.value for item in items}
             async for mode, event in self.graph.astream(
                 graph_input,
                 {"configurable": {"thread_id": str(run.thread_id)}},
@@ -2298,7 +2327,13 @@ class Runtime:
                                 text=address_template(event.text, run.user_context.form_of_address),
                             )
                         yield await self._with_guidance(
-                            run, replace(event, as_of=run.as_of), resumed
+                            run,
+                            replace(
+                                event,
+                                as_of=run.as_of,
+                                personal_sources=tuple(resumed.get("personal_sources", ())),
+                            ),
+                            resumed,
                         )
                     elif isinstance(event, str) and event in _STAGES:
                         yield _STAGES[event]
@@ -2322,12 +2357,14 @@ class Runtime:
         finally:
             self.active.pop(run.run_id, None)
             self._budgets.pop(run.run_id, None)
+            self._personal.pop(run.run_id, None)
 
     async def start_run(self, run: Run) -> AsyncIterator[Stage | ClarificationRequest | Answer]:
         initial = State(
             run=run,
             rewritten=None,
             other=extract_question_applicability(run.question).asking_for_other,
+            personal_sources=[],
             subject_question=run.question,
             user_facts={},
             excluded_state_facts=[],

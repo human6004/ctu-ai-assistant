@@ -810,7 +810,7 @@ test.describe("Mobile · Giao diện cảm ứng và năm nhóm UI", () => {
     const firstUser = await signInMobile(page, "USER");
 
     await askByTap(page, "Trợ lý làm được gì?", "Đại học Cần Thơ");
-    await askByTap(page, "Tôi đi công tác 3 ngày", "chưa thể kiểm tra căn cứ");
+    await askByTap(page, "Tôi đi công tác 3 ngày. Tôi là giảng viên. Trả lời ngắn gọn.", "chưa thể kiểm tra căn cứ");
 
     const previewWrites: string[] = [];
     page.on("request", request => {
@@ -915,6 +915,11 @@ test.describe("Mobile · Giao diện cảm ứng và năm nhóm UI", () => {
     }
 
     // 3. Account + SettingsPreview + Memory + Nhóm 5 Backend URL proposal
+    const personalReads: string[] = [];
+    page.on("request", request => {
+      const path = new URL(request.url()).pathname;
+      if (path.startsWith("/api/v1/me/") && request.method() === "GET") personalReads.push(path);
+    });
     await menuButton(page).tap();
     await page.getByRole("dialog", { name: "Điều hướng" }).getByRole("link", { name: "Tài khoản" }).tap();
     await expect(page.getByRole("main").getByText(firstUser)).toBeVisible();
@@ -924,9 +929,13 @@ test.describe("Mobile · Giao diện cảm ứng và năm nhóm UI", () => {
     await page.getByLabel("Cách xưng hô").selectOption("Thầy/Cô");
     await expect(page.getByRole("button", { name: "Lưu thay đổi" })).toBeDisabled();
     await page.getByRole("checkbox").first().tap();
+    await page.getByRole("button", { name: "Xóa 1 mục" }).tap();
     await expect(page.getByRole("button", { name: "Xóa 1 mục" })).toBeDisabled();
+    await page.getByRole("region", { name: "Bộ nhớ dài hạn" }).getByRole("button", { name: "Hủy" }).tap();
     await page.getByRole("button", { name: "Chọn tất cả" }).tap();
+    await page.getByRole("button", { name: "Xóa 2 mục" }).tap();
     await expect(page.getByRole("button", { name: "Xóa 2 mục" })).toBeDisabled();
+    await page.getByRole("region", { name: "Bộ nhớ dài hạn" }).getByRole("button", { name: "Hủy" }).tap();
 
     const backendCard = page.locator(".backend-url-settings");
     await expect(backendCard).toBeVisible();
@@ -956,6 +965,7 @@ test.describe("Mobile · Giao diện cảm ứng và năm nhóm UI", () => {
     await expect(urlInput).toBeFocused();
     await expectNoHorizontalOverflow(page, 390);
 
+    expect(personalReads).toEqual(["/api/v1/me/memories"]);
     expect(previewWrites).toEqual([]);
 
     // 4. Sign out and switch to a second account on Mobile -> clean isolation

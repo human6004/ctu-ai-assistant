@@ -1,11 +1,13 @@
 """The in-process interface between conversations and the AI runtime."""
 
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from dataclasses import dataclass
-from datetime import date
+from datetime import date, datetime
 from typing import Literal, Protocol, TypedDict
 from uuid import UUID
 
+from psycopg import Connection
+from psycopg.rows import DictRow
 from pydantic import BaseModel, ConfigDict, Field
 
 from ctu_assistant.models import EmbeddingProfile
@@ -170,6 +172,7 @@ class Answer:
     policy_action: PolicyAction | None = None
     trace: RunTrace | None = None
     contact_guidance: ContactGuidance | None = None
+    personal_sources: tuple[bool, ...] = ()
     allow_contact_suggestion: bool = False
     evidence_version_ids: frozenset[str] = frozenset()
     as_of: date | None = None
@@ -189,7 +192,31 @@ class ClarificationRequest:
     as_of: date | None = None
 
 
+type MemoryKey = Literal["role", "unit", "presentation", "topic"]
+
+
+class MemoryItem(BaseModel):
+    id: UUID
+    key: MemoryKey
+    value: str
+    conversation_id: UUID
+    message_id: UUID
+    updated_at: datetime
+
+
+class PersonalMemory(Protocol):
+    def list_items(self, owner: UUID) -> list[MemoryItem]: ...
+
+    def delete(
+        self, db: Connection[DictRow], owner: UUID, target: UUID | None, guard: Callable[[], None]
+    ) -> bool: ...
+
+    async def remember(self, run: Run, source: UUID, sent: datetime, text: str) -> None: ...
+
+
 class Assistant(Protocol):
+    memories: PersonalMemory | None
+
     def explicit_as_of(self, text: str) -> date | None: ...
 
     def resolve_dates(

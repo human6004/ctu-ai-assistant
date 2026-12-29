@@ -31,6 +31,7 @@ import { BackendUrlPreview } from "../account/BackendUrlPreview";
 import { Settings } from "../account/Settings";
 import { Audit } from "../admin/Audit";
 import { Accounts } from "../admin/Accounts";
+import { MemorySettings } from "../account/MemorySettings";
 import { SettingsPreview } from "../account/SettingsPreview";
 import { ChatMain, ChatRecents, useChat } from "../chat/Chat";
 import { ExportHistory, HistoryPage, HistoryPreview } from "../chat/HistoryPage";
@@ -382,6 +383,7 @@ export function AppShell(props: AccountProps & { channel?: AppChannel }) {
                 </div>
               </section>
               {uiPreview ? <SettingsPreview /> : <Settings {...accountProps} />}
+              <MemorySettings key={user.login_session_id} {...accountProps} />
               {uiPreview && isMobile && <BackendUrlPreview />}
               {isApk && <section className="shell-card backend-url-settings">
                 <h3>Địa chỉ máy chủ Backend</h3><p className="server-choice">{server}</p>
