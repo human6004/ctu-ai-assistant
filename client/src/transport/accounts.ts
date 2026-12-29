@@ -40,3 +40,13 @@ export function createUser(sid: string, body: api.CreateUserWritable) {
 export function updateUser(sid: string, id: string, body: api.UpdateUserData["body"]) {
   return request<api.AdminUser>(sid, options => api.updateUser({ ...options, path: { id }, body }));
 }
+
+export function memories(sid: string) {
+  return request<api.MemoryItem[]>(sid, options => api.listMemories(options));
+}
+
+export function eraseMemory(sid: string, id?: string) {
+  return request<void>(sid, options => id === undefined
+    ? api.deleteMemories(options)
+    : api.deleteMemory({ ...options, path: { id } }));
+}

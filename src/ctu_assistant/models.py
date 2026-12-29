@@ -13,6 +13,8 @@ class ChatMessage(BaseModel):
 
 
 class ChatModelPort(Protocol):
+    """Only trusted adapters explicitly declaring is_local=True can process personal memory."""
+
     @property
     def profile(self) -> str: ...
 

@@ -305,6 +305,41 @@ def conversations(
     return conversation_page(request, response, user, cursor, limit, "")
 
 
+@router.get("/me/memories", operation_id="listMemories")
+def list_memories(request: Request, user: Owner) -> list[public.MemoryItem]:
+    memories: public.PersonalMemory = request.app.state.memories
+    items = memories.list_items(user.id)
+    finish_history_read(request, user)
+    return items
+
+
+@router.delete("/me/memories/{id}", operation_id="deleteMemory", status_code=204)
+def delete_memory(request: Request, user: Owner, id: UUID) -> Response:
+    return erase_memories(request, user, id)
+
+
+@router.delete("/me/memories", operation_id="deleteMemories", status_code=204)
+def delete_memories(request: Request, user: Owner) -> Response:
+    return erase_memories(request, user, None)
+
+
+def erase_memories(request: Request, user: Owner, target: UUID | None) -> Response:
+    memories: public.PersonalMemory = request.app.state.memories
+    pool: identity.Pool = request.app.state.pool
+    try:
+        with pool.connection() as db:
+            if not memories.delete(
+                db,
+                user.id,
+                target,
+                lambda: identity.guard_write(db, user.id, user.login_session_id),
+            ):
+                raise HTTPException(404, "Không tìm thấy mục ghi nhớ.")
+    except OSError as exc:
+        raise HTTPException(503, "Không thể ghi nhận yêu cầu xóa bộ nhớ.") from exc
+    return Response(status_code=204)
+
+
 def finish_history_read(
     request: Request, user: Owner, expired: list[tuple[UUID, UUID | None]] | None = None
 ) -> None:
@@ -1294,6 +1329,26 @@ class Runs:
                 is not None
             )
 
+    def memory_sources(self, run: public.Run) -> list[Message]:
+        with self.pool.connection() as db:
+            messages = read_messages(
+                db, self.cipher, run.user_context.user_id, run.conversation_id, only_run=run.run_id
+            )
+        return [m for m in messages[run.conversation_id] if m.role == "user"]
+
+    async def remember(
+        self, run: public.Run, memories: public.PersonalMemory, personal: tuple[bool, ...]
+    ) -> None:
+        try:
+            sources = await run_in_threadpool(self.memory_sources, run)
+            if len(sources) != len(personal):
+                return
+            for source, own in zip(sources, personal, strict=True):
+                if own:
+                    await memories.remember(run, source.message_id, source.created_at, source.text)
+        except Exception:  # noqa: BLE001 - isolate extraction after commit without logging private text
+            logger.warning('{"event":"memory_update_failed"}')
+
     async def produce(
         self,
         run: public.Run,
@@ -1392,6 +1447,10 @@ class Runs:
                         contact_guidance=guidance,
                     )
                 )
+                if self.ai.memories and any(answer.personal_sources):
+                    self.tasks.create_task(
+                        self.remember(run, self.ai.memories, answer.personal_sources)
+                    )
         except asyncio.CancelledError:
             if stream.closed:
                 raise

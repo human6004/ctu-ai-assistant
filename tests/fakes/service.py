@@ -1,6 +1,8 @@
 import asyncio
+import json
 import logging
 import os
+from collections.abc import Sequence
 from email.message import Message
 from urllib.error import HTTPError
 
@@ -9,9 +11,11 @@ from psycopg.conninfo import make_conninfo
 from ctu_assistant.ai.runtime import INTRO
 from ctu_assistant.api import create_app, from_env
 from ctu_assistant.backend.limits import Limits
+from ctu_assistant.models import ChatMessage
 
 
 class Script:
+    is_local = True
     profile = "script-v1"
 
     async def generate(self, question: str, *, max_tokens: int) -> str:
@@ -37,8 +41,22 @@ class Script:
         return INTRO
 
     async def structured(
-        self, task: str, messages: object, schema: dict[str, object], *, max_tokens: int
+        self,
+        task: str,
+        messages: Sequence[ChatMessage],
+        schema: dict[str, object],
+        *,
+        max_tokens: int,
     ) -> object:
+        if task == "extract_memory":
+            text = json.loads(messages[1].content)["text"]
+            items = []
+            if "Tôi là giảng viên. Trả lời ngắn gọn." in text:
+                items = [
+                    {"key": "role", "value": "Giảng viên"},
+                    {"key": "presentation", "value": "Ngắn gọn"},
+                ]
+            return {"items": items}
         raise NotImplementedError(task)
 
 

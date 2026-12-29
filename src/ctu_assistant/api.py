@@ -27,7 +27,7 @@ from starlette.exceptions import HTTPException
 from starlette.middleware.base import RequestResponseEndpoint
 from starlette.middleware.cors import CORSMiddleware
 
-from ctu_assistant.ai import memory
+from ctu_assistant.ai import long_term, memory
 from ctu_assistant.ai.retrieval import BudgetConfig, RetrievalConfig
 from ctu_assistant.ai.runtime import DEFAULT_MODEL_TIMEOUT, Runtime
 from ctu_assistant.backend import accounts, conversations, identity, operations, releases
@@ -56,9 +56,10 @@ def check_channel(request: Request, web_origin: str) -> None:
             "/me/preferences",
             "/me/units",
             "/me/conversations/export",
+            "/me/memories",
             "/conversations",
             "/requests/reconcile",
-        } or path.startswith(("/conversations/", "/runs/"))
+        } or path.startswith(("/conversations/", "/runs/", "/me/memories/"))
         if (
             personal
             and "cookie" not in headers
@@ -116,6 +117,7 @@ def create_app(
     reranker: RerankerPort | None = None,
     retrieval_config: RetrievalConfig | None = None,
     budget_config: BudgetConfig | None = None,
+    memory_journal: Path = Path("/var/lib/ctu-deletions/memory.jsonl"),
     event_ttl: int = 30,
     concurrency: int = 1,
     queue_size: int = 4,
@@ -179,6 +181,9 @@ def create_app(
                     memory.open_checkpointer(dsn, message_key=message_key) as checkpointer,
                     asyncio.TaskGroup() as tasks,
                 ):
+                    app.state.memories = long_term.Memories(
+                        pool, app.state.cipher, model, model_timeout, memory_journal
+                    )
                     app.state.runs = conversations.Runs(
                         pool,
                         app.state.cipher,
@@ -191,6 +196,9 @@ def create_app(
                             budget_config=budget_config,
                             model_timeout=model_timeout,
                             checkpointer=checkpointer,
+                            memories=app.state.memories
+                            if getattr(model, "is_local", False) is True
+                            else None,
                             read_turn=lambda run, prior: conversations.read_turn(
                                 pool, app.state.cipher, run, prior
                             ),
@@ -228,7 +236,7 @@ def create_app(
     app.add_middleware(
         CORSMiddleware,
         allow_origins=[ANDROID_ORIGIN],
-        allow_methods=["GET", "POST", "PATCH"],
+        allow_methods=["GET", "POST", "PATCH", "DELETE"],
         allow_headers=[
             "Authorization",
             "X-CTU-Client",
