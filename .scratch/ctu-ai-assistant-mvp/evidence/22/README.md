@@ -1,6 +1,6 @@
 # Ticket 22 · Lịch sử và bản xuất hội thoại
 
-Nhánh `feat/22-conversation-history` tách từ `master` và `origin/master` tại `b19120977851c197e3e00b6e99088a7b941ef695` (đã có Ticket 21). [Tiêu chí gốc](../../issues/22-lich-su-va-xuat-hoi-thoai.md) · [Hợp đồng REST](../../../../docs/API_DESIGN.md#lịch-sử-hội-thoại-ticket-22) · [Kiểm thử S1](../../../../tests/api/test_history.py).
+Nhánh `feat/22-conversation-history` tách từ `master` và `origin/master` tại `b19120977851c197e3e00b6e99088a7b941ef695` (đã có Ticket 21). [Tiêu chí gốc](https://github.com/human6004/ctu-ai-assistant/blob/556ae973096ecbb894726134d8b10b7446aecb0d/.scratch/ctu-ai-assistant-mvp/issues/22-lich-su-va-xuat-hoi-thoai.md) · [Hợp đồng REST](https://github.com/human6004/ctu-ai-assistant/blob/556ae973096ecbb894726134d8b10b7446aecb0d/docs/API_DESIGN.md#lịch-sử-hội-thoại-ticket-22) · [Kiểm thử S1](../../../../tests/api/test_history.py).
 
 ## Kết quả theo tiêu chí
 
@@ -29,7 +29,7 @@ uv run --frozen pytest -q tests/ci/test_imports.py -k test_application_imports
 
 ## Review độc lập trước PR
 
-Mốc gốc `b191209` trên `master`. Đối chiếu bốn AC gốc với [phân công 22](../../reviews/ticket-ownership-audit.md#map-15), [thiết kế client](../../../../docs/CODEBASE_DESIGN.md), [ADR-0005](../../../../docs/adr/0005-release-hai-instance-neo4j.md) và [ADR-0007](../../../../docs/adr/0007-phien-android.md).
+Mốc gốc `b191209` trên `master`. Đối chiếu bốn AC gốc với [phân công 22](https://github.com/human6004/ctu-ai-assistant/blob/556ae973096ecbb894726134d8b10b7446aecb0d/.scratch/ctu-ai-assistant-mvp/reviews/ticket-ownership-audit.md#map-15), [thiết kế client](https://github.com/human6004/ctu-ai-assistant/blob/556ae973096ecbb894726134d8b10b7446aecb0d/docs/CODEBASE_DESIGN.md), [ADR-0005](https://github.com/human6004/ctu-ai-assistant/blob/556ae973096ecbb894726134d8b10b7446aecb0d/docs/adr/0005-release-hai-instance-neo4j.md) và [ADR-0007](https://github.com/human6004/ctu-ai-assistant/blob/556ae973096ecbb894726134d8b10b7446aecb0d/docs/adr/0007-phien-android.md).
 
 ### Standards
 

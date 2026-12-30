@@ -1,6 +1,6 @@
 # Ticket 08 · Đối chiếu quan hệ trên staging
 
-24/12/2026 · Nhánh `codex/08-relations` từ `384dbe1` trên master. [06](../../issues/06-kiem-tra-snapshot-thu.md) đã merge ở `5f8d8a8`, [07](../../issues/07-dung-dieu-khoan-tren-staging.md) ở `384dbe1`. [Ticket 08](../../issues/08-doi-chieu-quan-he-phap-ly.md) dùng lại job và khóa staging của hai ticket này.
+24/12/2026 · Nhánh `codex/08-relations` từ `384dbe1` trên master. [06](https://github.com/human6004/ctu-ai-assistant/blob/556ae973096ecbb894726134d8b10b7446aecb0d/.scratch/ctu-ai-assistant-mvp/issues/06-kiem-tra-snapshot-thu.md) đã merge ở `5f8d8a8`, [07](https://github.com/human6004/ctu-ai-assistant/blob/556ae973096ecbb894726134d8b10b7446aecb0d/.scratch/ctu-ai-assistant-mvp/issues/07-dung-dieu-khoan-tren-staging.md) ở `384dbe1`. [Ticket 08](https://github.com/human6004/ctu-ai-assistant/blob/556ae973096ecbb894726134d8b10b7446aecb0d/.scratch/ctu-ai-assistant-mvp/issues/08-doi-chieu-quan-he-phap-ly.md) dùng lại job và khóa staging của hai ticket này.
 
 ## Chạy lại Seam 2
 
@@ -42,9 +42,9 @@ Tên ca trong bảng có tiền tố `test_rel_`.
 
 - Quy ước thử `trial-2`. [Ánh xạ](../../../../src/ctu_assistant/builder/relations.py) dùng khóa và vị trí chính xác. Quan hệ danh mục đi qua `relations`. Tệp, lịch sử biểu mẫu và bước dùng khai báo có cấu trúc trong `forms` và `procedures`. Căn cứ bắt buộc do fixture đã xác minh khai báo, kiểm đoạn trích khớp nguyên văn.
 - Bản thay nội dung đã xác minh dùng `units[].amends` của 07, có thêm loại tác động. Chỉ có mô tả sửa đổi thì giữ riêng nguyên văn và cảnh báo, không ghép. Bãi bỏ điều khoản dùng `content_verified` để kết thúc phiên bản hiện hành.
-- `version`, `application` và `comparison` chỉ lọc theo khoảng hiệu lực của phiên bản và đơn vị. Bãi bỏ, thay thế, hết hạn hay tạm ngưng cấp văn bản chỉ được `bases` xét. Chọn phiên bản theo các tác động này thuộc [17](../../issues/17-hieu-luc-va-chuyen-tiep.md).
-- Văn bản thử khai báo đơn vị ban hành bằng tên của 07, nên `ISSUED_BY` trỏ tới node khác với Organization có khóa trong `organizations`. Thống nhất `org_id` trên nguồn thật thuộc [13](../../issues/13-anh-xa-van-ban-that.md). SUPPLEMENT chưa tạo LegalUnit mới.
-- `questions` chỉ là số dòng của từng mẫu. Kết luận đạt, sai hay chưa kiểm thuộc báo cáo [09](../../issues/09-xac-minh-va-phe-duyet-release.md).
+- `version`, `application` và `comparison` chỉ lọc theo khoảng hiệu lực của phiên bản và đơn vị. Bãi bỏ, thay thế, hết hạn hay tạm ngưng cấp văn bản chỉ được `bases` xét. Chọn phiên bản theo các tác động này thuộc [17](https://github.com/human6004/ctu-ai-assistant/blob/556ae973096ecbb894726134d8b10b7446aecb0d/.scratch/ctu-ai-assistant-mvp/issues/17-hieu-luc-va-chuyen-tiep.md).
+- Văn bản thử khai báo đơn vị ban hành bằng tên của 07, nên `ISSUED_BY` trỏ tới node khác với Organization có khóa trong `organizations`. Thống nhất `org_id` trên nguồn thật thuộc [13](https://github.com/human6004/ctu-ai-assistant/blob/556ae973096ecbb894726134d8b10b7446aecb0d/.scratch/ctu-ai-assistant-mvp/issues/13-anh-xa-van-ban-that.md). SUPPLEMENT chưa tạo LegalUnit mới.
+- `questions` chỉ là số dòng của từng mẫu. Kết luận đạt, sai hay chưa kiểm thuộc báo cáo [09](https://github.com/human6004/ctu-ai-assistant/blob/556ae973096ecbb894726134d8b10b7446aecb0d/.scratch/ctu-ai-assistant-mvp/issues/09-xac-minh-va-phe-duyet-release.md).
 - Chỉ thử truy vấn theo phạm vi, dữ kiện và khoảng ngày đã khai báo. Không tự diễn giải điều kiện tự do, phân xử mâu thuẫn hay chọn quy định ưu tiên. Chưa chốt B-01 hoặc schema vật lý. Không đọc dataset thật, chạy model local, triển khai 09, phê duyệt hay kích hoạt release.
 
 ## Kiểm tra hồi quy

@@ -1,12 +1,12 @@
 # Ticket 04 · Bằng chứng kiểm thử
 
-Mốc gốc `aedc71eb0e3fbf003012407d8aa52d0c6f9b9d34` sau PR #9. Nhánh `codex/backend-04-run-lifecycle`, worktree riêng. Xem [baseline](baseline.md), [kế hoạch](plan.md), [hợp đồng được duyệt](../../../../docs/API_DESIGN.md#42-vòng-đời-một-lượt-hỏi) và [ảnh 390 × 844 sau Dừng và F5](04-stopped.png).
+Mốc gốc `aedc71eb0e3fbf003012407d8aa52d0c6f9b9d34` sau PR #9. Nhánh `codex/backend-04-run-lifecycle`, worktree riêng. Xem [baseline](https://github.com/human6004/ctu-ai-assistant/blob/556ae973096ecbb894726134d8b10b7446aecb0d/.scratch/ctu-ai-assistant-mvp/evidence/04/baseline.md), [kế hoạch](https://github.com/human6004/ctu-ai-assistant/blob/556ae973096ecbb894726134d8b10b7446aecb0d/.scratch/ctu-ai-assistant-mvp/evidence/04/plan.md), [hợp đồng được duyệt](https://github.com/human6004/ctu-ai-assistant/blob/556ae973096ecbb894726134d8b10b7446aecb0d/docs/API_DESIGN.md#42-vòng-đời-một-lượt-hỏi) và [ảnh 390 × 844 sau Dừng và F5](04-stopped.png).
 
 ## Phạm vi
 
 Seam 1 chạy qua HTTPS, Caddy, REST/SSE, FastAPI, LangGraph và PostgreSQL 17.11. Hai HTTP client độc lập có thể dùng cùng phiên hoặc phiên khác chủ. Chỉ thay `ChatModelPort` bằng [Script](../../../../tests/fakes/service.py). Bộ đếm lấy số dòng cố định call, cancel, late trong log container thử theo chênh lệch trước và sau ca. Không ghi nội dung câu hỏi hay khóa vào bộ đếm. Đo POST trình duyệt theo method và đường dẫn tạo, gửi riêng, loại refresh. Không suy số lần chạy model từ số kết nối SSE.
 
-Mặc định demo là một worker API, một lượt chạy, bốn lượt đợi, 30 giây chờ, giữ sự kiện thêm 30 giây sau khi kết thúc. Testcontainers rút chờ còn 8 giây và giữ đệm 2 giây. Không phải phép đo SLA. Có thể cấu hình qua [README](../../../../README.md#kiểm-thử-ticket-02-và-04).
+Mặc định demo là một worker API, một lượt chạy, bốn lượt đợi, 30 giây chờ, giữ sự kiện thêm 30 giây sau khi kết thúc. Testcontainers rút chờ còn 8 giây và giữ đệm 2 giây. Không phải phép đo SLA. Có thể cấu hình qua [README](https://github.com/human6004/ctu-ai-assistant/blob/556ae973096ecbb894726134d8b10b7446aecb0d/README.md#kiểm-thử-ticket-02-và-04).
 
 ## Năm tiêu chí gốc
 
@@ -78,7 +78,7 @@ Bốn P2 ban đầu, trong đó hai lỗi giao diện trùng Standards. Reviewer
 
 - Giữ luồng theo ID trước khi giao dịch có thể hiển thị với GET đối soát. Bỏ luồng tạm nếu giao dịch lỗi hoặc trả ID cũ. Kiểm với PostgreSQL thật, chặn hàm ghi sau commit trước khi trả cho tác vụ gửi. Trước sửa, hủy trả `running`. Sau sửa trả `cancelled`. Kiểm thêm hủy khi kín slot ngay trước lần chạy đầu của tác vụ.
 - Khi thử lại POST sau 401, tiếp tục giữ Web Lock theo 01. Lần đầu với token đã xác minh đúng chủ không phải đợi POST chậm. Hạn chờ riêng 10 giây cho lần thử lại giúp tab cần refresh không kẹt vô hạn. Kiểm GET ở hội thoại cũ và F5 ở tab khác khi giữ POST.
-- Theo [02, mục N1](../../issues/02-hoi-dap-dau-tien.md), mốc SSE hợp lệ gồm 1–9 chữ số ASCII. Đã thử mốc có số 0 ở đầu, vượt cuối đệm, sai định dạng, 10 và 5.000 ký tự. Giữ quy tắc phát từ đầu với mốc sai định dạng.
+- Theo [02, mục N1](https://github.com/human6004/ctu-ai-assistant/blob/556ae973096ecbb894726134d8b10b7446aecb0d/.scratch/ctu-ai-assistant-mvp/issues/02-hoi-dap-dau-tien.md), mốc SSE hợp lệ gồm 1–9 chữ số ASCII. Đã thử mốc có số 0 ở đầu, vượt cuối đệm, sai định dạng, 10 và 5.000 ký tự. Giữ quy tắc phát từ đầu với mốc sai định dạng.
 - Tạo DB theo 001–002 với hai hội thoại cũ của cùng chủ, một lượt đã hoàn tất và dữ liệu tin nhắn. Chạy bootstrap có 003 hai lần. Cột mới của dữ liệu cũ vẫn null, giữ ID hội thoại, trạng thái, bản băm khóa và từng byte nội dung đã lưu.
 
 ### Kiểm thử lại
@@ -89,4 +89,4 @@ Bốn P2 ban đầu, trong đó hai lỗi giao diện trùng Standards. Reviewer
 - Ảnh sau Dừng và F5 trùng SHA-256 với lần chạy lại. PNG chỉ chứa IHDR, IDAT và IEND. Đã kiểm trực quan. Không thấy khóa, token, tài khoản thật hoặc dữ liệu riêng trong bằng chứng. Mẫu URL có thông tin đăng nhập duy nhất là ca từ chối tên miền `.example` có sẵn của 55.
 - Preview Compose 9443 dùng adapter thử và đúng biến của `test-web.ps1`. Playwright một worker **182/182** trong 7,8 phút. Admin 19, Chat 33, Identity 16, Legal 20, Mobile 14, Shell 5 và User 75. Chạy riêng thêm **1/1** ca Chat chuyển trang trong lúc đợi 202 thử lại. Không bỏ test. Kiểm Dừng thật thay cho nút mẫu bị vô hiệu hóa. Khi mất 201 sau commit, kiểm GET đối soát khôi phục đúng hội thoại và đếm một POST tạo.
 - Production Compose thử mới, không override adapter. Đọc lại 120/IP, 60/tài khoản trong 60 giây. **5/5** Shell và **2/2** kênh Web/Mobile trong 20,9 giây. Sang cửa sổ hạn mức mới, **9/9** ca mất phản hồi tạo/gửi và các biến thể Review52 E1 E2, Race52 E4, Guard52 E3 E6 trong 19,1 giây. Không cộng các lượt production vào preview.
-- Không tìm thấy bốn giá trị bí mật ngẫu nhiên trong các tệp thay đổi, bản build, cấu hình Compose, log, metadata và lịch sử image production thử. Xem [checklist sau 29](../../issues/29-cap-va-quan-ly-tai-khoan.md#comments).
+- Không tìm thấy bốn giá trị bí mật ngẫu nhiên trong các tệp thay đổi, bản build, cấu hình Compose, log, metadata và lịch sử image production thử. Xem [checklist sau 29](https://github.com/human6004/ctu-ai-assistant/blob/556ae973096ecbb894726134d8b10b7446aecb0d/.scratch/ctu-ai-assistant-mvp/issues/29-cap-va-quan-ly-tai-khoan.md#comments).

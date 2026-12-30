@@ -1,6 +1,6 @@
 # Ticket 29 · Tài khoản, hồ sơ và phiên
 
-Ngày 22/12/2026 · Nhánh `codex/29-account-session` · gốc `c86b26e` có Ticket 05. Chỉ kiểm với tài khoản thử, PostgreSQL cô lập, Caddy HTTPS, Chromium và bộ giả lập của dự án. Không đọc dataset hay gọi model ngoài. [Ticket và Comments](../../issues/29-cap-va-quan-ly-tai-khoan.md) · [Thiết kế trước và sau](design.md) · [Quá trình review](reviews.md) · [Tệp thay đổi](files.md).
+Ngày 22/12/2026 · Nhánh `codex/29-account-session` · gốc `c86b26e` có Ticket 05. Chỉ kiểm với tài khoản thử, PostgreSQL cô lập, Caddy HTTPS, Chromium và bộ giả lập của dự án. Không đọc dataset hay gọi model ngoài. [Ticket và Comments](https://github.com/human6004/ctu-ai-assistant/blob/556ae973096ecbb894726134d8b10b7446aecb0d/.scratch/ctu-ai-assistant-mvp/issues/29-cap-va-quan-ly-tai-khoan.md) · [Thiết kế trước và sau](https://github.com/human6004/ctu-ai-assistant/blob/556ae973096ecbb894726134d8b10b7446aecb0d/.scratch/ctu-ai-assistant-mvp/evidence/29/design.md) · [Quá trình review](https://github.com/human6004/ctu-ai-assistant/blob/556ae973096ecbb894726134d8b10b7446aecb0d/.scratch/ctu-ai-assistant-mvp/evidence/29/reviews.md) · [Tệp thay đổi](https://github.com/human6004/ctu-ai-assistant/blob/556ae973096ecbb894726134d8b10b7446aecb0d/.scratch/ctu-ai-assistant-mvp/evidence/29/files.md).
 
 ## Kiến trúc sau tích hợp
 
@@ -17,7 +17,7 @@ Caddy HTTPS → FastAPI
                  ↘ PostgreSQL 17, migration 004
 ```
 
-[API](../../../../docs/API_DESIGN.md) dưới `/api/v1`. Mở rộng GET /me. Thêm GET /me/units, PATCH /me/preferences, GET /me/session-key, POST /admin/users/search, POST /admin/users, GET và PATCH /admin/users/{id}. Tìm email qua body, lọc vai trò và trạng thái, phân trang cursor. Không đổi hợp đồng 04. Sinh lại SDK theo CI, thư mục sinh nằm ngoài Git.
+[API](https://github.com/human6004/ctu-ai-assistant/blob/556ae973096ecbb894726134d8b10b7446aecb0d/docs/API_DESIGN.md) dưới `/api/v1`. Mở rộng GET /me. Thêm GET /me/units, PATCH /me/preferences, GET /me/session-key, POST /admin/users/search, POST /admin/users, GET và PATCH /admin/users/{id}. Tìm email qua body, lọc vai trò và trạng thái, phân trang cursor. Không đổi hợp đồng 04. Sinh lại SDK theo CI, thư mục sinh nằm ngoài Git.
 
 [Migration 004](../../../../migrations/004_account_session.sql) bổ sung UUID duy nhất cho từng dòng phiên, kể cả phiên cũ. Thêm locked, version, unit_id, position, form_of_address và bảng account_units có tên chuẩn hóa duy nhất. Không đổi 001–003. Test nâng 003 thử lỗi DDL giữa chừng, so sánh snapshot trước và sau rollback, chạy lại hai lần, kiểm hash, hạn dùng, xoay cookie và đăng nhập với mật khẩu cũ. Kiểm cả FK, unique, index, audit, hội thoại, run, tin và dữ liệu chống trùng.
 
@@ -39,7 +39,7 @@ Chế độ USER chỉ đổi giao diện. Di động chỉ có khu vực cá nh
 
 - Mỗi đăng nhập mở một login_session_id. Refresh một lần xoay cả hai token trên cùng hàng, giữ ID. Access token ở RAM. Refresh token nằm trong cookie HttpOnly, Secure, SameSite Strict. F5 mất phản hồi xoay cookie vẫn từ chối cookie cũ và yêu cầu đăng nhập lại theo 01.
 - Đăng xuất kết thúc phiên tương ứng. Đổi mật khẩu, đổi quyền và khóa kết thúc tất cả phiên đích trong giao dịch. Mở khóa yêu cầu đăng nhập lại. Backend kiểm trước ghi và từng sự kiện SSE hoặc heartbeat. Không tự hủy run đã nhận.
-- [ADR-0006](../../../../docs/adr/0006-khoi-phuc-phien-web.md) quy định HKDF-SHA-256 với bí mật riêng, mã chủ và mã phiên. Trình duyệt dùng CryptoKey AES-GCM không xuất được, chỉ ở RAM. Dùng IV mới và ràng buộc phiên, origin, loại bản ghi, tham chiếu khi mở bản mã. IndexedDB không nhận token, khóa giải mã, nháp hay nội dung hội thoại.
+- [ADR-0006](https://github.com/human6004/ctu-ai-assistant/blob/556ae973096ecbb894726134d8b10b7446aecb0d/docs/adr/0006-khoi-phuc-phien-web.md) quy định HKDF-SHA-256 với bí mật riêng, mã chủ và mã phiên. Trình duyệt dùng CryptoKey AES-GCM không xuất được, chỉ ở RAM. Dùng IV mới và ràng buộc phiên, origin, loại bản ghi, tham chiếu khi mở bản mã. IndexedDB không nhận token, khóa giải mã, nháp hay nội dung hội thoại.
 - Mỗi yêu cầu tạo và gửi có khóa chống trùng riêng. Chờ transaction hoàn tất rồi mới POST. Khi mất kết quả, dùng GET chỉ đọc. Hỏng một mục không ngăn đọc mục còn nguyên. Chặn gửi nếu không xác minh đủ dấu chờ. Thử lại thủ công cùng nội dung dùng đúng khóa còn chờ. Web Locks tuần tự hóa cập nhật kho theo phiên và đích. Thẻ đọc không nhận dấu chờ của thẻ gửi. BroadcastChannel chỉ báo đổi trạng thái.
 
 ## Ma trận nghiệm thu
@@ -73,13 +73,13 @@ Baseline preview lỗi ở admin.spec, giữ chế độ USER qua F5. Đã sửa
 
 Đợt preview trung gian 204/205. Một ca cũ đợi nút “Tra cứu mới” cả khi đã có khóa. Bổ sung xác nhận form mới trống sau F5 rồi chủ động chặn cấp khóa để giữ cả yêu cầu gốc. Kiểm tra chuyển chế độ vẫn đòi 0 request khi ở chế độ USER. Khi quay về Quản trị ở production, kiểm chính xác một POST tìm kiếm không có bộ lọc, HTTP 200, không đổi quyền.
 
-Lượt tiếp theo 213/214 phát hiện F5 ngay khi quay lại danh sách có thể đi trước giao dịch lưu bản sao. Đã loại ghi thừa và kiểm đường menu từ chi tiết. Thêm ca thứ 215. Bản production không chứa màn tra cứu mẫu, tệp JavaScript production do Vite tạo vẫn cùng tên băm sau hai sửa này. Xem [review 52](reviews.md).
+Lượt tiếp theo 213/214 phát hiện F5 ngay khi quay lại danh sách có thể đi trước giao dịch lưu bản sao. Đã loại ghi thừa và kiểm đường menu từ chi tiết. Thêm ca thứ 215. Bản production không chứa màn tra cứu mẫu, tệp JavaScript production do Vite tạo vẫn cùng tên băm sau hai sửa này. Xem [review 52](https://github.com/human6004/ctu-ai-assistant/blob/556ae973096ecbb894726134d8b10b7446aecb0d/.scratch/ctu-ai-assistant-mvp/evidence/29/reviews.md).
 
 Một lượt 214/215 trượt kiểm lưu lượng khi chặn mô-đun Pháp chế. Đăng ký chặn trước đăng nhập và theo dõi suốt vòng đời trang cho cả 53 và 54. Không hạ assertion. Kiểm lặp 10/10 và toàn bộ preview 215/215 trong 9,6 phút trên database mới. Pytest ở vòng đó đạt 120/120 trong 156,07 giây.
 
 ### Kiểm lại sau review độc lập
 
-Kết quả cột cuối thuộc vòng kiểm trước khi đưa lên nhánh, sau các [bản sửa và thử chẩn đoán lỗi](reviews.md#review-độc-lập-trước-khi-phát-hành-nhánh). Pytest 124/124, Node 20/20, Chromium preview 221/221 và production 22/22. Preview chạy qua Compose có bộ giả lập suy luận. Production dùng image mặc định không có fixture, hạn mức 120/IP và 60/tài khoản. Đã kiểm vai trò ADMIN qua phản hồi GET /me khi F5 ở chế độ USER. Đã thử rời hồ sơ khi refresh đang chờ cả 401 và 429. Các bước xuất hợp đồng, sinh SDK, build, lint, kiểu dữ liệu và audit đều chạy lại. Vòng đầu Ruff phát hiện lỗi định dạng và import trong test mới, ESLint gặp tệp probe tạm vừa dọn. Đã sửa và kiểm lại đủ 14 bước sau khi kết thúc probe. Các lượt GitHub Actions xem trực tiếp theo SHA trên PR và nhánh master.
+Kết quả cột cuối thuộc vòng kiểm trước khi đưa lên nhánh, sau các [bản sửa và thử chẩn đoán lỗi](https://github.com/human6004/ctu-ai-assistant/blob/556ae973096ecbb894726134d8b10b7446aecb0d/.scratch/ctu-ai-assistant-mvp/evidence/29/reviews.md#review-độc-lập-trước-khi-phát-hành-nhánh). Pytest 124/124, Node 20/20, Chromium preview 221/221 và production 22/22. Preview chạy qua Compose có bộ giả lập suy luận. Production dùng image mặc định không có fixture, hạn mức 120/IP và 60/tài khoản. Đã kiểm vai trò ADMIN qua phản hồi GET /me khi F5 ở chế độ USER. Đã thử rời hồ sơ khi refresh đang chờ cả 401 và 429. Các bước xuất hợp đồng, sinh SDK, build, lint, kiểu dữ liệu và audit đều chạy lại. Vòng đầu Ruff phát hiện lỗi định dạng và import trong test mới, ESLint gặp tệp probe tạm vừa dọn. Đã sửa và kiểm lại đủ 14 bước sau khi kết thúc probe. Các lượt GitHub Actions xem trực tiếp theo SHA trên PR và nhánh master.
 
 ### Cách chạy lại
 
@@ -133,6 +133,6 @@ Kiểm Chromium, trường và nút có nhãn, bàn phím Enter/Escape, focus kh
 
 - Máy chủ từ chối cấp lại khóa sau thu hồi. Tab kiểm lại khi hiện trang, quay lại từ nền, có mạng và theo lịch 60 giây. Trình duyệt có thể trì hoãn hẹn giờ. Không thể thu hồi tuyệt đối dữ liệu đã tới tab offline, bảo đảm xóa vật lý RAM hoặc dùng mã hóa để thay phòng chống XSS.
 - Dọn bản mã khi biết phiên kết thúc là nỗ lực cục bộ. Có thể còn bản mã khi kho bị chặn hoặc tab đã đóng. Mất bí mật gốc làm mất khả năng khôi phục bản mã cũ. Bảo vệ bí mật này tách khỏi DB và message_key. Trình duyệt thiếu Web Locks không thể bảo đảm thao tác ghi biên nhận gửi đồng thời, ứng dụng từ chối gửi. Lịch sử API vẫn kiểm theo chủ.
-- Trong lúc chạy đỏ, chẩn đoán kiểm thử từng in mật khẩu thử ngẫu nhiên. Tài khoản và kho thử đó đã được hủy. Không đưa log thô vào bằng chứng. Xem [nguyên nhân, cách chặn tại nguồn và kiểm soát đầu ra khi test thất bại](reviews.md#thử-chẩn-đoán-lỗi-có-kiểm-soát).
+- Trong lúc chạy đỏ, chẩn đoán kiểm thử từng in mật khẩu thử ngẫu nhiên. Tài khoản và kho thử đó đã được hủy. Không đưa log thô vào bằng chứng. Xem [nguyên nhân, cách chặn tại nguồn và kiểm soát đầu ra khi test thất bại](https://github.com/human6004/ctu-ai-assistant/blob/556ae973096ecbb894726134d8b10b7446aecb0d/.scratch/ctu-ai-assistant-mvp/evidence/29/reviews.md#thử-chẩn-đoán-lỗi-có-kiểm-soát).
 - Khi mất cả biên nhận và mọi dấu tham chiếu, không thể tái dựng khóa chống trùng cũ. Không tự gửi lại. Kiểm lịch sử trước khi quyết định thao tác mới. Phục hồi bộ lọc và chi tiết chỉ kiểm với nguồn mẫu 52. Không khẳng định đã có tra cứu văn bản thật.
 - Không đổi dependency, chính sách refresh, quyền theo văn bản hoặc quyết định ngoài A1–E1. Không dùng dữ liệu thật hay thực hiện nghiệp vụ 18, 36, 47. Không deploy.

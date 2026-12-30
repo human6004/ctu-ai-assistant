@@ -1,6 +1,6 @@
 # Ticket 09 · Xác minh và duyệt nội dung Graph Release
 
-24/12/2026 · [Ticket 09](../../issues/09-xac-minh-va-phe-duyet-release.md) · [Hợp đồng REST](../../../../docs/API_DESIGN.md#xác-minh-và-duyệt-nội-dung-ở-ticket-09) · [Trích kết quả REST](reports.json)
+24/12/2026 · [Ticket 09](https://github.com/human6004/ctu-ai-assistant/blob/556ae973096ecbb894726134d8b10b7446aecb0d/.scratch/ctu-ai-assistant-mvp/issues/09-xac-minh-va-phe-duyet-release.md) · [Hợp đồng REST](https://github.com/human6004/ctu-ai-assistant/blob/556ae973096ecbb894726134d8b10b7446aecb0d/docs/API_DESIGN.md#xác-minh-và-duyệt-nội-dung-ở-ticket-09) · [Trích kết quả REST](reports.json)
 
 Nhánh `codex/09-verify` từ master `4dccb834468d63f276d2f60bc76ecee3684e443c`. Ticket 07 là phụ thuộc trực tiếp. Dùng lại job, quyền và tiếp nhận của [06](../06/README.md), GraphLock, manifest, vector và staging của [07](../07/README.md), quan hệ và tám mẫu đọc của [08](../08/README.md).
 

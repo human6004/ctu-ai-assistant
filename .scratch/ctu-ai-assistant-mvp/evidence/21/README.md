@@ -1,6 +1,6 @@
 # Ticket 21 · Trả lời tình huống sau khi kiểm chứng toàn bộ nhận định
 
-Ngày 27/12/2026. Nhánh `feat/21-verified-scenario` tách từ `origin/master` tại `ae071282523099dd233caf0b5aeb69e64fe7dc70`, đã gồm Ticket 20. [Ticket và tiêu chí](../../issues/21-kiem-chung-toan-bo-cau-tra-loi.md) · [Spec](../../spec.md) · [Luồng H1](../../../../docs/AI_PIPELINE.md#7-kiểm-chứng-và-hiển-thị-câu-trả-lời).
+Ngày 27/12/2026. Nhánh `feat/21-verified-scenario` tách từ `origin/master` tại `ae071282523099dd233caf0b5aeb69e64fe7dc70`, đã gồm Ticket 20. [Ticket và tiêu chí](https://github.com/human6004/ctu-ai-assistant/blob/556ae973096ecbb894726134d8b10b7446aecb0d/.scratch/ctu-ai-assistant-mvp/issues/21-kiem-chung-toan-bo-cau-tra-loi.md) · [Spec](https://github.com/human6004/ctu-ai-assistant/blob/556ae973096ecbb894726134d8b10b7446aecb0d/.scratch/ctu-ai-assistant-mvp/spec.md) · [Luồng H1](https://github.com/human6004/ctu-ai-assistant/blob/556ae973096ecbb894726134d8b10b7446aecb0d/docs/AI_PIPELINE.md#7-kiểm-chứng-và-hiển-thị-câu-trả-lời).
 
 ## Phạm vi thử
 

@@ -1,6 +1,6 @@
 # Ticket 24 · Bộ nhớ dài hạn theo tài khoản
 
-[Ticket](../../issues/24-ghi-nho-va-xoa-giua-hoi-thoai.md) · [REST và SSE](../../../../tests/api/test_long_term_memory.py) · [API](../../../../docs/API_DESIGN.md#bộ-nhớ-dài-hạn-ticket-24) · [Bộ nhớ](../../../../docs/MEMORY.md#6-long-term-memory)
+[Ticket](https://github.com/human6004/ctu-ai-assistant/blob/556ae973096ecbb894726134d8b10b7446aecb0d/.scratch/ctu-ai-assistant-mvp/issues/24-ghi-nho-va-xoa-giua-hoi-thoai.md) · [REST và SSE](../../../../tests/api/test_long_term_memory.py) · [API](https://github.com/human6004/ctu-ai-assistant/blob/556ae973096ecbb894726134d8b10b7446aecb0d/docs/API_DESIGN.md#bộ-nhớ-dài-hạn-ticket-24) · [Bộ nhớ](https://github.com/human6004/ctu-ai-assistant/blob/556ae973096ecbb894726134d8b10b7446aecb0d/docs/MEMORY.md#6-long-term-memory)
 
 Nhánh `feat/24-long-term-memory` tách từ `master` và `origin/master` tại `c31023f`. Kiểm trên PostgreSQL thật, hai Graph Release thử cô lập, nhiều tài khoản và adapter giả. Test trình duyệt dùng Chromium chạy nền với Web và API qua HTTPS trong Compose riêng.
 

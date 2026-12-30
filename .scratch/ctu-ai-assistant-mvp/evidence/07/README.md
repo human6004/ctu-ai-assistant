@@ -1,6 +1,6 @@
 # Ticket 07 · Điều khoản trên staging
 
-Ngày 24/12/2026 · `codex/07-staging` từ `a7e95d7`. [Ticket 06](../../issues/06-kiem-tra-snapshot-thu.md) đã hoàn tất trên master tại `5f8d8a8`. [Ticket 07](../../issues/07-dung-dieu-khoan-tren-staging.md) dừng ở Readback.
+Ngày 24/12/2026 · `codex/07-staging` từ `a7e95d7`. [Ticket 06](https://github.com/human6004/ctu-ai-assistant/blob/556ae973096ecbb894726134d8b10b7446aecb0d/.scratch/ctu-ai-assistant-mvp/issues/06-kiem-tra-snapshot-thu.md) đã hoàn tất trên master tại `5f8d8a8`. [Ticket 07](https://github.com/human6004/ctu-ai-assistant/blob/556ae973096ecbb894726134d8b10b7446aecb0d/.scratch/ctu-ai-assistant-mvp/issues/07-dung-dieu-khoan-tren-staging.md) dừng ở Readback.
 
 ## Chạy lại S2
 
@@ -11,7 +11,7 @@ uv run --locked pytest -v tests/builder
 
 [Testcontainers](../../../../tests/builder/test_staging.py) tạo PostgreSQL 17.11 và Neo4j 5.26 Community riêng. Tệp nằm trong thư mục tạm. Adapter [đọc snapshot](../../../../tests/fixtures/intake.py) và [embedding giả](../../../../tests/fakes/embedding.py) chỉ có trong test. Bộ thử dùng Neo4j Python Driver 6.4.1. Không cần dịch vụ phục vụ người dùng, GPU, tài khoản Cloud hoặc dataset.
 
-[Migration 007](../../../../migrations/007_staging.sql) không tạo sẵn kết nối. Fixture đăng ký mã database Neo4j, đặt cấu hình embedding ở server trước khi gọi `registry.enqueue`. [Worker](../../../../src/ctu_assistant/worker.py) chạy `run_once` của 06, sau đó `stage` nhận ID job, adapter và ánh xạ đích của worker. Kết quả đi qua [registry](../../../../src/ctu_assistant/registry.py) và [GET job](../../../../docs/API_DESIGN.md#tiếp-nhận-snapshot-thử-ở-ticket-06). Chỉ cấp quyền ghi trên instance staging dành riêng cho Builder. Worker xóa dữ liệu trên đích này theo lô khi dựng lại.
+[Migration 007](../../../../migrations/007_staging.sql) không tạo sẵn kết nối. Fixture đăng ký mã database Neo4j, đặt cấu hình embedding ở server trước khi gọi `registry.enqueue`. [Worker](../../../../src/ctu_assistant/worker.py) chạy `run_once` của 06, sau đó `stage` nhận ID job, adapter và ánh xạ đích của worker. Kết quả đi qua [registry](../../../../src/ctu_assistant/registry.py) và [GET job](https://github.com/human6004/ctu-ai-assistant/blob/556ae973096ecbb894726134d8b10b7446aecb0d/docs/API_DESIGN.md#tiếp-nhận-snapshot-thử-ở-ticket-06). Chỉ cấp quyền ghi trên instance staging dành riêng cho Builder. Worker xóa dữ liệu trên đích này theo lô khi dựng lại.
 
 ## Kết quả theo AC
 

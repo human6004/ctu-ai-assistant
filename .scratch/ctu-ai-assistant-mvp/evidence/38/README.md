@@ -1,6 +1,6 @@
 # Ticket 38 · Tra lại ai đã thay đổi tài khoản và cấu hình
 
-Nhánh `codex/38-audit-log` từ `1438bbe`, ngày 22–23/12/2026. [Ticket](../../issues/38-tra-cuu-audit.md) · [Kế hoạch](plan.md) · [API](../../../../docs/API_DESIGN.md#nhật-ký-thao-tác-ở-ticket-38) · [Review](review.md).
+Nhánh `codex/38-audit-log` từ `1438bbe`, ngày 22–23/12/2026. [Ticket](https://github.com/human6004/ctu-ai-assistant/blob/556ae973096ecbb894726134d8b10b7446aecb0d/.scratch/ctu-ai-assistant-mvp/issues/38-tra-cuu-audit.md) · [Kế hoạch](https://github.com/human6004/ctu-ai-assistant/blob/556ae973096ecbb894726134d8b10b7446aecb0d/.scratch/ctu-ai-assistant-mvp/evidence/38/plan.md) · [API](https://github.com/human6004/ctu-ai-assistant/blob/556ae973096ecbb894726134d8b10b7446aecb0d/docs/API_DESIGN.md#nhật-ký-thao-tác-ở-ticket-38) · [Review](https://github.com/human6004/ctu-ai-assistant/blob/556ae973096ecbb894726134d8b10b7446aecb0d/.scratch/ctu-ai-assistant-mvp/evidence/38/review.md).
 
 ## Kết quả trước và sau
 
@@ -14,7 +14,7 @@ Nhánh `codex/38-audit-log` từ `1438bbe`, ngày 22–23/12/2026. [Ticket](../.
 | Playwright production | 22/22 (7 + 9 + 6) | 29/29 (7 + 9 + 6 + 7) |
 | pip-audit, npm audit, npm audit --omit=dev | 0 phát hiện | 0 phát hiện |
 
-Không cộng các lượt chạy riêng vào tổng. Sinh OpenAPI và SDK hai lần, so SHA-256 của 18 tệp gồm hợp đồng và mã sinh. Kiểm thêm `git diff --check`, tiêu chí gốc, liên kết bằng chứng, dữ liệu nhạy cảm và dấu fixture trong JS production. Xem [review cuối và điều tra lần trượt trung gian](review.md#điều-tra-lần-trượt-trung-gian).
+Không cộng các lượt chạy riêng vào tổng. Sinh OpenAPI và SDK hai lần, so SHA-256 của 18 tệp gồm hợp đồng và mã sinh. Kiểm thêm `git diff --check`, tiêu chí gốc, liên kết bằng chứng, dữ liệu nhạy cảm và dấu fixture trong JS production. Xem [review cuối và điều tra lần trượt trung gian](https://github.com/human6004/ctu-ai-assistant/blob/556ae973096ecbb894726134d8b10b7446aecb0d/.scratch/ctu-ai-assistant-mvp/evidence/38/review.md#điều-tra-lần-trượt-trung-gian).
 
 Các lượt chạy dùng project thử riêng. Preview cuối dùng script gốc trên 9443. Bản sao kiểm production dùng 10443 để chạy song song, chỉ thay cổng trong địa chỉ và kiểm tra cổng của bộ thử. Đối chiếu từng tệp đầu vào với worktree. Lệnh bên dưới dùng 9443 cho cả hai khi chạy lần lượt. Pytest dùng cổng ngẫu nhiên của testcontainers. Không dùng stack làm việc, dataset hay model local. Kết quả trong bảng là cục bộ. Trạng thái GitHub Actions được theo dõi riêng trên PR và master.
 
@@ -60,7 +60,7 @@ Các lượt chạy dùng project thử riêng. Preview cuối dùng script gố
 | Web | `client/src/admin/Admin.tsx`, `Audit.tsx`, `AuditPreview.tsx`, `admin.css`, `client/src/app/AppShell.tsx`, `client/src/transport/audit.ts` |
 | Kiểm thử | `tests/api/test_identity.py`, `tests/api/test_conversations.py`, `client/tests/audit38.spec.ts` |
 | Tài liệu | `README.md`, `docs/API_DESIGN.md`, `docs/CODEBASE_DESIGN.md`, `docs/DATABASE_DESIGN.md` |
-| Tracker | [README](../../README.md), [Ticket 38](../../issues/38-tra-cuu-audit.md), thư mục này gồm README, plan, review và sáu ảnh PNG |
+| Tracker | [README](https://github.com/human6004/ctu-ai-assistant/blob/556ae973096ecbb894726134d8b10b7446aecb0d/.scratch/ctu-ai-assistant-mvp/README.md), [Ticket 38](https://github.com/human6004/ctu-ai-assistant/blob/556ae973096ecbb894726134d8b10b7446aecb0d/.scratch/ctu-ai-assistant-mvp/issues/38-tra-cuu-audit.md), thư mục này gồm README, plan, review và sáu ảnh PNG |
 
 OpenAPI và SDK được sinh lại theo CI, nằm ngoài Git. Không thay đổi dependency hoặc workflow.
 

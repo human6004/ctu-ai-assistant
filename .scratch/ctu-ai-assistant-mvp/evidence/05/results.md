@@ -1,6 +1,6 @@
 # Ticket 05 · CI lượt hỏi
 
-**done · Đạt 4/4 tiêu chí.** [Ticket và bốn tiêu chí gốc](../../issues/05-ci-luot-hoi.md#tiêu-chí-nghiệm-thu) · [Workflow](../../../../.github/workflows/ci.yml) · [Dependabot](../../../../.github/dependabot.yml)
+**done · Đạt 4/4 tiêu chí.** [Ticket và bốn tiêu chí gốc](https://github.com/human6004/ctu-ai-assistant/blob/556ae973096ecbb894726134d8b10b7446aecb0d/.scratch/ctu-ai-assistant-mvp/issues/05-ci-luot-hoi.md#tiêu-chí-nghiệm-thu) · [Workflow](../../../../.github/workflows/ci.yml) · [Dependabot](../../../../.github/dependabot.yml)
 
 ## Đầu vào và phạm vi
 
@@ -24,7 +24,7 @@ Dependabot hằng tuần    uv / npm / github-actions / docker
 
 ## Đối chiếu nghiệm thu
 
-Thứ tự theo [nguyên văn trong ticket](../../issues/05-ci-luot-hoi.md#tiêu-chí-nghiệm-thu). Kết quả local và GitHub được ghi riêng.
+Thứ tự theo [nguyên văn trong ticket](https://github.com/human6004/ctu-ai-assistant/blob/556ae973096ecbb894726134d8b10b7446aecb0d/.scratch/ctu-ai-assistant-mvp/issues/05-ci-luot-hoi.md#tiêu-chí-nghiệm-thu). Kết quả local và GitHub được ghi riêng.
 
 | TC | Triển khai | Kiểm thử | Bằng chứng cần đối chiếu |
 |---|---|---|---|
@@ -51,7 +51,7 @@ Windows, Python 3.12.10, uv 0.13.0, Node 24.15.0, npm 11.12.1, Docker Engine 29.
 
 ## Kiểm tra sau sửa
 
-- `uv sync --locked --python 3.12`, Ruff check và format, mypy 16 tệp đạt. [Quy trình chạy local](../../../../README.md) giữ nguyên các lệnh sinh hợp đồng của 02 và bộ API của 01, 02, 04.
+- `uv sync --locked --python 3.12`, Ruff check và format, mypy 16 tệp đạt. [Quy trình chạy local](https://github.com/human6004/ctu-ai-assistant/blob/556ae973096ecbb894726134d8b10b7446aecb0d/README.md) giữ nguyên các lệnh sinh hợp đồng của 02 và bộ API của 01, 02, 04.
 - `npm --prefix client ci --no-audit`, ESLint 0 cảnh báo, xuất OpenAPI từ FastAPI, sinh SDK, TypeScript strict và Vite đạt. Hai cảnh báo directive của lucide-react giống baseline. Node 19/19, không skip.
 - `uv export --locked --no-emit-project` giữ hash và phụ thuộc dev. pip-audit 2.10.1 với `--strict --disable-pip --require-hashes` và npm audit đều báo 0 lỗ hổng đã biết tại thời điểm chạy. Không tắt lỗi audit.
 - `uv run --locked pytest -v` đạt **103/103** trong 123,66 giây. Identity 18, hội thoại 50, import 19, image 16 (14 mẫu bị chặn và 2 target build thật). Không bỏ test. API và proxy build theo `docker build --quiet --target <target> -f deploy/Dockerfile .`, không gắn tag phát hành.
