@@ -1345,6 +1345,12 @@ export function ChatRecents({
   );
 }
 
+export function sourceLabel(controller: ChatController) {
+  return controller.lines.some(line => line.citations?.length)
+    ? "Hội thoại có trích dẫn"
+    : "Chưa có trích dẫn";
+}
+
 export function ChatMain({ controller }: { controller: ChatController }) {
   const [feedback, setFeedback] = useState<FeedbackSelection>();
   const composingRef = useRef(false);
@@ -1381,7 +1387,7 @@ export function ChatMain({ controller }: { controller: ChatController }) {
   return (
     <div className="chat-shell">
       <div className="chat-source-mobile">
-        <span className="source"><span />Chưa kết nối nguồn văn bản</span>
+        <span className="source">{sourceLabel(controller)}</span>
       </div>
       <div className={empty ? "chat-body welcome" : "chat-body"}>
         {loading ? (
@@ -1443,7 +1449,7 @@ export function ChatMain({ controller }: { controller: ChatController }) {
                     <ContactGuidance guidance={line.contact_guidance} citations={line.citations} />
                   )}
                   {line.role === "assistant" && !!line.citations?.length && (
-                    <CitationCards citations={line.citations} asOf={line.as_of} releaseId={line.release_id} />
+                    <CitationCards sessionId={controller.sessionId} runId={line.run_id} citations={line.citations} asOf={line.as_of} releaseId={line.release_id} />
                   )}
                   {controller.observedId === line.run_id && line.execution === "running" && isLastOfRun &&
                     <small>Đang theo dõi lượt này.</small>}

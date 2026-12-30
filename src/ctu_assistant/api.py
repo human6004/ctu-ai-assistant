@@ -27,13 +27,16 @@ from starlette.exceptions import HTTPException
 from starlette.middleware.base import RequestResponseEndpoint
 from starlette.middleware.cors import CORSMiddleware
 
+from ctu_assistant import endpoints, registry
 from ctu_assistant.ai import long_term, memory
 from ctu_assistant.ai.retrieval import BudgetConfig, RetrievalConfig
 from ctu_assistant.ai.runtime import DEFAULT_MODEL_TIMEOUT, Runtime
 from ctu_assistant.backend import accounts, conversations, identity, operations, releases
 from ctu_assistant.backend.events import DEFAULT_HEARTBEAT_SECONDS, Problem
 from ctu_assistant.backend.limits import Limits
-from ctu_assistant.models import ChatModelPort, EmbeddingPort, RerankerPort
+from ctu_assistant.graph.control import credentials
+from ctu_assistant.graph.queries import prepare_exact
+from ctu_assistant.models import ChatModelPort, EmbeddingPort, RerankerPort, ToolModel
 
 logger = logging.getLogger("ctu.requests")
 API_PREFIX = "/api/v1"
@@ -111,6 +114,8 @@ def create_app(
     message_key: bytes,
     session_key: bytes,
     origin: str = "https://localhost:8443",
+    source_root: Path | None = None,
+    automatic_memory: bool = False,
     model: ChatModelPort | None = None,
     embeddings: EmbeddingPort | None = None,
     graphs: Mapping[str, Driver] | None = None,
@@ -143,6 +148,15 @@ def create_app(
         raise ValueError("Thời gian chờ làm rõ không hợp lệ.")
     tz = ZoneInfo(timezone)
 
+    def warm_active(pool: identity.Pool, drivers: Mapping[str, Driver]) -> None:
+        try:
+            with pool.connection() as db:
+                row = registry.pin(db)
+            if row and (driver := drivers.get(row["target"])):
+                prepare_exact(driver, str(row["release_id"]), date.today().isoformat())
+        except Exception:  # noqa: BLE001 - optional planning must never take down the API.
+            logger.warning("Could not prepare direct citation queries")
+
     async def reconcile_graphs(pool: identity.Pool) -> None:
         # Covers worker failures and readers interrupted by an API restart.
         while True:
@@ -169,7 +183,7 @@ def create_app(
                     configured: dict[str, Driver] = {}
                     for color in ("blue", "green"):
                         uri = os.environ.get(f"CTU_{color.upper()}_URI")
-                        cred = os.environ.get(f"CTU_{color.upper()}_PASSWORD")
+                        cred = credentials(color)
                         if uri and cred:
                             configured[f"neo4j-{color}"] = owned_graphs.enter_context(
                                 GraphDatabase.driver(
@@ -197,10 +211,14 @@ def create_app(
                             model_timeout=model_timeout,
                             checkpointer=checkpointer,
                             memories=app.state.memories
-                            if getattr(model, "is_local", False) is True
+                            if automatic_memory and getattr(model, "is_local", False) is True
                             else None,
                             read_turn=lambda run, prior: conversations.read_turn(
-                                pool, app.state.cipher, run, prior
+                                pool,
+                                app.state.cipher,
+                                run,
+                                prior,
+                                include_units=isinstance(model, ToolModel),
                             ),
                         ),
                         tasks,
@@ -213,9 +231,12 @@ def create_app(
                     )
                     # Recover unexpired waiting clarifications BEFORE background cleanup or requests.
                     await app.state.runs.recover_waiting()
+                    if resolved_graphs and os.getenv("CTU_GRAPH_ALWAYS_ON") == "1":
+                        tasks.create_task(asyncio.to_thread(warm_active, pool, resolved_graphs))
                     cleanup = (
                         tasks.create_task(reconcile_graphs(pool))
                         if os.getenv("CTU_GRAPH_CONTROL")
+                        and os.getenv("CTU_GRAPH_ALWAYS_ON") != "1"
                         else None
                     )
                     try:
@@ -247,6 +268,7 @@ def create_app(
         ],
         expose_headers=["Retry-After", "X-Request-ID", "X-Next-Cursor"],
     )
+    app.state.source_root = source_root
     app.state.limits = limits or Limits()
     app.state.session_key = session_key
     app.state.cipher = AESGCM(message_key)
@@ -310,16 +332,20 @@ def create_app(
 def from_env(
     *,
     model: ChatModelPort | None = None,
+    automatic_memory: bool = False,
     embeddings: EmbeddingPort | None = None,
     graphs: Mapping[str, Driver] | None = None,
 ) -> FastAPI:
+    logging.getLogger("neo4j.notifications").setLevel(logging.ERROR)
     logger.addHandler(logging.StreamHandler())
     logger.setLevel(logging.INFO)
     password = Path("/run/secrets/api_password").read_text().strip()
     return create_app(
         make_conninfo(host="postgres", dbname="ctu", user="ctu_api", password=password),
-        model=model,
-        embeddings=embeddings,
+        source_root=Path("/var/lib/ctu-files"),
+        model=model or endpoints.chat(),
+        automatic_memory=automatic_memory,
+        embeddings=embeddings or endpoints.embeddings(),
         graphs=graphs,
         origin=os.environ["WEB_ORIGIN"],
         concurrency=int(os.environ.get("RUN_CONCURRENCY", "1")),

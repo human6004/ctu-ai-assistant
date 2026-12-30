@@ -10,8 +10,10 @@ from uuid import uuid4
 import psycopg
 import pytest
 from api import test_direct_citation as trial
+from fakes.models import ScriptedChatModel
 from fastapi.testclient import TestClient
 from fixtures import builder
+from fixtures.builder import make_client, parse_sse, stage_and_verify
 from neo4j import Driver
 from testcontainers.community.neo4j import Neo4jContainer
 
@@ -22,9 +24,7 @@ active_release = trial.active_release
 
 @pytest.fixture(scope="module")
 def client(owner: str) -> Iterator[TestClient]:
-    with trial.make_client(
-        owner, model=trial.ScriptedChatModel(), embeddings=None, graphs=None
-    ) as web:
+    with make_client(owner, model=ScriptedChatModel(), embeddings=None, graphs=None) as web:
         yield web
 
 
@@ -89,7 +89,7 @@ def ask(web: TestClient, cid: str, question: str) -> str:
     )
     assert sent.status_code == 202
     run_id = str(sent.json()["run_id"])
-    assert trial.parse_sse(web.get(f"runs/{run_id}/events").text)[-1]["event"] == "run.completed"
+    assert parse_sse(web.get(f"runs/{run_id}/events").text)[-1]["event"] == "run.completed"
     return run_id
 
 
@@ -168,8 +168,8 @@ def test_answer_and_original_citations_survive_release_switch_without_inference(
 ) -> None:
     dsn, _, drivers = infra
     original, versions, root = active_release
-    model, embedder = trial.ScriptedChatModel(), trial.SemanticEmbeddings()
-    with trial.make_client(dsn, model=model, embeddings=embedder, graphs=drivers) as web:
+    model, embedder = ScriptedChatModel(), trial.SemanticEmbeddings()
+    with make_client(dsn, model=model, embeddings=embedder, graphs=drivers) as web:
         builder.login(web, "USER")
         _, events, saved = trial.ask_and_read(
             web, "Cho tôi xem Khoản 2 Điều 5 của văn bản 01/2026/QĐ-ĐHCT"
@@ -188,7 +188,7 @@ def test_answer_and_original_citations_survive_release_switch_without_inference(
         assert datetime.fromisoformat(answer["release_activated_at"]) <= datetime.fromisoformat(
             answer["created_at"]
         )
-        new = trial.stage_and_verify(
+        new = stage_and_verify(
             dsn, web, root, drivers, embedder, trial.build_staging_only_snapshot(root)
         )
         assert new != original

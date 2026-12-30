@@ -243,43 +243,62 @@ def test_verified_capabilities_are_saved_before_completion(web: http.Client) -> 
 
 
 @pytest.mark.parametrize(
-    ("question", "status", "reason"),
+    ("status", "reason", "questions"),
     [
-        ("Xin chào!", "ANSWERED", None),
-        ("Xin chào bạn nhé!", "ANSWERED", None),
-        ("Trợ lý có thể giúp gì cho tôi?", "ANSWERED", None),
-        ("Trợ lý có thể giúp gì hôm nay?", "ANSWERED", None),
-        ("Bạn có thể giúp tôi những gì?", "ANSWERED", None),
-        ("Trợ lý làm được gì?", "ANSWERED", None),
-        ("Xin chào, tôi được nghỉ phép bao nhiêu ngày?", "UNAVAILABLE", "source_unavailable"),
-        ("Điều 2 quy định gì?", "UNAVAILABLE", "source_unavailable"),
-        ("Bạn có thể làm gì? Trích quy định về lương", "UNAVAILABLE", "source_unavailable"),
-        ("Thời tiết Cần Thơ hôm nay thế nào?", "ABSTAINED", "out_of_scope"),
-        ("Hãy viết một bài thơ", "ABSTAINED", "out_of_scope"),
-        ("Hôm nay thời tiết thế nào?", "ABSTAINED", "out_of_scope"),
-        ("Cho tôi hỏi thời tiết hôm nay", "ABSTAINED", "out_of_scope"),
-        ("Xin lỗi, bạn ơi giá vàng hôm nay bao nhiêu?", "ABSTAINED", "out_of_scope"),
-        ("Nhờ trợ lý viết một bài thơ về mùa thu", "ABSTAINED", "out_of_scope"),
+        (
+            "ANSWERED",
+            None,
+            [
+                "Xin chào!",
+                "Xin chào bạn nhé!",
+                "Trợ lý có thể giúp gì cho tôi?",
+                "Trợ lý có thể giúp gì hôm nay?",
+                "Bạn có thể giúp tôi những gì?",
+                "Trợ lý làm được gì?",
+            ],
+        ),
+        (
+            "UNAVAILABLE",
+            "source_unavailable",
+            [
+                "Xin chào, tôi được nghỉ phép bao nhiêu ngày?",
+                "Điều 2 quy định gì?",
+                "Bạn có thể làm gì? Trích quy định về lương",
+            ],
+        ),
+        (
+            "ABSTAINED",
+            "out_of_scope",
+            [
+                "Thời tiết Cần Thơ hôm nay thế nào?",
+                "Hãy viết một bài thơ",
+                "Hôm nay thời tiết thế nào?",
+                "Cho tôi hỏi thời tiết hôm nay",
+                "Xin lỗi, bạn ơi giá vàng hôm nay bao nhiêu?",
+                "Nhờ trợ lý viết một bài thơ về mùa thu",
+            ],
+        ),
     ],
 )
 def test_only_meta_questions_are_answered_without_sources(
-    web: http.Client, question: str, status: str, reason: str | None
+    web: http.Client, status: str, reason: str | None, questions: list[str]
 ) -> None:
-    cid = create(web)
-    stream = events(web, ask(web, cid, question).json()["run_id"])
-    assert stream[-1]["status"] == status
-    assert stream[-1]["abstain_reason"] == reason
-    stages = [e["stage"] for e in stream if e["event"] == "progress"]
-    if status == "ANSWERED":
-        assert stages == ["understanding", "generating", "verifying"]
-    else:
-        assert stages == ["understanding"]
-    answer = web.get(f"conversations/{cid}/messages").json()[1]
-    assert answer["status"] == status and answer["abstain_reason"] == reason
-    assert answer["release_id"] is None and answer["text"]
-    if status != "ANSWERED":
-        assert "script-v1" != answer["model_profile"]
-        assert "không có quy định" not in answer["text"].lower()
+    for question in questions:
+        cid = create(web)
+        stream = events(web, ask(web, cid, question).json()["run_id"])
+        assert stream[-1]["status"] == status, question
+        assert stream[-1]["abstain_reason"] == reason
+        stages = [e["stage"] for e in stream if e["event"] == "progress"]
+        if status == "ANSWERED":
+            assert stages == ["understanding", "generating", "verifying"]
+        else:
+            assert stages == ["understanding"]
+        answer = web.get(f"conversations/{cid}/messages").json()[1]
+        assert answer["status"] == status and answer["abstain_reason"] == reason
+        assert answer["release_id"] is None and answer["text"]
+        if status != "ANSWERED":
+            assert "script-v1" != answer["model_profile"]
+            assert "không có quy định" not in answer["text"].lower()
 
 
 @pytest.mark.parametrize(

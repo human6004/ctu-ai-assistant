@@ -18,6 +18,7 @@ DECLARE
 BEGIN
     SELECT * INTO candidate FROM app.build_jobs WHERE release_id=release;
     IF NOT FOUND OR candidate.state <> (CASE WHEN rollback_requested THEN 'Retired' ELSE 'Approved' END)
+       OR NOT app.release_checked(candidate.staging->'verification'->'questions')
        OR NOT EXISTS (SELECT FROM app.users WHERE id=actor AND role='ADMIN' AND NOT locked)
        OR NOT pg_try_advisory_xact_lock(707,hashtext(candidate.target)) THEN
         RETURN NULL;

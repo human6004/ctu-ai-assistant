@@ -12,7 +12,7 @@ from uuid import UUID, uuid4
 
 import psycopg
 import pytest
-from fakes.embedding import Embeddings
+from fakes.models import Embeddings
 from fastapi.testclient import TestClient
 from fixtures.builder import login, prepare, record, worker_dsn
 from fixtures.intake import decode
@@ -1291,7 +1291,7 @@ def test_verify_questions(owner: str, graph: Driver, tmp_path: Path, complete: b
         if complete or name == "version":
             assert check["status"] == "passed" and check["fragment"] and check["as_of"], name
         else:
-            assert check == {"status": "unchecked", "reason": "missing_data"}, name
+            assert check == {"status": "not_applicable", "reason": "missing_data"}, name
     if not complete:
         assert checks["version"]["creator"] == "TEST/1"
 
@@ -1404,6 +1404,26 @@ def test_verify_descriptor_must_match_job(owner: str, graph: Driver, tmp_path: P
     assert row["state"] == "Failed" and row["report"]["errors"][0]["code"] == "plan_changed"
 
 
+def test_unchecked_release_is_not_approvable(
+    owner: str, graph: Driver, tmp_path: Path, web: TestClient
+) -> None:
+    job = readback(owner, graph, tmp_path, document(tmp_path, 1, "Văn bản thử."))
+    assert worker.verify_release(worker_dsn(owner), tmp_path, decode, job, {"neo4j-green": graph})
+    actor = login(web)
+    with psycopg.connect(owner) as db:
+        db.execute(
+            """UPDATE app.build_jobs SET staging=jsonb_set(staging,
+            '{verification,questions,version,status}', '"unchecked"') WHERE job_id=%s""",
+            (job,),
+        )
+    release = result(owner, job)["release_id"]
+    assert web.post(f"releases/{release}/approve").status_code == 409
+    with psycopg.connect(owner) as db:
+        assert db.execute("SELECT app.approve_release(%s,%s)", (release, actor)).fetchone() == (
+            None,
+        )
+
+
 def test_approval_is_atomic(owner: str, graph: Driver, tmp_path: Path, web: TestClient) -> None:
     job = readback(owner, graph, tmp_path, document(tmp_path, 1, "Hồ sơ."))
     dsn = worker_dsn(owner)
@@ -1506,3 +1526,17 @@ def test_verify_basis_requires_correct_validity(owner: str, graph: Driver, tmp_p
     row = result(owner, job)
     assert row["state"] == "Failed"
     assert row["staging"]["verification"]["questions"]["bases"]["status"] == "failed"
+
+
+def test_required_check_cannot_be_skipped(monkeypatch: pytest.MonkeyPatch) -> None:
+    from typing import cast
+
+    from ctu_assistant.builder import verify
+    from ctu_assistant.graph.queries import QUERIES
+
+    monkeypatch.setattr(verify, "read", lambda *a, **kw: [])
+    checks = verify.questions(cast(Driver, object()), GraphPlan())
+    assert checks["version"]["status"] == "failed"
+    assert checks["comparison"]["status"] == "not_applicable"
+    monkeypatch.delitem(QUERIES, "version")
+    assert verify.questions(cast(Driver, object()), GraphPlan())["version"]["status"] == "failed"

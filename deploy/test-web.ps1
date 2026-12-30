@@ -1,9 +1,10 @@
 # Run in a dedicated PowerShell process, with a fresh database and a disposable ADMIN.
+param([switch]$Production)
 $ErrorActionPreference = 'Stop'
 $run = 'check-' + [guid]::NewGuid().ToString('N')
 $env:COMPOSE_PROJECT_NAME = "ctu01-$run"
 $env:CTU_PORT = '9443'
-$env:VITE_UI_PREVIEW = '1'
+$env:VITE_UI_PREVIEW = if ($Production) { '0' } else { '1' }
 $env:CTU_SECRET_DIR = "../.secrets/$run"
 $env:ADMIN_EMAIL = 'admin@example.org'
 # Four browser suites share one loopback IP, including repeated reloads in Ticket 52.
@@ -16,10 +17,14 @@ $env:LOCK_SECONDS = '300'
 $compose = Join-Path $PSScriptRoot 'compose.yaml'
 try {
     & (Join-Path $PSScriptRoot 'start.ps1')
-    # Exercise the real API with the controllable inference port only in this disposable stack.
-    docker compose -f $compose -f (Join-Path $PSScriptRoot '../tests/fakes/compose.yaml') up --detach --wait
-    if ($LASTEXITCODE -ne 0) { throw 'Test adapter failed.' }
-    npm.cmd --prefix (Join-Path $PSScriptRoot '../client') test
+    $client = Join-Path $PSScriptRoot '../client'
+    if ($Production) {
+        npm.cmd --prefix $client test -- accounts29.spec.ts audit38.spec.ts production04.spec.ts shell.spec.ts
+    } else {
+        docker compose -f $compose -f (Join-Path $PSScriptRoot '../tests/fakes/compose.yaml') up --detach --wait
+        if ($LASTEXITCODE -ne 0) { throw 'Test adapter failed.' }
+        npm.cmd --prefix $client test -- '.*\.spec\.ts$'
+    }
     if ($LASTEXITCODE -ne 0) { throw 'Playwright failed.' }
 } finally {
     docker compose -f $compose down --volumes
@@ -30,5 +35,6 @@ try {
         if (Test-Path -LiteralPath $file) { Remove-Item -LiteralPath $file }
     }
     if (Test-Path -LiteralPath $secrets) { Remove-Item -LiteralPath $secrets }
-    docker image rm "ctu01-${run}-api" "ctu01-${run}-proxy"
+    docker image rm "ctu01-$run-api" "ctu01-$run-proxy"
+    if ($LASTEXITCODE -ne 0) { throw 'Could not remove the test images.' }
 }

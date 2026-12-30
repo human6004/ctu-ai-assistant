@@ -176,7 +176,7 @@ def stop_idle(
             if registry.expire_clarifications(db):
                 db.commit()
             target = registry.idle_target(db, release_id)
-            if target:
+            if target and os.getenv("CTU_GRAPH_ALWAYS_ON") != "1":
                 control(target["target"], "stop", target["database_id"])
     except (HTTPException, Error):
         logging.getLogger("ctu.requests").error(

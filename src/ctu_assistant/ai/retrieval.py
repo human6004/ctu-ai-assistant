@@ -17,6 +17,7 @@ from neo4j import Driver
 from neo4j.exceptions import DriverError, Neo4jError
 from pydantic import BaseModel, ConfigDict, Field
 
+from ctu_assistant.endpoints import Embeddings
 from ctu_assistant.graph import queries
 from ctu_assistant.models import EmbeddingPort, RerankerPort
 
@@ -372,6 +373,7 @@ class HybridSearchResult:
     clarify_evidences: list[EvidenceItem] = field(default_factory=list)
     clarify_units: tuple[ApplicabilityUnitInput, ...] = ()
     org_aliases: tuple[tuple[str, str], ...] = ()
+    direct_units: frozenset[str] = frozenset()
 
 
 def valid_vector(vector: object, dimension: int) -> bool:
@@ -1424,8 +1426,16 @@ class Retriever:
             ) as exc:
                 raise SourceUnavailableError("graph_query_failed") from exc
 
+    def can_embed(self, release: GraphRelease) -> bool:
+        port = self.embeddings
+        return (
+            port is not None
+            and port.profile == release.embedding
+            and (not isinstance(port, Embeddings) or port.allowed(release.release_id))
+        )
+
     async def _embed_query(self, release: GraphRelease, query: str, budget: Budget) -> list[float]:
-        if self.embeddings is None or self.embeddings.profile != release.embedding:
+        if self.embeddings is None or not self.can_embed(release):
             raise SourceUnavailableError("embedding_unavailable_or_mismatch")
         async with budget.semaphore:
             budget.consume_tool()
@@ -1433,7 +1443,12 @@ class Retriever:
             timeout = min(10.0, remaining)
             try:
                 async with asyncio.timeout(timeout):
-                    vectors = await asyncio.to_thread(self.embeddings.embed, [query])
+                    if isinstance(self.embeddings, Embeddings):
+                        vectors = await asyncio.to_thread(
+                            self.embeddings.embed, [query], release_id=release.release_id
+                        )
+                    else:
+                        vectors = await asyncio.to_thread(self.embeddings.embed, [query])
             except asyncio.CancelledError:
                 raise
             except TimeoutError as exc:
@@ -1646,6 +1661,9 @@ class Retriever:
         user_context: UserContext | None = None,
         state_facts: Sequence[SourcedFact] = (),
         excluded_state_facts: Sequence[tuple[str, str]] = (),
+        channel: str | None = None,
+        seed: str | None = None,
+        prior_units: Sequence[str] = (),
     ) -> HybridSearchResult:
         """4-channel retrieval (Exact, Vector, Full-text, 1-step Traversal) -> RRF -> readback at as_of."""
         per_channel = budget.max_candidates_per_channel
@@ -1715,9 +1733,14 @@ class Retriever:
                 for r in rows
             ]
 
-        exact_scored, vector_scored, fulltext_scored = await asyncio.gather(
-            run_exact(), run_vector(), run_fulltext()
-        )
+        if channel is None:
+            exact_scored, vector_scored, fulltext_scored = await asyncio.gather(
+                run_exact(), run_vector(), run_fulltext()
+            )
+        else:
+            exact_scored = await run_exact() if channel == "exact" else []
+            vector_scored = await run_vector() if channel == "vector" else []
+            fulltext_scored = await run_fulltext() if channel == "fulltext" else []
         exact_hits = [(u, v) for u, v, _ in exact_scored]
         vector_hits = [(u, v) for u, v, _ in vector_scored]
         fulltext_hits = [(u, v) for u, v, _ in fulltext_scored]
@@ -1733,12 +1756,14 @@ class Retriever:
             )
 
         # Seed 1-step allowlisted graph traversal from strong matches (never low-score tail noise).
-        initial_fused = fuse_rrf(
-            {"exact": exact_hits, "vector": vector_hits, "fulltext": fulltext_hits},
-            k=self.config.rrf_k,
-            top_k=per_channel,
-        )
-        seed_units = [uid for uid in initial_fused if uid in strong_units] or initial_fused[:1]
+        seed_units = [seed] if channel == "traversal" and seed else []
+        if channel is None:
+            initial_fused = fuse_rrf(
+                {"exact": exact_hits, "vector": vector_hits, "fulltext": fulltext_hits},
+                k=self.config.rrf_k,
+                top_k=per_channel,
+            )
+            seed_units = [uid for uid in initial_fused if uid in strong_units] or initial_fused[:1]
         traversal_hits: list[tuple[str, str]] = []
         if seed_units and self.config.traversal_relations:
             budget.check_graph_depth(1)
@@ -1764,10 +1789,18 @@ class Retriever:
             "traversal": traversal_hits,
         }
         fused_limit = top_k if top_k is not None else self.config.rrf_top_k
-        fused = fuse_rrf(ranked_lists, k=self.config.rrf_k, top_k=fused_limit)
+        fused = (
+            list(dict.fromkeys(uid for uid, _ in ranked_lists[channel]))[:fused_limit]
+            if channel
+            else fuse_rrf(ranked_lists, k=self.config.rrf_k, top_k=fused_limit)
+        )
         matched_versions = _matched_versions_by_unit(exact_hits, fulltext_hits, vector_hits)
         if not strong_units and fused:
             strong_units.add(fused[0])
+        # Re-evaluate scope and conflicts across searches, as for targeted retrieval.
+        if prior_units and fused:
+            fused = list(dict.fromkeys([*prior_units, *fused]))
+            strong_units.update(prior_units)
         return await self._resolve_candidates(
             release,
             args,
@@ -1852,6 +1885,7 @@ class Retriever:
             )
             return HybridSearchResult(
                 evidences=evidences,
+                direct_units=frozenset(matched_versions),
                 external_refs=external_refs,
                 channels_used=channels_used,
                 candidates_by_channel=candidates_by_channel,
@@ -1891,7 +1925,7 @@ class Retriever:
             if first_topic:
                 relevant_topics = [first_topic]
 
-        if relevant_topics and budget.tool_calls + 2 <= budget.max_tool_calls:
+        if relevant_topics:
             sibling_ids = await self._read(
                 budget,
                 lambda timeout: queries.read_topic_siblings(
@@ -2186,6 +2220,7 @@ class Retriever:
         )
         return HybridSearchResult(
             evidences=ordered_evidences,
+            direct_units=frozenset(matched_versions),
             external_refs=external_refs,
             channels_used=channels_used,
             candidates_by_channel=candidates_by_channel,

@@ -13,7 +13,9 @@ from datetime import date
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
+from pydantic.json_schema import SkipJsonSchema
 
+from ctu_assistant.files import unique_fields
 from ctu_assistant.models import ChatMessage, ChatModelPort
 
 from .planning import extract_document_numbers
@@ -98,6 +100,7 @@ VERIFIER_SYSTEM = (
     "kiểm đúng đối tượng, đơn vị, hiệu lực, điều kiện và mọi ngoại lệ, kể cả khi số liệu khớp. "
     "chỉ đánh dấu SUPPORTED nếu nguyên văn thực sự khẳng định đúng nội dung nhận định "
     "(không đảo nghĩa, không đổi nghĩa vụ thành miễn trừ, không suy diễn ngoài căn cứ). "
+    "Nếu có question, loại nhận định không trả lời ý nào trong câu hỏi dù chép đúng nguồn. "
     "Chỉ trả về JSON hợp lệ đúng schema."
 )
 
@@ -162,7 +165,7 @@ class ClaimVerdict(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
     claim_id: str = Field(min_length=1, max_length=32)
     support_status: SupportStatus
-    reason: str = ""
+    reason: SkipJsonSchema[str] = ""
 
 
 class VerificationReport(BaseModel):
@@ -229,7 +232,7 @@ def missing_topic(intents: Sequence[str]) -> str | None:
     return ", ".join(labels[i] for i in intents if i in labels) or None
 
 
-def missing_part(claim: DraftClaim) -> str:
+def missing_part(claim: DraftClaim | Claim) -> str:
     """Use only system labels. Never quote a rejected statement or model gap."""
     text = _norm(claim.text).casefold()
     if CONTACT_CLAIM.search(text):
@@ -727,10 +730,12 @@ async def _run_semantic_verifier(
     model: ChatModelPort | None,
     budget: Budget,
     model_timeout: float,
+    question: str | None,
 ) -> dict[str, ClaimVerdict]:
     if model is None:
         raise VerifierUnavailableError("missing_verifier_model")
     payload = {
+        **({"question": question} if question else {}),
         "claims": [
             {
                 "claim_id": c.claim_id,
@@ -746,7 +751,7 @@ async def _run_semantic_verifier(
                 ],
             }
             for c in claims
-        ]
+        ],
     }
     schema = VerificationReport.model_json_schema()
     messages = (
@@ -763,10 +768,8 @@ async def _run_semantic_verifier(
             remaining = budget.remaining_seconds()
             async with asyncio.timeout(min(model_timeout, remaining)):
                 raw = await model.structured("verifier", messages, schema, max_tokens=out_tokens)
-            report = (
-                VerificationReport.model_validate_json(raw)
-                if isinstance(raw, str)
-                else VerificationReport.model_validate(raw)
+            report = VerificationReport.model_validate(
+                json.loads(raw, object_pairs_hook=unique_fields) if isinstance(raw, str) else raw
             )
             by_id = {v.claim_id: v for v in report.verdicts}
             if len(by_id) != len(report.verdicts) or by_id.keys() != {c.claim_id for c in claims}:
@@ -786,7 +789,7 @@ async def _run_semantic_verifier(
             if exc.reason == "max_context_tokens":
                 raise VerifierUnavailableError("verifier_context_exceeded") from exc
             raise
-        except ValidationError as exc:
+        except ValueError as exc:
             if attempt == 1:
                 raise VerifierUnavailableError("invalid_verifier_schema") from exc
         except Exception as exc:
@@ -799,7 +802,7 @@ def needs_guidance(
 ) -> bool:
     if status in ("PARTIAL", "ABSTAINED"):
         return reason not in ("out_of_scope", "needs_planner")
-    if status != "ANSWERED":
+    if status != "ANSWERED" and reason != "model_unavailable":
         return False
     return any(
         re.search(
@@ -941,6 +944,7 @@ async def verify_draft(
     conflicting_version_ids: frozenset[str] = frozenset(),
     resolution: RegulationResolution | None = None,
     fallback: VerifiedResult | None = None,
+    question: str | None = None,
 ) -> VerifiedResult:
     """Run H1 full verification on all asserted claims: read-back, validity, applicability, numbers/dates, semantic support."""
     if not draft.claims:
@@ -1119,7 +1123,12 @@ async def verify_draft(
         statuses: dict[str, SupportStatus] = {cid: "SUPPORTED" for cid in claim_ids}
     else:
         verdicts = await _run_semantic_verifier(
-            eligible, readback, model=model, budget=budget, model_timeout=model_timeout
+            eligible,
+            readback,
+            model=model,
+            budget=budget,
+            model_timeout=model_timeout,
+            question=question,
         )
         statuses = {key: verdict.support_status for key, verdict in verdicts.items()}
 

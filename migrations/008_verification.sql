@@ -24,6 +24,18 @@ END $$;
 CREATE OR REPLACE TRIGGER guard_release BEFORE UPDATE ON app.build_jobs
     FOR EACH ROW WHEN (current_user='ctu_builder') EXECUTE FUNCTION app.guard_release();
 
+-- Validate the report in the same transaction as approval, activation or rollback.
+CREATE OR REPLACE FUNCTION app.release_checked(checks jsonb) RETURNS boolean
+LANGUAGE sql IMMUTABLE SET search_path=pg_catalog AS $$
+    SELECT CASE WHEN jsonb_typeof(checks) = 'object' THEN
+        coalesce(checks->'version'->>'status' = 'passed', false)
+        AND checks ?& ARRAY['version','effects','bases','application','responsibility',
+                             'comparison','transition','functions']
+        AND (SELECT count(*) = 8 AND bool_and(coalesce(value->>'status','') IN ('passed','not_applicable'))
+             FROM jsonb_each(checks))
+        ELSE false END
+$$;
+
 -- Conditional UPDATE serializes competing approvals. The API gets no general UPDATE.
 CREATE OR REPLACE FUNCTION app.approve_release(release uuid, actor uuid) RETURNS uuid
 LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog AS $$
@@ -31,6 +43,7 @@ LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog AS $$
     SET state='Approved',
         staging=staging || jsonb_build_object('approved_by',actor,'approved_at',clock_timestamp())
     WHERE release_id=release AND state='Verified'
+      AND app.release_checked(j.staging->'verification'->'questions')
       AND EXISTS (SELECT FROM app.users u WHERE u.id=actor AND NOT u.locked
                   AND u.role IN ('LEGAL_OFFICER','ADMIN'))
       -- Wait for an uncommitted reassignment instead of approving a target given away.

@@ -12,11 +12,19 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
-from ctu_assistant.models import ChatMessage, ChatModelPort
+from ctu_assistant.models import ChatMessage, ChatModelPort, ToolModel
 
 from .memory import History, context_call, summarize
 from .retrieval import Budget, BudgetExceededError
-from .rules import DATE_TOKEN, AsOfSource, resolve_as_of, target_clause, without_unrelated_dates
+from .rules import (
+    DATE_TOKEN,
+    NON_LEGAL_DATE_PHRASE,
+    NON_SUBMISSION_DATE,
+    AsOfSource,
+    resolve_as_of,
+    target_clause,
+    without_unrelated_dates,
+)
 
 
 class Rewrite(BaseModel):
@@ -71,6 +79,7 @@ type RoutePath = Literal[
     "out_of_scope",
     "no_source",
     "direct_lookup",
+    "agent",
     "direct_retrieval",
     "needs_planner",
     "model_unavailable",
@@ -89,9 +98,9 @@ OUT_OF_SCOPE = re.compile(
     r"|(?:viết|làm|sáng tác) (?:một )?(?:bài thơ|thơ|bài hát)"
     r"|(?:cách|công thức) nấu|kết quả bóng đá|kể (?:một )?truyện cười|giá vàng|viết code)\b"
 )
+DOCUMENT_KIND = r"(?:quy định|quy chế|(?:bộ )?luật|văn bản|nghị định|thông tư|quyết định)"
 LEGAL_TERM = re.compile(
-    r"\b(?:quy định|quy chế|điều|khoản|luật|thủ tục|hồ sơ|quy trình|công tác|"
-    r"văn bản|nghị định|thông tư|quyết định|ctu|đại học cần thơ)\b"
+    rf"\b(?:{DOCUMENT_KIND}|điều|khoản|thủ tục|hồ sơ|quy trình|công tác|ctu|đại học cần thơ)\b"
 )
 DOC_TOKEN = re.compile(r"(?<!\w)(?:[0-9A-Za-zÀ-ỹĐđ]+[/-]){1,4}[0-9A-Za-zÀ-ỹĐđ.]+")
 UNIT_ASC = re.compile(
@@ -129,6 +138,12 @@ EXPLICIT_AS_OF_PHRASE = re.compile(
     r"\b(?:tại|tính đến|tính tới|xét(?:\s+tại|\s+vào)?|"
     r"áp dụng(?:\s+tại|\s+vào|\s+từ)?|(?:có\s+)?hiệu lực(?:\s+tại|\s+vào)?|vào)"
     r"\s+(?:ngày\s+)?(" + DATE_TOKEN + r")",
+    re.IGNORECASE,
+)
+# A date qualifier can accompany a plain lookup even without a language model.
+LOOKUP_DATE = re.compile(
+    rf"(?:(?:có|được) )?(?:{NON_LEGAL_DATE_PHRASE.pattern})"
+    rf"|(?:cho )?(?:(?:hồ sơ|đề cương) )?(?:{NON_SUBMISSION_DATE.pattern}|{EVENT_DATE_PHRASE.pattern})",
     re.IGNORECASE,
 )
 CURRENT_DAY_CUE = re.compile(r"\b(?:hiện nay|hiện tại|hôm nay)\b", re.IGNORECASE)
@@ -178,6 +193,7 @@ class RouteDecision:
     classification: RouteClassification
     source: Literal["rules", "llm"]
     unit_labels: tuple[str, ...] = ()
+    document_title: str | None = None
 
 
 def normalize_text(raw: str) -> str:
@@ -215,14 +231,18 @@ class ExtractedDates:
     invalid_filing: bool = False
 
 
-def extract_temporal_dates(text: str, *, question_date: date | None = None) -> ExtractedDates:
-    """Extract explicit applicability date and event/submission date; ignore non-legal dates."""
-    normalized = re.sub(
+def _normalize_dates(text: str) -> str:
+    return re.sub(
         r"\b(\d{1,2}) tháng (\d{1,2}) năm (\d{4})\b",
         r"\1/\2/\3",
         normalize_text(text),
         flags=re.IGNORECASE,
     )
+
+
+def extract_temporal_dates(text: str, *, question_date: date | None = None) -> ExtractedDates:
+    """Extract explicit applicability date and event/submission date; ignore non-legal dates."""
+    normalized = _normalize_dates(text)
     cleaned = normalize_text(without_unrelated_dates(normalized))
 
     # Only personal events are scoped to the subject. A cutoff can precede “hỏi hộ”.
@@ -466,6 +486,24 @@ def _merge_slots(primary: QuestionSlots, fallback: QuestionSlots) -> QuestionSlo
     )
 
 
+def _direct_lookup(rule_slots: QuestionSlots, title: str | None = None) -> RouteDecision:
+    labels = build_unit_labels(
+        rule_slots.article, rule_slots.clause, rule_slots.point, rule_slots.unit_ref
+    )
+    return RouteDecision(
+        path="direct_lookup",
+        classification=RouteClassification(
+            intents=["exact_quote"],
+            complexity="simple",
+            out_of_scope=False,
+            slots=rule_slots,
+        ),
+        source="rules",
+        unit_labels=labels,
+        document_title=title,
+    )
+
+
 async def route_question(
     question: str,
     *,
@@ -486,7 +524,11 @@ async def route_question(
             ),
             source="rules",
         )
-    if OUT_OF_SCOPE.search(lowered) and not LEGAL_TERM.search(lowered):
+    if (
+        not (has_release and isinstance(model, ToolModel))
+        and OUT_OF_SCOPE.search(lowered)
+        and not LEGAL_TERM.search(lowered)
+    ):
         return RouteDecision(
             path="out_of_scope",
             classification=RouteClassification(intents=[], complexity="simple", out_of_scope=True),
@@ -516,27 +558,53 @@ async def route_question(
         multi_cue = True
     conditional = re.search(r"\b(?:áp dụng cho|đủ điều kiện|có được|trường hợp)\b", lowered)
     responsibility = asks_responsibility(normalized)
-    if (
+    direct = (
         not multi_cue
         and not conditional
         and not responsibility
         and rule_slots.document_number
         and rule_slots.article
-    ):
-        labels = build_unit_labels(
-            rule_slots.article, rule_slots.clause, rule_slots.point, rule_slots.unit_ref
+    )
+    if direct and (ref := rule_slots.unit_ref) and (number := rule_slots.document_number):
+        # Only a standalone reference or quotation request can skip interpretation.
+        text = _normalize_dates(lowered)
+        multi_cue = len(EXPLICIT_AS_OF_PHRASE.findall(LOOKUP_DATE.sub(" ", text))) > 1
+        prefix = EXPLICIT_AS_OF_PHRASE.match(text)
+        if prefix:
+            text = text[prefix.end() :].lstrip(" ,")
+        citation = re.fullmatch(
+            rf"(?:trích nguyên văn |trích |xem |cho tôi xem )?{re.escape(ref)} "
+            rf"(?:của )?(?:(?P<title>{DOCUMENT_KIND}\b[^\d,;?!()]*?) )?"
+            rf"(?:số )?(?:\({re.escape(number)}\)|{re.escape(number)})(?: ngày {DATE_TOKEN})?"
+            r"(?P<tail>(?:[ ,].*)?)",
+            text,
+            re.IGNORECASE,
         )
+        if citation and not multi_cue:
+            # Consume whole filing/issue phrases before interpreting a standalone cutoff.
+            tail = citation["tail"]
+            if model is None:
+                tail = LOOKUP_DATE.sub(" ", tail)
+            tail = tail.strip(" ,")
+            if not tail or (not prefix and EXPLICIT_AS_OF_PHRASE.fullmatch(tail)):
+                title = citation["title"]
+                if title and re.fullmatch(DOCUMENT_KIND, title):
+                    title = None
+                return _direct_lookup(rule_slots, title)
+    if isinstance(model, ToolModel) and not invalid_date:
         return RouteDecision(
-            path="direct_lookup",
+            path="agent",
             classification=RouteClassification(
-                intents=["exact_quote"],
+                intents=["lookup_content"],
                 complexity="simple",
                 out_of_scope=False,
                 slots=rule_slots,
             ),
             source="rules",
-            unit_labels=labels,
         )
+
+    if direct and not multi_cue and model is not None:
+        return _direct_lookup(rule_slots)
 
     # 4. Clear multi-part/comparison questions by rule never get squeezed into a short answer.
     if multi_cue:

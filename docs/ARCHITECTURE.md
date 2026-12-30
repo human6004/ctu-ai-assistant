@@ -10,24 +10,24 @@ Web và Android dùng chung một API. Trong API, Backend quản lý quyền và
 
 PostgreSQL đã lưu tài khoản, hội thoại, trạng thái lượt, checkpoint, nhật ký và thông tin bản phát hành. Kho biên tập nội dung đã duyệt vẫn cần xây dựng.
 
-[Worker](../src/ctu_assistant/worker.py) đã có hàm nhận việc, dựng và xác minh. [Kiểm thử tích hợp](../tests/api/test_direct_citation.py) cung cấp bộ đọc snapshot, hai đích Neo4j và các mô hình giả. Chưa có dịch vụ tự chạy đầy đủ chuỗi này khi cài ứng dụng.
+Với [cấu hình AI](../deploy/ai.yaml), hai đích Neo4j chạy đồng thời trên mạng nội bộ. [Worker](../src/ctu_assistant/worker.py) lấy việc từ PostgreSQL, dựng trên đích rảnh và xác minh. API kiểm đích qua Bolt, không cần Docker socket. Chỉ quản trị viên kích hoạt bản đã duyệt. Kho tệp được gắn chỉ đọc vào API.
 
-## Kiến trúc mục tiêu
+## Kiến trúc khi chạy với AI
 
 ```mermaid
 flowchart TD
     Web["Web và Android"] -->|HTTPS| API["FastAPI và AI Agent"]
     API -->|Phiên, hội thoại, duyệt và phát hành| DB["PostgreSQL"]
-    API -->|Nộp và đọc tệp| Files["Kho tệp gốc và bản trích"]
+    API -->|Đọc đoạn đã duyệt| Files["Kho bản trích và snapshot"]
     API -->|Chỉ đọc bản đã ghim| Graph["Neo4j blue và green"]
-    API -->|Hỏi đáp và tìm theo nghĩa| Models["Local LLM và embedding"]
+    API -->|Hỏi đáp và tìm theo nghĩa| Models["LLM đã chọn và embedding tự vận hành"]
     DB <-->|Công việc và kết quả| Worker["Worker xử lý tài liệu và KG Builder"]
     Worker -->|Đọc và lưu tệp| Files
     Worker -->|Chỉ ghi đích staging| Graph
     Worker -->|Tạo vector| Models
 ```
 
-**PostgreSQL giữ nội dung đã duyệt và quyết định phát hành.** Kho tệp giữ nguyên bản gốc để đối chiếu. Neo4j phục vụ truy vấn trên một bản tri thức đã chốt, có thể dựng lại. Người biên tập sửa bản nháp có lịch sử, không sửa trực tiếp đồ thị đang dùng.
+**PostgreSQL giữ hash snapshot, trạng thái và quyết định phát hành.** Kho tệp giữ bản trích bất biến để đối chiếu. Neo4j phục vụ truy vấn trên một bản tri thức đã chốt, có thể dựng lại. Việc biên tập có lịch sử thuộc Cụm 3.
 
 | Thành phần | Trách nhiệm và giới hạn |
 | --- | --- |
@@ -44,8 +44,6 @@ flowchart TD
 3. **Nối SSE** đọc tiếp sự kiện của lượt cũ. **Bổ sung dữ kiện** tiếp tục cùng lượt và bản đã ghim khi còn hạn. **Hỏi tiếp** tạo lượt mới, lấy bản đang phục vụ và kiểm lại căn cứ.
 4. Khi API khởi động lại, lượt còn `running` chuyển thành `interrupted`. API khôi phục lượt đang chờ làm rõ còn hạn. Không tự chạy lại câu hỏi.
 
-## Chuyển sang nguồn thật
+## Mở nguồn sau khi tải lại
 
-Bắt đầu với một bản trích được phép phổ biến và đã đối chiếu thủ công. Nối worker, kho tệp, hai đích Neo4j và model nội bộ. Tắt chế độ xem trước, hỏi trên Web rồi mở cùng đoạn nguồn trước và sau khi tải lại trang. Khi LLM dừng, vẫn phải tra được nguyên văn nếu nguồn và các phép kiểm bắt buộc còn sẵn sàng.
-
-Sau đó mở rộng [khâu nhập và duyệt](KNOWLEDGE_GRAPH.md) và [cách Agent chọn công cụ](AI_AGENT.md). Giữ khả năng đọc trích dẫn cũ, tiếp tục lượt chờ và quay lại bản an toàn khi thay đổi cấu trúc dữ liệu.
+Web lấy lịch sử qua REST. Khi chủ hội thoại chọn **Mở đoạn nguồn**, API đối chiếu `run_id` và `fragment_id` với trích dẫn đã lưu, kiểm hash tệp, trang, khoảng byte và nguyên văn. Giữ kho nguồn kể cả khi tái dùng đích Neo4j. Nếu không thể đối chiếu, Web báo lỗi. Tra nguyên văn theo định danh vẫn chạy khi model ngừng phục vụ nếu đủ căn cứ độc lập.

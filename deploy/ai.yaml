@@ -1,0 +1,80 @@
+x-graph: &graph
+  CTU_BLUE_URI: bolt://neo4j-blue:7687
+  CTU_GREEN_URI: bolt://neo4j-green:7687
+  CTU_GRAPH_ALWAYS_ON: "1"
+  AI_PUBLIC_RELEASE: ${AI_PUBLIC_RELEASE:-}
+  AI_PUBLIC_INPUTS: ${AI_PUBLIC_INPUTS:-}
+  EMBEDDING_ACCESS: ${EMBEDDING_ACCESS:-}
+  EMBEDDING_BASE_URL: ${EMBEDDING_BASE_URL:?}
+  EMBEDDING_MODEL: ${EMBEDDING_MODEL:?}
+  EMBEDDING_DIMENSION: ${EMBEDDING_DIMENSION:?}
+  MODEL_TIMEOUT_SECONDS: ${MODEL_TIMEOUT_SECONDS:-90}
+
+x-neo4j: &neo4j
+  image: neo4j:5.26-community
+  networks: [database]
+  environment:
+    NEO4J_AUTH_FILE: /run/secrets/auth
+    NEO4J_server_memory_heap_initial__size: 256m
+    NEO4J_server_memory_heap_max__size: 384m
+    NEO4J_server_memory_pagecache_size: 128m
+  healthcheck:
+    test: ["CMD-SHELL", "bash -c 'echo > /dev/tcp/localhost/7687'"]
+    interval: 4s
+    timeout: 3s
+    retries: 40
+
+services:
+  neo4j-blue:
+    <<: *neo4j
+    secrets: [{source: blue_auth, target: auth}]
+    volumes: [blue:/data]
+  neo4j-green:
+    <<: *neo4j
+    secrets: [{source: green_auth, target: auth}]
+    volumes: [green:/data]
+  setup:
+    depends_on:
+      neo4j-blue: {condition: service_healthy}
+      neo4j-green: {condition: service_healthy}
+    environment: *graph
+    secrets: [blue_auth, green_auth, builder_password]
+    volumes: [sources:/var/lib/ctu-files]
+  worker:
+    image: ${COMPOSE_PROJECT_NAME}-api
+    pull_policy: never
+    command: ["python", "-m", "ctu_assistant.worker"]
+    environment: *graph
+    depends_on:
+      setup: {condition: service_completed_successfully}
+    restart: on-failure:3
+    secrets: [blue_auth, green_auth, builder_password, embedding_api_key]
+    networks: [database, edge]
+    volumes: [sources:/var/lib/ctu-files]
+  api:
+    environment:
+      <<: *graph
+      CTU_GRAPH_CONTROL: /app/src/ctu_assistant/graph/control.py
+      LLM_ACCESS: ${LLM_ACCESS:-}
+      LLM_REASONING_EFFORT: ${LLM_REASONING_EFFORT:-}
+      LLM_BASE_URL: ${LLM_BASE_URL:-}
+      LLM_MODEL: ${LLM_MODEL:-}
+    secrets: [blue_auth, green_auth, llm_api_key, embedding_api_key]
+    volumes: [sources:/var/lib/ctu-files:ro]
+
+volumes:
+  blue:
+  green:
+  sources:
+
+secrets:
+  llm_api_key:
+    environment: LLM_API_KEY
+  embedding_api_key:
+    environment: EMBEDDING_API_KEY
+  blue_auth:
+    file: ${CTU_SECRET_DIR:-../.secrets}/blue_auth
+  green_auth:
+    file: ${CTU_SECRET_DIR:-../.secrets}/green_auth
+  builder_password:
+    file: ${CTU_SECRET_DIR:-../.secrets}/builder_password

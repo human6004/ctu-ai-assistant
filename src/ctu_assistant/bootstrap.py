@@ -6,10 +6,14 @@ from pathlib import Path
 import psycopg
 from langgraph.checkpoint.postgres import PostgresSaver
 from langgraph.store.postgres import PostgresStore
+from neo4j import GraphDatabase
 from psycopg import sql
 from psycopg.conninfo import make_conninfo
+from psycopg.types.json import Jsonb
 
 from ctu_assistant.backend.identity import MAX_PASSWORD, MIN_NEW_PASSWORD, hasher, normalized_email
+from ctu_assistant.endpoints import embeddings
+from ctu_assistant.graph.control import credentials
 
 
 def install(
@@ -71,17 +75,56 @@ def install(
         )
 
 
+def provision(dsn: str, secrets: Path) -> None:
+    port = embeddings()
+    if not port:
+        raise ValueError("Cần cấu hình embedding cho Builder.")
+    with psycopg.connect(dsn) as db:
+        verifier = db.pgconn.encrypt_password(
+            (secrets / "builder_password").read_bytes().strip(), b"ctu_builder"
+        )
+        db.execute(sql.SQL("ALTER ROLE ctu_builder LOGIN PASSWORD {}").format(verifier.decode()))
+        for color in ("blue", "green"):
+            with GraphDatabase.driver(
+                os.environ[f"CTU_{color.upper()}_URI"], auth=("neo4j", credentials(color))
+            ) as driver:
+                database = driver.execute_query(
+                    "CALL db.info() YIELD id RETURN id", database_="neo4j"
+                ).records[0][0]
+                target = "neo4j-" + color
+                db.execute(
+                    "INSERT INTO app.graph_targets(target,database_id) VALUES (%s,%s) ON CONFLICT(target) DO NOTHING",
+                    (target, database),
+                )
+                if (
+                    db.execute(
+                        "SELECT FROM app.graph_targets WHERE target=%s AND database_id=%s",
+                        (target, database),
+                    ).fetchone()
+                    is None
+                ):
+                    raise ValueError("Sai định danh Neo4j. Kiểm tra volume trước khi tiếp tục.")
+        db.execute(
+            """INSERT INTO app.build_settings(version,embedding) VALUES ('manual-v1',%s)
+            ON CONFLICT(singleton) DO UPDATE SET version=excluded.version, embedding=excluded.embedding""",
+            (Jsonb(port.profile.model_dump()),),
+        )
+
+
 if __name__ == "__main__":
     secrets = Path("/run/secrets")
+    dsn = make_conninfo(
+        host="postgres",
+        dbname="ctu",
+        user="postgres",
+        password=(secrets / "pg_password").read_text().strip(),
+    )
     install(
-        make_conninfo(
-            host="postgres",
-            dbname="ctu",
-            user="postgres",
-            password=(secrets / "pg_password").read_text().strip(),
-        ),
+        dsn,
         (secrets / "api_password").read_text().strip(),
         os.environ["ADMIN_EMAIL"],
         (secrets / "admin_password").read_text().strip(),
         memory_journal=Path("/var/lib/ctu-deletions/memory.jsonl"),
     )
+    if os.getenv("CTU_GRAPH_ALWAYS_ON") == "1":
+        provision(dsn, secrets)

@@ -1,8 +1,9 @@
 """Ticket 23 · Seam 1, real REST/SSE and releases, scripted local model."""
 
 import asyncio
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
 from datetime import date
+from secrets import token_bytes
 from threading import Event
 from typing import Any
 from uuid import uuid4
@@ -10,15 +11,10 @@ from uuid import uuid4
 import psycopg
 import pytest
 from api import test_clarification_resume as trial
-from api.test_clarification_resume import (
-    ScriptedChatModel,
-    login_account,
-    make_client,
-    make_qa_handler,
-    parse_sse_with_ids,
-)
+from api.test_clarification_resume import make_client, make_qa_handler, parse_sse_with_ids
+from fakes.models import ScriptedChatModel, StructuredHandler
 from fastapi.testclient import TestClient
-from fixtures.builder import login
+from fixtures.builder import graph_stack, login, login_account
 from neo4j import Driver
 from testcontainers.community.neo4j import Neo4jContainer
 
@@ -26,12 +22,18 @@ from ctu_assistant.ai.retrieval import BudgetConfig, RetrievalConfig
 from ctu_assistant.models import ChatMessage
 
 type Infra = tuple[str, dict[str, Neo4jContainer], dict[str, Driver], bytes, bytes]
-dual_infra = trial.dual_infra
 seeded_dual_releases = trial.seeded_dual_releases
 TENURE = "Mức phụ cấp thâm niên hiện nay là bao nhiêu?"
 KNOWN = "Tôi có thâm niên 6 năm và đã hết tập sự"
 FOLLOW = "Thế còn mỗi tháng thì sao?"
 STANDALONE = "Mỗi tháng tôi được hưởng phụ cấp thâm niên bao nhiêu?"
+
+
+@pytest.fixture(scope="module")
+def dual_infra() -> Iterator[Infra]:
+    # Only the rollback suite restarts a stopped container and needs stable ports.
+    with graph_stack(dual=True, user=False) as (owner, containers, drivers):
+        yield owner, containers, drivers, token_bytes(32), token_bytes(32)
 
 
 @pytest.fixture(autouse=True)
@@ -47,6 +49,8 @@ def client(
     releases: dict[str, Any],
     model: ScriptedChatModel,
     budget: BudgetConfig | None = None,
+    *,
+    automatic_memory: bool = False,
 ) -> TestClient:
     owner, _, drivers, key, session = infra
     return make_client(
@@ -54,6 +58,7 @@ def client(
         message_key=key,
         session_key=session,
         model=model,
+        automatic_memory=automatic_memory,
         embeddings=releases["embedder"],
         graphs=drivers,
         clock=lambda: date(2026, 5, 1),
@@ -128,7 +133,7 @@ def test_follow_up_after_clarification(
         assert messages[-1]["question_standalone"] == STANDALONE, messages[-1]
         assert "1.000.000" in messages[-1]["text"]
         assert "hồ sơ tài khoản" in messages[-1]["text"]
-        (rewrite,) = [p for t, p in model.calls if t == "rewrite"]
+        (rewrite,) = [p for t, p in model.structured_calls if t == "rewrite"]
         assert rewrite["recent"][-1]["question"] == TENURE
         for key, value in (("years_of_service", 6), ("on_probation", False)):
             fact = rewrite["user_facts"][key]
@@ -138,7 +143,7 @@ def test_follow_up_after_clarification(
             "user_facts"
         ]
         assert "1.000.000" not in str(rewrite)
-        assert [p for t, p in model.calls if t == "answer"][-1]["question"] == STANDALONE
+        assert [p for t, p in model.structured_calls if t == "answer"][-1]["question"] == STANDALONE
 
 
 def test_summary_survives_reopen_and_never_supplies_evidence(
@@ -172,7 +177,7 @@ def test_summary_survives_reopen_and_never_supplies_evidence(
         for i in range(4):
             follow = f"Tôi hỏi tiếp lần {i} về trường hợp đó. " + "x" * 1450
             assert ask(web, cid, follow)[1][-1]["status"] == "ANSWERED"
-        summaries = [p for t, p in model.calls if t == "summarize"]
+        summaries = [p for t, p in model.structured_calls if t == "summarize"]
         assert summaries and summaries[0]["older"][0]["question"] == original
         assert "01/2026/QĐ-ĐHCT" in str(summaries[0]["older"])
         assert "1.000.000" not in str(summaries)
@@ -196,7 +201,7 @@ def test_summary_survives_reopen_and_never_supplies_evidence(
         assert len(web.get(f"conversations/{cid}/messages").json()) == 10
         rid, events = ask(web, cid, FOLLOW)
         assert events[-1]["status"] == "ANSWERED"
-        (rewrite,) = [p for t, p in reopened.calls if t == "rewrite"]
+        (rewrite,) = [p for t, p in reopened.structured_calls if t == "rewrite"]
         assert rewrite["summary"] == summary
         assert rewrite["recent"][-1]["question"] == follow
         assert original not in str(rewrite["recent"])
@@ -205,7 +210,9 @@ def test_summary_survives_reopen_and_never_supplies_evidence(
         assert "1.000.000" in str(events)
         assert web.get(f"runs/{rid}").json()["trace"]["budget_exhausted"] is None
         assert all(
-            "9.999.999" not in str(p) for t, p in reopened.calls if t in ("answer", "verifier")
+            "9.999.999" not in str(p)
+            for t, p in reopened.structured_calls
+            if t in ("answer", "verifier")
         )
 
 
@@ -252,10 +259,10 @@ def test_new_subject_overrides_stale_rewrite_and_stays_in_its_thread(
             headers={"Idempotency-Key": str(uuid4())},
         )
         assert denied.status_code == 404
-        assert len([p for t, p in model.calls if t == "rewrite"]) == 3
+        assert len([p for t, p in model.structured_calls if t == "rewrite"]) == 3
 
 
-def filing_qa() -> trial.StructuredHandler:
+def filing_qa() -> StructuredHandler:
     qa = make_qa_handler()
 
     def handler(task: str, payload: dict[str, Any]) -> object:
@@ -530,7 +537,7 @@ def test_unfinished_summary_keeps_new_overflow(
     with client(dual_infra, seeded_dual_releases, model) as web:
         login_account(web, "user_a@example.org")
         ask(web, cid, FOLLOW)
-        chunks = "".join(str(p["older"]) for t, p in model.calls if t == "summarize")
+        chunks = "".join(str(p["older"]) for t, p in model.structured_calls if t == "summarize")
         assert "Hồ sơ thứ hai" in chunks and chunks.count("ộ") == 1000
 
 
@@ -554,7 +561,10 @@ def test_rewrite_makes_room_for_current_question(
         rid, result = ask(web, cid, TENURE + " " + "x" * 1900)
         assert result[-1]["status"] == "CLARIFY", result[-1]
         assert web.get(f"runs/{rid}").json()["trace"]["budget_exhausted"] is None
-        assert any(t == "rewrite" and p["summary"]["topic"] == "Thời tiết" for t, p in model.calls)
+        assert any(
+            t == "rewrite" and p["summary"]["topic"] == "Thời tiết"
+            for t, p in model.structured_calls
+        )
 
 
 def test_rewrite_accepts_json_after_invalid_schema(
@@ -682,7 +692,7 @@ def test_repeat_after_greetings_survives_summary(
         for _ in range(8):
             ask(web, cid, "Xin chào")
         _, repeated = ask(web, cid, question)
-        last = [p for t, p in model.calls if t == "rewrite"][-1]
+        last = [p for t, p in model.structured_calls if t == "rewrite"][-1]
         assert last["summary"] and question not in str(last["recent"])
         assert repeated[-1]["status"] == "ANSWERED", repeated[-1]
         assert "15/03/2026" in str(repeated)
@@ -1126,7 +1136,9 @@ def test_personal_filing_date_is_not_a_colleagues(
             assert multiple[-1]["abstain_reason"] == "needs_planner", multiple[-1]
             _, own = ask(web, cid, "Quay lại hồ sơ vừa nêu của tôi. " + question)
             assert "15/04/2026" in str(own) and "3.500.000" in str(own), own[-1]
-            assert [p for t, p in model.calls if t == "answer"][-1]["event_date"] == "2026-04-15"
+            assert [p for t, p in model.structured_calls if t == "answer"][-1][
+                "event_date"
+            ] == "2026-04-15"
 
         for filing in (
             (
@@ -1140,7 +1152,9 @@ def test_personal_filing_date_is_not_a_colleagues(
         ):
             cid, answered = correct_filing(filing)
             assert "3.500.000" in str(answered), answered
-            assert [p for t, p in model.calls if t == "answer"][-1]["event_date"] == "2026-04-15"
+            assert [p for t, p in model.structured_calls if t == "answer"][-1][
+                "event_date"
+            ] == "2026-04-15"
             _, other = ask(web, cid, question)
             assert "15/04/2026" in str(other) and "3.500.000" in str(other), other[-1]
             _, own = ask(web, cid, "Quay lại hồ sơ vừa nêu của tôi. " + question)
@@ -1244,7 +1258,7 @@ def test_failed_summary_cannot_resurrect_a_corrected_fact(
         _, correction = ask(web, cid, "Đính chính, tôi có thâm niên 2 năm. " + "x" * 1450)
         assert correction[-1]["status"] == "ABSTAINED"
         _, result = ask(web, cid, TENURE)
-        assert any(t == "summarize" for t, _ in model.calls)
+        assert any(t == "summarize" for t, _ in model.structured_calls)
         assert result[-1]["status"] in ("ABSTAINED", "UNAVAILABLE"), result[-1]
         available = True
         _, retry = ask(web, cid, FOLLOW)
@@ -1307,7 +1321,9 @@ def test_return_to_self_recovers_only_own_facts(
         colleague = "Tôi hỏi thay đồng nghiệp là viên chức giảng dạy có thâm niên 2 năm, đã hết tập sự thì sao?"
         assert ask(web, cid, colleague)[1][-1]["status"] == "ABSTAINED"
         _, own = ask(web, cid, "Vậy tôi được hưởng bao nhiêu?")
-        other_facts, my_facts = [p["user_facts"] for t, p in model.calls if t == "rewrite"]
+        other_facts, my_facts = [
+            p["user_facts"] for t, p in model.structured_calls if t == "rewrite"
+        ]
         assert not other_facts and my_facts["years_of_service"]["value"] == 6
         assert own[-1]["status"] == "ANSWERED" and "6 năm" in str(own), own[-1]
         assert ask(web, cid, colleague)[1][-1]["status"] == "ABSTAINED"
@@ -1419,7 +1435,7 @@ def test_budget_exhaustion_during_summary_keeps_correction(
         login_account(web, "user_a@example.org")
         _, retry = ask(web, cid, FOLLOW)
         assert retry[-1]["status"] == "ABSTAINED", retry[-1]
-        last = [p for t, p in model.calls if t == "rewrite"][-1]
+        last = [p for t, p in model.structured_calls if t == "rewrite"][-1]
         assert TENURE in str(last["recent"]) or "Thâm niên" in str(last["summary"])
         assert last["user_facts"]["years_of_service"]["value"] == 2
 
@@ -1470,7 +1486,7 @@ def test_single_turn_larger_than_profile_does_not_block_the_thread(
         assert "years_of_service" in next(
             e["missing_facts"] for e in again if e["event"] == "clarify"
         )
-        summaries = [p for t, p in model.calls if t == "summarize"]
+        summaries = [p for t, p in model.structured_calls if t == "summarize"]
         assert sum(str(p["older"]).count("ế") for p in summaries) >= 1500
 
     model = ScriptedChatModel(handler)
@@ -1483,10 +1499,10 @@ def test_single_turn_larger_than_profile_does_not_block_the_thread(
         assert stopped[-1]["status"] == "ABSTAINED"
         _, greeting = ask(web, cid, "Xin chào")
         assert greeting[-1]["status"] == "ANSWERED", greeting[-1]
-        chunks = [str(p["older"]) for t, p in model.calls if t == "summarize"]
+        chunks = [str(p["older"]) for t, p in model.structured_calls if t == "summarize"]
         assert "".join(chunks).count("ế") == ("Thời tiết " + "ế" * 1500).count("ế")
         ask(web, cid, FOLLOW)
-        last = [p for t, p in model.calls if t == "rewrite"][-1]
+        last = [p for t, p in model.structured_calls if t == "rewrite"][-1]
         assert TENURE in str(last["recent"]), last["recent"]
 
 
@@ -1514,5 +1530,5 @@ def test_pending_summary_survives_smaller_profile(
         _, after = ask(web, cid, "Xin chào")
         assert after[-1]["status"] == "ANSWERED", after[-1]
         ask(web, cid, FOLLOW)
-        last = [p for t, p in model.calls if t == "rewrite"][-1]
+        last = [p for t, p in model.structured_calls if t == "rewrite"][-1]
         assert TENURE in str(last["recent"])

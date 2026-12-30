@@ -6,6 +6,7 @@ dependencies = [
     "argon2-cffi>=25.1",
     "cryptography>=46",
     "fastapi>=0.168",
+    "httpx>=0.29,<1",
     "langgraph>=1,<2",
     "langgraph-checkpoint-postgres>=3.3.0",
     "neo4j>=5.26,<7",

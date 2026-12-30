@@ -1,5 +1,5 @@
 import { WorkFields } from "./Settings";
-import { profile } from "../app/user.sample";
+import { profile } from "../app/preview";
 
 export function SettingsPreview() {
   return (

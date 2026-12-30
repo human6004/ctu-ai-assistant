@@ -46,6 +46,16 @@ export async function conversations(owner: string, signal: AbortSignal, query = 
   return pages.flat();
 }
 
+export function readSource(owner: string, run_id: string, fragment_id: string) {
+  return authorized(owner, async auth => {
+    const { data } = await api.readSource({
+      auth, path: { run_id, fragment_id }, signal: AbortSignal.timeout(10_000), throwOnError: true,
+    });
+    storageFor(owner);
+    return data;
+  });
+}
+
 export function renameConversation(owner: string, conversation_id: string, title: string) {
   return authorized(owner, async auth => (await api.renameConversation({
     auth, path: { conversation_id }, body: { title }, signal: AbortSignal.timeout(10_000), throwOnError: true,

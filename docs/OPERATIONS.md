@@ -37,12 +37,131 @@ Chỉ tin cậy CA sau khi xác minh đúng môi trường. Không chia sẻ kh�
 
 ## Model và kho tri thức
 
-**Cần xử lý khi nối Local LLM.** [API hiện tại](../src/ctu_assistant/api.py) truyền bộ nhớ theo tài khoản cho AI khi adapter khai báo `is_local=True`. AI có thể đọc mục nhớ khi bắt đầu và tự ghi thêm sau lượt hỏi. Tách hai hành vi đó khỏi việc chọn model trước khi dùng dữ liệu thật. Giữ xem, xóa và chống ghi lại sau xóa. Hiện chưa có biến Compose để tắt riêng tính năng này.
+### Chạy trên laptop
 
-- Chỉ chạy LLM và embedding trên máy hoặc máy chủ nội bộ do đơn vị vận hành. Không gửi dữ liệu sang API AI bên ngoài, kể cả khi model lỗi. Màn hình [cấu hình model mẫu](../client/src/admin/Models.tsx) còn nhắc phương án cũ. Không dùng màn hình này để cấu hình hệ thống.
-- Khi tích hợp, kiểm nguồn, giấy phép, checksum và phiên bản model. Giới hạn kết nối ra ngoài và thời gian chờ. Thử tiếng Việt trên máy đích trước khi chọn model. Đổi `model_id`, `dimension` hay `normalization` của embedding cần dựng lại chỉ mục tương ứng và kiểm cả truy vấn lẫn bản dựng.
-- Tiến trình API có thể đọc `CTU_BLUE_URI`, `CTU_BLUE_PASSWORD`, `CTU_GREEN_URI`, `CTU_GREEN_PASSWORD`. Compose hiện chưa truyền các biến này. Còn cần đăng ký đích, snapshot, cấu hình dựng, cấp kho tệp và kết nối worker với quyền tối thiểu. Vai trò `ctu_builder` được [tạo với NOLOGIN](../migrations/006_build_jobs.sql).
-- Đổi bản hiện phụ thuộc `CTU_GRAPH_CONTROL` và [script kiểm đích](../src/ctu_assistant/graph/control.py). Script hiện cần Docker CLI cùng `CTU_BLUE_CONTAINER` và `CTU_GREEN_CONTAINER`. Thiếu bộ điều khiển có thể trả `503`. Khi tích hợp, tách vận hành container khỏi API, giữ kiểm ID và hash. Không cấp Docker socket cho API. Nếu đích bận hoặc sai bản, giữ bản đang chạy và kiểm tra lượt còn ghim trước khi thử lại.
+Cần Docker Desktop chạy Linux containers, [Ollama](https://docs.ollama.com/faq), PowerShell và `uv` cho tiện ích phát hành. Dùng một worktree riêng cho mỗi bộ bí mật và volume. Nhánh AI giữ hai Neo4j chạy đồng thời. Đảm bảo đủ RAM, dung lượng và kiểm tra cổng trống. Để dùng CPU, chạy Ollama trên máy không có GPU hoặc đặt `CUDA_VISIBLE_DEVICES=-1` trước khi khởi động Ollama trên máy NVIDIA.
+
+Nếu chưa có server Ollama riêng, mở một cửa sổ PowerShell và chạy như sau. Nếu đã có server, dùng cổng của nó và đảm bảo chỉ dùng model cục bộ, tắt cloud. Không công bố Ollama ra mạng.
+
+```powershell
+$env:OLLAMA_NO_CLOUD='1'
+$env:OLLAMA_HOST='127.0.0.1:11434'
+$env:OLLAMA_CONTEXT_LENGTH='8192'
+ollama serve
+```
+
+Trong cửa sổ khác, từ gốc repo, giữ cùng các biến và `$dc` cho mọi thao tác. Khi dùng cổng Ollama khác, sửa cả hai URL trong `.secrets/ai.env` và đặt `OLLAMA_HOST` tương ứng trước khi tải model.
+
+```powershell
+ollama pull qwen3.5:4b
+ollama pull qwen3-embedding:0.6b
+$env:COMPOSE_PROJECT_NAME='ctu-c2-lab'
+$env:CTU_PORT='9463'
+$env:VITE_UI_PREVIEW='0'
+New-Item -ItemType Directory -Force -Path .secrets | Out-Null
+if (-not (Test-Path -LiteralPath .secrets/ai.env)) {
+    Copy-Item -LiteralPath deploy/ai.env.example -Destination .secrets/ai.env
+}
+# Dừng ở đây để duyệt đích theo hướng dẫn bên dưới trước khi chạy lần đầu.
+$dc=@('compose','-f','deploy/compose.yaml','-f','deploy/ai.yaml','--env-file','.secrets/ai.env')
+& .\deploy\start.ps1 -AI
+docker @dc ps -a
+docker @dc cp proxy:/data/caddy/pki/authorities/local/root.crt .secrets/ctu-local.crt
+```
+
+File mẫu khóa gửi dữ liệu. Nếu đã xác minh cả hai model chạy trên máy của mình, không chuyển tiếp, đặt `LLM_ACCESS=trusted@http://host.docker.internal:11434/v1` và `EMBEDDING_ACCESS=trusted@http://host.docker.internal:11434/v1` trước khi khởi động. Thay cổng theo máy cho cả URL và quyền. Nếu dùng file cũ, đối chiếu lại các dòng `*_ACCESS` và `LLM_REASONING_EFFORT` với mẫu. Các biến nhà cung cấp và danh sách hash cũ không cấp quyền. Nếu chưa cấp quyền, Agent không gọi LLM và Builder không gửi bản trích.
+
+Kiểm tra `setup` kết thúc mã 0 và worker đang chạy. Đăng nhập [Web](https://localhost:9463) theo README, xác minh CA và hoàn tất đồng ý xử lý dữ liệu. Sau khi đối chiếu [nguồn và quyền](KNOWLEDGE_GRAPH.md#hiện-có), đăng ký bản trích từ máy quản trị. Chỉ chạy bước nhập một lần cho mỗi snapshot muốn tạo.
+
+```powershell
+$OutputEncoding=[Text.UTF8Encoding]::new($false)
+Get-Content -LiteralPath examples/bo-luat-lao-dong.json -Raw -Encoding UTF8 |
+    docker @dc run --rm -T --no-deps setup python -m ctu_assistant.worker register
+```
+
+Thay từng mã bên dưới bằng UUID nhận được ở bước trước. [Tiện ích phát hành](../deploy/release.py) dùng HTTPS và CA vừa xuất, hỏi mật khẩu ẩn, hỗ trợ `--email`. Chỉ nhấn Enter nếu ADMIN vẫn dùng mật khẩu ban đầu. Kiểm tra từng phản hồi trước khi chạy lệnh tiếp theo.
+
+```powershell
+uv run --locked python deploy/release.py build SNAPSHOT_ID
+uv run --locked python deploy/release.py status JOB_ID
+```
+
+Chờ `Verified`, đọc báo cáo, kiểm hash, thay đổi, model, hai vector và các phép kiểm. Dùng `staging.release_id` để duyệt. Chỉ ADMIN được kích hoạt sau khi có `Approved`.
+
+```powershell
+uv run --locked python deploy/release.py approve RELEASE_ID
+uv run --locked python deploy/release.py activate RELEASE_ID
+```
+
+Khi `Active`, thử “Trích nguyên văn Điều 110 của Bộ luật Lao động 45/2019/QH14” rồi hỏi bằng cách diễn đạt khác trong hội thoại mới. Mở đoạn nguồn, tải lại và đối chiếu lại. Xem các bước tìm bằng `docker @dc logs api | Select-String -SimpleMatch '"tool":'`. Khi cần, dùng `rollback RELEASE_ID` với bản cũ còn nguyên đích và đã kiểm. Dừng bằng `docker @dc down`. Giữ cả volume `sources`, `blue`, `green` và các khóa tương ứng. API không cần Docker socket.
+
+Ở chế độ hai graph luôn bật, API chuẩn bị kế hoạch truy vấn trích nguyên văn trong nền cho bản Active khi khởi động. Neo4j chỉ chạy `EXPLAIN`. Câu đầu vẫn có thể chậm nếu hỏi ngay, mới đổi bản hoặc vừa khởi động lại riêng Neo4j.
+
+### Đổi model hoặc nơi chạy
+
+Chỉnh bản sao [ai.env.example](../deploy/ai.env.example) trong `.secrets/ai.env`. Giao thức chung là OpenAI-compatible. Ollama, vLLM, llama.cpp hay dịch vụ ngoài đều cần kiểm đúng model và tính năng. Không có lựa chọn nhà cung cấp dự phòng.
+
+| Cấu hình | Cách đặt |
+| --- | --- |
+| `LLM_BASE_URL`, `LLM_MODEL`, `LLM_API_KEY` | Gốc API thường kết thúc bằng `/v1`, ID chính xác, khóa Bearer nếu cần. Bỏ trống URL để tắt LLM. |
+| `EMBEDDING_BASE_URL`, `EMBEDDING_MODEL`, `EMBEDDING_API_KEY`, `EMBEDDING_DIMENSION` | Endpoint tự vận hành riêng, hỗ trợ `/embeddings`. Kiểm ID, số chiều, giá trị hữu hạn và chuẩn hóa L2. |
+| `LLM_ACCESS`, `EMBEDDING_ACCESS` | Duyệt riêng từng đích theo các chế độ bên dưới. URL phải khớp URL cấu hình, không có dấu gạch chéo cuối. Đổi URL mà chưa duyệt lại sẽ chặn gửi. |
+| `MODEL_TIMEOUT_SECONDS`, `LLM_REASONING_EFFORT` | Ngân sách thời gian mỗi lượt, mẫu 90 giây. Chỉ đặt effort khi model hỗ trợ. Mẫu dùng `none` cho model đã thử, xóa giá trị khi đổi model. |
+
+- **Môi trường riêng.** Chỉ dùng `trusted@URL` với máy tự vận hành đã kiểm đường xử lý và được phép nhận toàn bộ dữ liệu tương ứng. Builder chỉ gửi văn bản tới đích embedding tin cậy. Được để trống khóa nếu máy chủ nội bộ không yêu cầu. Địa chỉ loopback hoặc `host.docker.internal` cho phép dùng HTTP trong máy, không xác nhận nơi xử lý. Các địa chỉ khác cần HTTPS. Không đặt quyền tin cậy cho proxy chỉ vì proxy ở localhost.
+- **Thử công khai.** Dùng project riêng chỉ chứa câu hỏi tự tạo và nguồn đã cho phép gửi. Đặt `LLM_ACCESS=public-test@URL`, khóa riêng và `AI_PUBLIC_RELEASE` bằng UUID bản đã duyệt. Khai báo từng câu được phép gửi trong `AI_PUBLIC_INPUTS='["Giờ làm việc ban đêm tính từ mấy giờ?"]'`. Kiểm khớp cả câu hỏi và từng câu bổ sung. Mặc định danh sách rỗng sẽ chặn gửi. Giữ embedding trên laptop. Nếu embedding cũng ở chế độ thử công khai, truy vấn gửi tới nó phải thuộc cùng danh sách. Quyền bao gồm câu hỏi hiện tại, bổ sung trong lượt, ngày xét, nhãn nguồn cùng bản, truy vấn do model sinh, kết quả và nhận định cần kiểm. Không chuyển hồ sơ, nội dung hội thoại cũ hoặc bộ nhớ tài khoản. Không nhập dữ liệu riêng vào môi trường này. Hệ thống không tự phân loại thông tin cá nhân trong câu mới.
+- **Bí mật.** Giữ hai dòng `*_API_KEY=` kể cả khi rỗng. Soạn trực tiếp trong file, dùng nháy đơn nếu khóa có ký tự nội suy. Kiểm tra biến shell ghi đè trước khi đổi đích và bỏ khóa cũ. [Compose secrets](https://docs.docker.com/compose/how-tos/use-secrets/) cấp tệp cho dịch vụ cần dùng. Không in môi trường, ghi khóa vào URL, lệnh, log hoặc notebook. Hạn chế quyền đọc thư mục bí mật và Docker.
+
+Khi không còn lượt đang chạy, đổi LLM bằng lệnh sau với cùng project, cổng và `$dc` ở trên. Dùng `--force-recreate` để nạp cả thay đổi chỉ có khóa. Không cần build lại.
+
+```powershell
+docker @dc up -d --no-build --no-deps --force-recreate --wait api
+```
+
+Nếu đổi embedding, chạy `docker @dc up -d --no-build --force-recreate --wait setup worker api` khi không có việc dựng hoặc lượt hỏi. Đổi ID, số chiều hoặc chuẩn hóa cần dựng, kiểm, duyệt rồi kích hoạt bản mới. Không tái dùng cùng ID cho trọng số khác. Khi cấu hình không khớp bản đang đọc, Agent bỏ vector và vẫn có thể dùng các kênh khác.
+
+Thử `GET /models` nếu có, sau đó hỏi một câu tự tạo cần tìm nguồn. Xem log tên tool và kết quả đã kiểm. Model cần `POST /chat/completions`, một lệnh hàm mỗi bước, nhận lại kết quả vai trò `tool` và hỗ trợ `response_format=json_schema` cho verifier. Kiểm tra HTTP 401/403 ở khóa và quyền, 400 ở tham số hoặc schema. Thiếu `tool_calls` hoặc không xác minh được thì báo không khả dụng. Không tự chuyển model hay dùng văn bản tự do thay kết quả kiểm. Tra nguyên văn rõ số hiệu và điều khoản vẫn hoạt động khi nguồn còn đủ.
+
+### Colab và GPU riêng
+
+**Phiên terminal thử nghiệm với [Colab managed](https://research.google.com/colaboratory/faq.html?hl=en)**
+
+Chỉ vận hành tương tác trên T4 miễn phí. Không dùng cho Web, mở cổng hay tạo runtime. Cần WSL có `uvx` và `docker.exe`, cùng project Docker `-AI` cô lập ở trên. [Colab CLI](https://github.com/googlecolab/google-colab-cli) gắn vào kernel Jupyter hiện có. Không cần gcloud hoặc Runtime API v1beta.
+
+1. Trong `.secrets/ai.env`, đặt `AI_PUBLIC_RELEASE` đúng UUID Active và `AI_PUBLIC_INPUTS` theo mục thử công khai. Chỉ duyệt bản có **toàn bộ nguồn được phép gửi**. Dùng embedding trên laptop với `EMBEDDING_ACCESS=trusted@URL` đã xác minh. Chạy `docker @dc up -d --build --no-deps --force-recreate --wait api` khi hết lượt đang chạy. Lấy tên container bằng `docker @dc ps --format "{{.Name}}" api`.
+2. Trong notebook tin cậy, chọn T4 trống, chạy ô tạm dưới đây. Không lưu kết quả ô vào notebook công khai.
+
+```python
+import secrets, torch
+from transformers import AutoModelForCausalLM, AutoTokenizer
+llm_id = "Qwen/Qwen3-4B-Instruct-2507"
+assert "T4" in torch.cuda.get_device_name() and torch.cuda.mem_get_info()[0] > 10 * 2**30
+tok = AutoTokenizer.from_pretrained(llm_id, token=False)
+llm = AutoModelForCausalLM.from_pretrained(
+    llm_id, token=False, dtype=torch.float16, device_map={"": "cuda:0"}, use_safetensors=True
+).eval()
+_ctu_lab_marker = secrets.token_hex(8)
+print(_ctu_lab_marker, llm_id, llm.device)
+```
+
+3. Từ gốc repo trong WSL, thay `TEN_CONTAINER` bằng tên vừa lấy. Nhập mã nhận diện ô, chọn đúng tài khoản Google đang giữ T4, chỉ nhập mã OAuth trong terminal. XGrammar cài ở kernel. Chọn số câu hỏi trong danh sách. Mỗi lượt dùng Agent thật với ngữ cảnh nguồn của câu trước, không đọc hay ghi lịch sử Web.
+
+```bash
+uvx --from google-colab-cli==0.8.1 python -B deploy/colab.py TEN_CONTAINER Qwen/Qwen3-4B-Instruct-2507
+```
+
+Dùng `/reconnect` khi kernel cùng phiên đang rảnh, `/exit` để đóng kết nối. Timeout hoặc đứt mạng có thể để GPU chạy nốt. Đợi kernel rảnh rồi chạy lại lệnh, xác thực lại và tự quyết định có gửi câu mới. Không phát lại tự động. Nếu mất kernel, chạy lại ô và dùng mã mới. Đổi model bằng cách thay cả `llm_id` và đối số cuối trên kernel trống, cần chat template tương thích Qwen, đủ VRAM và tokenizer được XGrammar hỗ trợ. Không có bảo đảm thời lượng GPU.
+
+**Các môi trường khác**
+
+- [Local runtime](https://research.google.com/colaboratory/local-runtimes.html) dùng phần cứng của máy chạy kernel. Giao diện Colab không cấp thêm GPU Google cho máy này. [Notebook thử](../deploy/colab.ipynb) dùng vLLM trên loopback. Chọn model, kiểm bộ nhớ, kiểm công cụ và dừng tiến trình sau khi thử.
+- Để laptop gọi model tự chạy trên GPU Google, phương án trực tiếp là [VM GPU Compute Engine](https://docs.cloud.google.com/compute/docs/gpus/create-vm-with-gpus) được cấp phép. Có thể dùng máy Linux GPU riêng tương tự. Giữ API trên loopback của VM, kiểm dấu vân tay SSH rồi chuyển cổng từ laptop bằng lệnh bên dưới. Chỉ dùng trên máy chủ mình được quản trị. [Cloud Run GPU với vLLM](https://docs.cloud.google.com/run/docs/tutorials/autoscale-vllm-with-gpu-metrics) là phương án dịch vụ có tính phí, cần cấu hình IAM và xác thực phù hợp. API LLM thuê ngoài do nhà cung cấp vận hành. Các phương án đó không sử dụng hạn mức Colab Free.
+
+```powershell
+ssh -N -o ExitOnForwardFailure=yes -L 127.0.0.1:18001:127.0.0.1:8001 -L 127.0.0.1:18002:127.0.0.1:8002 user@host
+```
+
+Từ Docker Desktop, thử `http://host.docker.internal:18001/v1` và cổng 18002 nếu có embedding. Cấp quyền theo nơi xử lý thật. Chưa thử đường GPU từ xa này. Không mở firewall hoặc công bố dịch vụ lên Internet.
 
 ## Khi gián đoạn hỏi đáp
 
@@ -96,12 +215,13 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\deploy\start.ps1
 
 Mở [Web](https://localhost:9444/) hoặc [giao diện di động trên trình duyệt](https://localhost:9444/?channel=mobile). Mật khẩu ban đầu ở `.secrets/preview/admin_password`. Đăng nhập và chat vẫn gọi API. Dừng bằng `docker compose -f deploy/compose.yaml down` trong cùng cửa sổ, rồi đóng cửa sổ đó.
 
-Để chạy Playwright, mở PowerShell mới. [Script kiểm Web](../deploy/test-web.ps1) tạo project tạm trên cổng 9443, gắn adapter thử và xóa volume thử sau khi chạy. Không dùng cấu hình thử để xác nhận kết nối AI thật.
+Để chạy Playwright, mở PowerShell mới. [Script kiểm Web](../deploy/test-web.ps1) tạo project tạm trên cổng 9443, chỉ gắn adapter thử ở chế độ preview và xóa volume thử sau khi chạy. Chạy lần lượt hai lệnh. Production kiểm đăng nhập, quản trị, nhật ký và vỏ ứng dụng với preview tắt. Không dùng cấu hình thử để xác nhận kết nối AI thật.
 
 ```powershell
 $env:PLAYWRIGHT_SKIP_BROWSER_GC = '1'
 npm --prefix client exec -- playwright install chromium --only-shell
 powershell -NoProfile -ExecutionPolicy Bypass -File .\deploy\test-web.ps1
+powershell -NoProfile -ExecutionPolicy Bypass -File .\deploy\test-web.ps1 -Production
 ```
 
 ### Android

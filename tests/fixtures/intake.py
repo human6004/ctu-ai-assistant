@@ -6,6 +6,7 @@ from pathlib import Path
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from ctu_assistant.files import unique_fields
 from ctu_assistant.worker import run_once
 
 
@@ -13,13 +14,6 @@ class Manifest(BaseModel):
     model_config = ConfigDict(extra="forbid")
     version: str
     records: list[object] = Field(min_length=1)
-
-
-def unique_fields(pairs: list[tuple[str, object]]) -> dict[str, object]:
-    fields = dict(pairs)
-    if len(fields) != len(pairs):
-        raise ValueError
-    return fields
 
 
 def decode(data: bytes, version: str) -> list[object]:

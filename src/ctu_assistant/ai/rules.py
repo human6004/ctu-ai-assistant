@@ -727,6 +727,8 @@ def preserves_case_condition(claim: str, source: str) -> bool:
     text, quote = _norm_key(claim), _norm_key(source)
     if text == quote:
         return True
+    if "được" in quote.split() and "phải" in text.split() and "phải" not in quote.split():
+        return False
     if re.search(r"\b(?:từ đủ|trở lên|không trong thời gian)\b", quote):
         return False
     if "trường hợp" not in quote:
@@ -810,7 +812,7 @@ NON_LEGAL_DATE_PHRASE = re.compile(
     r"(?:\b(?:ngày\s+)?(?:ban hành|ký(?:\s+ban\s+hành)?|ghi nhận|cập nhật|"
     r"kích hoạt(?:\s+release)?|phát hành)\s*:?\s*(?:(?:vào|lúc|là)\s+)?(?:ngày\s+)?"
     + DATE_TOKEN
-    + r"|(?:\bsố\s+\d+|[0-9A-Za-zÀ-ỹĐđ]+[/-][0-9A-Za-zÀ-ỹĐđ/.-]+)\s+ngày\s+"
+    + r"|(?:\bsố\s+\d+|[0-9A-Za-zÀ-ỹĐđ]+[/-][0-9A-Za-zÀ-ỹĐđ/.-]+)\)?\s+ngày\s+"
     + DATE_TOKEN
     + r")",
     re.IGNORECASE,

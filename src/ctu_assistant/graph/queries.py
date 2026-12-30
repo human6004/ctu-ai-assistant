@@ -154,9 +154,7 @@ VERSION_ACTIVE = f"""
      AND {NOT_TERMINATED})
 """
 
-EVIDENCE_RETURN = """
-    OPTIONAL MATCH (v)-[:SOURCED_FROM]->(f:SourceFragment)-[:IN_FILE]->(sf:SourceFile)
-    WHERE f.release_id = $release_id AND sf.release_id = $release_id
+PARENT_VERSIONS = """
     OPTIONAL MATCH (p1:LegalUnit)-[:HAS_CHILD]->(u)
     WHERE p1.release_id = $release_id
     OPTIONAL MATCH (p1)-[:HAS_VERSION]->(p1v:LegalUnitVersion)
@@ -175,6 +173,15 @@ EVIDENCE_RETURN = """
     WHERE p3v.release_id = $release_id
       AND p3v.effective_from <= $as_of
       AND (p3v.effective_to IS NULL OR $as_of < p3v.effective_to)
+"""
+
+EVIDENCE_RETURN = (
+    """
+    OPTIONAL MATCH (v)-[:SOURCED_FROM]->(f:SourceFragment)-[:IN_FILE]->(sf:SourceFile)
+    WHERE f.release_id = $release_id AND sf.release_id = $release_id
+"""
+    + PARENT_VERSIONS
+    + """
     RETURN d.id AS doc_id,
            d.number AS doc_number,
            d.title AS doc_title,
@@ -202,6 +209,7 @@ EVIDENCE_RETURN = """
            p3v.label AS great_grandparent_label,
            p3v.text AS great_grandparent_text
 """
+)
 
 
 class ReleaseUnavailableError(Exception):
@@ -446,24 +454,9 @@ RETRIEVAL_QUERIES = {
           AND u.release_id = $release_id
         OPTIONAL MATCH (prom:LegalDocument)-[:PROMULGATES]->(d)
         WHERE prom.release_id = $release_id
-        OPTIONAL MATCH (p1:LegalUnit)-[:HAS_CHILD]->(u)
-        WHERE p1.release_id = $release_id
-        OPTIONAL MATCH (p1)-[:HAS_VERSION]->(p1v:LegalUnitVersion)
-        WHERE p1v.release_id = $release_id
-          AND p1v.effective_from <= $as_of
-          AND (p1v.effective_to IS NULL OR $as_of < p1v.effective_to)
-        OPTIONAL MATCH (p2:LegalUnit)-[:HAS_CHILD]->(p1)
-        WHERE p2.release_id = $release_id
-        OPTIONAL MATCH (p2)-[:HAS_VERSION]->(p2v:LegalUnitVersion)
-        WHERE p2v.release_id = $release_id
-          AND p2v.effective_from <= $as_of
-          AND (p2v.effective_to IS NULL OR $as_of < p2v.effective_to)
-        OPTIONAL MATCH (p3:LegalUnit)-[:HAS_CHILD]->(p2)
-        WHERE p3.release_id = $release_id
-        OPTIONAL MATCH (p3)-[:HAS_VERSION]->(p3v:LegalUnitVersion)
-        WHERE p3v.release_id = $release_id
-          AND p3v.effective_from <= $as_of
-          AND (p3v.effective_to IS NULL OR $as_of < p3v.effective_to)
+    """
+    + PARENT_VERSIONS
+    + """
         WITH d, u, prom,
              p1.kind AS parent_kind, p1v.label AS parent_label, p1v.text AS parent_text,
              p2.kind AS grandparent_kind, p2v.label AS grandparent_label, p2v.text AS grandparent_text,
@@ -1051,6 +1044,27 @@ def read_topic_siblings(
         timeout=timeout,
     )
     return [str(r["unit_id"]) for r in rows if r.get("unit_id")]
+
+
+def prepare_exact(driver: Driver, release_id: str, as_of: str) -> None:
+    """Plan the direct citation and H1 reads without executing them or caching evidence."""
+    with driver.session(database="neo4j", default_access_mode=READ_ACCESS) as session:
+        for key in (
+            "release",
+            "exact_unit_candidates",
+            "read_unit_temporal",
+            "read_version_evidence",
+        ):
+            session.run(
+                "EXPLAIN " + RETRIEVAL_QUERIES[key],
+                release_id=release_id,
+                document_number="x",
+                unit_labels=["x"],
+                unit_ids=["x"],
+                version_ids=[] if key == "read_unit_temporal" else ["x"],
+                as_of=as_of,
+                limit=5,
+            ).consume()
 
 
 def read_versions_temporal(

@@ -124,10 +124,20 @@ test("22 · Mở lại giữ nguyên ngày trả lời và trích dẫn, chỉ c
     }];
     await route.fulfill({ json: rows });
   });
+  await page.route("**/runs/*/sources/f1", route => route.fulfill({
+    json: changed ? "Không khớp." : "Nộp hồ sơ trước 05 ngày.",
+  }));
   for (changed of [false, true]) {
     await page.reload();
     const log = thread(page);
     await expect(log.locator("blockquote")).toHaveText("Nộp hồ sơ trước 05 ngày.");
+    await log.getByRole("button", { name: "Mở đoạn nguồn" }).click();
+    if (changed) {
+      await expect(log.getByRole("alert")).toContainText("Không thể đối chiếu");
+    } else {
+      await expect(log).toContainText("Đã đối chiếu tệp nguồn · Trang 1");
+      await log.getByRole("button", { name: "Đóng đoạn nguồn" }).click();
+    }
     await expect(log).toContainText("Cần nộp hồ sơ trước năm ngày.");
     await expect(log).toContainText("ANSWERED");
     await expect(log).toContainText("01/04/2025");

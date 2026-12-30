@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import asyncio
+import json
+import logging
 from collections.abc import AsyncIterator, Callable, Mapping, Sequence
 from dataclasses import replace
 from datetime import date
@@ -19,10 +21,10 @@ from langgraph.graph import END, START, StateGraph
 from langgraph.types import Command, Interrupt, interrupt
 from neo4j import Driver
 
-from ctu_assistant.models import ChatModelPort, EmbeddingPort, RerankerPort
+from ctu_assistant.models import ChatModelPort, EmbeddingPort, RerankerPort, ToolModel
 
+from . import agent, memory, planning
 from . import answer as answer_mod
-from . import memory, planning
 from .public import (
     Answer,
     Citation,
@@ -68,10 +70,12 @@ from .rules import (
     extract_subject_dimensions,
 )
 
-INTRO = (
+GREETING = (
     "Xin chào Anh/Chị! Trợ lý AI của Đại học Cần Thơ hỗ trợ cán bộ, giảng viên "
-    "tra cứu văn bản và quy trình nghiệp vụ của trường.\n\n"
-    "Hiện nguồn văn bản chưa sẵn sàng nên Trợ lý chỉ có thể giới thiệu phạm vi hỗ trợ."
+    "tra cứu văn bản và quy trình nghiệp vụ của trường."
+)
+INTRO = GREETING + (
+    "\n\nHiện nguồn văn bản chưa sẵn sàng nên Trợ lý chỉ có thể giới thiệu phạm vi hỗ trợ."
 )
 NO_SOURCE = (
     "Nguồn văn bản hiện chưa sẵn sàng. Trợ lý chưa thể kiểm tra căn cứ để trả lời câu hỏi này. "
@@ -95,6 +99,7 @@ UNAVAILABLE_MODEL = "Mô hình tạm thời không khả dụng. Anh/Chị vui l
 UNVERIFIED = "Trợ lý chưa thể xác minh câu trả lời. Anh/Chị vui lòng thử lại sau."
 
 STATIC_TEMPLATES = (
+    GREETING,
     INTRO,
     NO_SOURCE,
     UNAVAILABLE_MODEL,
@@ -176,6 +181,8 @@ def address_template(text: str, address: str) -> str:
 
 def route_after_understand(state: State) -> str:
     path = state["route"]
+    if path == "agent":
+        return "agent"
     if path == "meta":
         return "generate_meta"
     if path == "direct_lookup":
@@ -190,7 +197,11 @@ def route_after_retrieve_exact(
 ) -> Literal["verify_legal", "respond_fixed", "await_clarification"]:
     if state.get("pending_clarification") is not None:
         return "await_clarification"
-    return "respond_fixed" if state.get("fixed") is not None else "verify_legal"
+    return (
+        "respond_fixed"
+        if state.get("fixed") is not None or state.get("route") == "model_unavailable"
+        else "verify_legal"
+    )
 
 
 def route_after_retrieve_hybrid(
@@ -410,6 +421,29 @@ def _build_gap_note(
     return address_template(INSUFFICIENT, address)
 
 
+def _empty_evidence() -> State:
+    return State(
+        fixed=None,
+        evidences=[],
+        external_refs=[],
+        resolutions=[],
+        required_companions={},
+        regulation_resolution=None,
+        disallowed_version_ids=frozenset(),
+        conflicting_version_ids=frozenset(),
+        conflicting_evidences=[],
+        clarify_evidences=[],
+        clarify_units=(),
+        generated_draft=None,
+        last_verified=None,
+        retry_result=None,
+        retry_topics={},
+        retry_gaps=(),
+        feedback=None,
+        pending_target=None,
+    )
+
+
 class Runtime:
     explicit_as_of = staticmethod(planning.explicit_as_of)
     resolve_dates = staticmethod(planning.resolve_dates)
@@ -438,7 +472,13 @@ class Runtime:
         self.model = model
         self.read_turn = read_turn
         self.retrieval_config = retrieval_config or RetrievalConfig()
-        self.budget_config = budget_config or BudgetConfig()
+        self.budget_config = budget_config or (
+            BudgetConfig(
+                max_iterations=4, max_regenerations=0, deadline_ms=int(model_timeout * 1000)
+            )
+            if isinstance(model, ToolModel)
+            else BudgetConfig()
+        )
         self.retriever = Retriever(
             graphs, embeddings, reranker=reranker, config=self.retrieval_config
         )
@@ -447,6 +487,8 @@ class Runtime:
 
         graph = StateGraph(State)
         graph.add_node("understand", self.understand)
+        graph.add_node("agent", self.agent_loop)
+        graph.add_conditional_edges("agent", route_after_retrieve_exact)
         graph.add_node("respond_fixed", self.respond_fixed)
         graph.add_node("generate_meta", self.generate_meta)
         graph.add_node("verify_meta", self.verify_meta)
@@ -462,6 +504,7 @@ class Runtime:
             "understand",
             route_after_understand,
             {
+                "agent": "agent",
                 "generate_meta": "generate_meta",
                 "retrieve_exact": "retrieve_exact",
                 "retrieve_hybrid": "retrieve_hybrid",
@@ -736,24 +779,7 @@ class Runtime:
                 "asks_event_date": asks_event_date,
                 "run_id": str(state["run"].run_id),
             },
-            fixed=None,
-            evidences=[],
-            external_refs=[],
-            resolutions=[],
-            required_companions={},
-            regulation_resolution=None,
-            disallowed_version_ids=frozenset(),
-            conflicting_version_ids=frozenset(),
-            conflicting_evidences=[],
-            clarify_evidences=[],
-            clarify_units=(),
-            generated_draft=None,
-            last_verified=None,
-            retry_result=None,
-            retry_topics={},
-            retry_gaps=(),
-            feedback=None,
-            pending_target=None,
+            **_empty_evidence(),
         )
 
     async def _clarify_missing_temporal_fact(
@@ -766,7 +792,7 @@ class Runtime:
         run = state["run"]
         release = run.release
         budget = self._budget(state)
-        as_of, event_date, as_of_source = self._effective_dates(state)
+        _, event_date, _ = self._effective_dates(state)
         req = item.resolution.missing_fact
         assert req is not None
         known_state = frozenset({"event_date"}) if event_date is not None else frozenset()
@@ -788,26 +814,13 @@ class Runtime:
         if release is None or not item.companions:
             return {"fixed": self._source_unavailable(state)}
         try:
-            checked = await answer_mod.verify_draft(
-                answer_mod.build_exact_draft(item.companions),
-                release=release,
-                as_of=as_of,
-                event_date=event_date,
-                as_of_source=as_of_source,
-                evidences=item.companions,
-                retriever=self.retriever,
-                model=self.model,
-                budget=budget,
-                model_timeout=self.model_timeout,
-                exact_verbatim=True,
-            )
+            citations = await self._verify_quotes(state, item.companions)
         except SourceUnavailableError:
             return {"fixed": self._source_unavailable(state)}
         except BudgetExceededError:
             return {"fixed": self._insufficient(state, profile=profile)}
-        if not checked.passed:
+        if not citations:
             return {"fixed": self._insufficient(state, profile=profile)}
-        citations = checked.citations
         text = "\n".join(item.system_notes) if item.system_notes else INSUFFICIENT
 
         if pol.action != "CLARIFY":
@@ -861,7 +874,6 @@ class Runtime:
         run = state["run"]
         release = run.release
         budget = self._budget(state)
-        as_of, event_date, as_of_source = self._effective_dates(state)
         # Applicability already evaluated state. A range may leave a threshold unresolved.
         pol = decide(
             PolicySignals(
@@ -881,26 +893,13 @@ class Runtime:
         citations: tuple[Citation, ...] = ()
         if release is not None and clarify_evs:
             try:
-                checked = await answer_mod.verify_draft(
-                    answer_mod.build_exact_draft(clarify_evs),
-                    release=release,
-                    as_of=as_of,
-                    event_date=event_date,
-                    as_of_source=as_of_source,
-                    evidences=clarify_evs,
-                    retriever=self.retriever,
-                    model=self.model,
-                    budget=budget,
-                    model_timeout=self.model_timeout,
-                    exact_verbatim=True,
-                )
+                citations = await self._verify_quotes(state, clarify_evs)
             except SourceUnavailableError:
                 return {"fixed": self._source_unavailable(state)}
             except BudgetExceededError:
                 return {"fixed": self._insufficient(state, profile=profile)}
-            if not checked.passed:
+            if not citations:
                 return {"fixed": self._insufficient(state, profile=profile)}
-            citations = checked.citations
         address = run.user_context.form_of_address
         if pol.action != "CLARIFY":
             if budget.clarifications >= budget.max_clarify_per_turn:
@@ -986,6 +985,10 @@ class Runtime:
             budget.tool_calls = req.trace.tool_calls
             budget.model_calls = req.trace.model_calls
             budget.regenerations = req.trace.regenerations
+        if req.missing_facts == ("date",) and isinstance(self.model, ToolModel):
+            cutoff = planning.explicit_as_of(reply_text)
+            if cutoff:
+                run = replace(run, as_of=cutoff, as_of_source="explicit_as_of")
         raw_aliases = pending.get("org_aliases") or ()
         org_aliases = tuple((str(a), str(b)) for a, b in raw_aliases)
         new_facts, new_excluded, new_event_date = extract_clarification_facts(
@@ -1036,25 +1039,16 @@ class Runtime:
             "next_step": "__end__",
         }
 
-    async def _verify_conflict_citations(
-        self, state: State, conflicting_evs: Sequence[EvidenceItem]
+    async def _verify_quotes(
+        self, state: State, evidences: Sequence[EvidenceItem]
     ) -> tuple[Citation, ...]:
         run = state["run"]
         release = run.release
-        if release is None or not conflicting_evs:
+        if release is None or not evidences:
             return ()
-        if len(conflicting_evs) > answer_mod.MAX_CLAIMS:
+        if len(evidences) > answer_mod.MAX_CLAIMS:
             return ()
-        draft = answer_mod.GeneratedDraft(
-            claims=[
-                answer_mod.DraftClaim(
-                    claim_id=f"conflict-{idx}",
-                    text=ev.quote,
-                    evidence_refs=[ev.version_id],
-                )
-                for idx, ev in enumerate(conflicting_evs, start=1)
-            ]
-        )
+        draft = answer_mod.build_exact_draft(evidences)
         as_of, event_date, as_of_source = self._effective_dates(state)
         checked = await answer_mod.verify_draft(
             draft,
@@ -1062,7 +1056,7 @@ class Runtime:
             as_of=as_of,
             event_date=event_date,
             as_of_source=as_of_source,
-            evidences=conflicting_evs,
+            evidences=evidences,
             retriever=self.retriever,
             model=self.model,
             budget=self._budget(state),
@@ -1096,7 +1090,7 @@ class Runtime:
             )
         )
         try:
-            conflict_citations = await self._verify_conflict_citations(state, conflicting_evs)
+            conflict_citations = await self._verify_quotes(state, conflicting_evs)
         except SourceUnavailableError:
             return self._source_unavailable(state)
         except BudgetExceededError:
@@ -1128,6 +1122,7 @@ class Runtime:
         other = state.get("other", False)
         if (
             self.model
+            and not isinstance(self.model, ToolModel)
             and run.release
             and self.read_turn
             and not state.get("clarify_replies")
@@ -1412,7 +1407,7 @@ class Runtime:
 
     async def generate_meta(self, state: State) -> State:
         get_stream_writer()("generating")
-        if self.model is None:
+        if self.model is None or isinstance(self.model, ToolModel):
             return {"draft": INTRO}
         try:
             budget = self._budget(state)
@@ -1435,7 +1430,7 @@ class Runtime:
         if state["draft"] == INTRO:
             allowed = self._with_policy(
                 state,
-                text=INTRO,
+                text=GREETING if state["run"].release else INTRO,
                 status="ANSWERED",
                 profile=profile,
                 reason=None,
@@ -1482,6 +1477,16 @@ class Runtime:
             return {"fixed": self._insufficient(state, profile=TEMPLATES)}
 
         write("checking_validity")
+        # Never treat extra instructions between the unit and number as a title.
+        if decision.document_title and not any(
+            planning.normalize_text(ev.doc_title).casefold().partition(" (")[0]
+            == decision.document_title
+            for ev in lookup.evidences
+        ):
+            if not isinstance(self.model, ToolModel):
+                return {"fixed": self._insufficient(state, profile=TEMPLATES)}
+            agent_state: State = {**state, "route": "agent"}
+            return {"route": "agent", **await self.agent_loop(agent_state)}
         updated_channels = ["exact"] if lookup.resolutions else []
         state_view: State = {
             **state,
@@ -1559,6 +1564,216 @@ class Runtime:
             updates["clarify_units"] = res.clarify_units
             updates["org_aliases"] = res.org_aliases
         return updates
+
+    async def agent_loop(self, state: State) -> State:
+        model = self.model
+        run = state["run"]
+        release = run.release
+        assert isinstance(model, ToolModel) and release
+        write = get_stream_writer()
+        budget = self._budget(state)
+        question = self._question_standalone(state) or run.question
+        if not model.allowed(release.release_id, run.question, *state.get("clarify_replies", ())):
+            logging.getLogger("ctu.requests").warning(
+                "LLM access denied: check endpoint, key, release and approved inputs"
+            )
+            return {"route": "model_unavailable"}
+        as_of, event_date, source = self._effective_dates(state)
+        messages: list[dict[str, Any]] = [{"role": "system", "content": agent.SYSTEM}]
+        if self.read_turn:
+            previous = await asyncio.to_thread(self.read_turn, run, None)
+            if previous and (units := previous.get("source_units")):
+                question = (
+                    "Nguồn lượt trước, chỉ để định hướng nếu hỏi tiếp, cần tra lại: "
+                    + ", ".join(units)
+                    + "\nCâu hỏi: "
+                    + question
+                )
+        messages[0]["content"] += f" Ngày xét: {as_of.isoformat()}."
+        messages.append({"role": "user", "content": question})
+        refs: dict[int, EvidenceItem] = {}
+        ref_ids: dict[str, int] = {}
+        seeds: set[int] = set()
+        seen: set[tuple[str, str]] = set()
+        updates: State = {}
+        available = set(agent.ACTIONS)
+        if not self.retriever.can_embed(release):
+            available.remove("vector")
+        try:
+            while True:
+                choices = available.copy()
+                if seen or not budget.clarifications_remaining():
+                    choices.discard("clarify")
+                if not refs:
+                    choices -= {"traversal", "answer"}
+                # Reserve readbacks for claims and conflicts, even after a resume.
+                # Scope checks can take five reads, plus one embedding for vector.
+                search_budget = budget.max_tool_calls - budget.tool_calls - 2
+                if search_budget < 6:
+                    choices.discard("vector")
+                if (
+                    not budget.retrievals_remaining()
+                    or search_budget < 5
+                    or budget.max_model_calls - budget.model_calls <= 2
+                ):
+                    if not refs:
+                        break
+                    choices &= {"answer", "abstain"}
+                if choices == {"answer", "abstain"}:
+                    messages.append({"role": "user", "content": agent.FINAL_STEP})
+                tools = agent.tools(choices)
+                if refs:
+                    write("generating")
+                tokens = budget.consume_model(json.dumps([messages, tools], ensure_ascii=False))
+                async with asyncio.timeout(budget.remaining_seconds()):
+                    message = await model.complete(
+                        messages, tokens, tools=tools, tool_choice="required"
+                    )
+                if not message.get("tool_calls"):
+                    logging.getLogger("ctu.requests").warning(
+                        "Expected native tool_calls, received none"
+                    )
+                    return {**updates, "route": "model_unavailable"}
+                name, args = agent.action(message)
+                call_id = message["tool_calls"][0].get("id")
+                if name not in choices:
+                    break
+                if isinstance(args, agent.Finish):
+                    claims = [
+                        answer_mod.DraftClaim(
+                            claim_id=f"c{i}",
+                            text=point.text or refs[point.refs[0]].quote,
+                            evidence_refs=[
+                                refs[ref].version_id for ref in dict.fromkeys(point.refs)
+                            ],
+                        )
+                        for i, point in enumerate(args.claims, 1)
+                        if all(ref in refs for ref in point.refs)
+                    ]
+                    if not claims:
+                        break
+                    missing = args.missing
+                    if len(claims) != len(args.claims) and missing == "none":
+                        missing = "other"
+                    gaps = (
+                        [answer_mod.EvidenceGap(gap_id=missing, description="Thiếu căn cứ")]
+                        if missing != "none"
+                        else []
+                    )
+                    return {
+                        **updates,
+                        "generated_draft": answer_mod.GeneratedDraft(claims=claims, gaps=gaps),
+                    }
+                if isinstance(args, agent.Clarify):
+                    budget.consume_clarification()
+                    request = ClarificationRequest(
+                        question=agent.QUESTIONS[args.fact],
+                        missing_facts=(args.fact,),
+                        model_profile=model.profile,
+                        trace=self._trace(state),
+                    )
+                    return self._clarify_checkpoint_update(
+                        state, request=request, asks_event_date=False
+                    )
+                if isinstance(args, agent.Traverse) and (
+                    args.ref not in refs or args.ref not in seeds
+                ):
+                    break
+                key = (name, " ".join(args.model_dump_json().casefold().split()))
+                if name == "abstain" or (key in seen and not refs):
+                    break
+                if key in seen:
+                    available &= {"answer", "abstain"}
+                    agent.result(messages, name, args, {"error": "duplicate_query"}, call_id)
+                    continue
+                seen.add(key)
+                budget.consume_iteration()
+                started = monotonic()
+                write("retrieving")
+                try:
+                    result = await self.retriever.hybrid_search(
+                        release,
+                        channel=name,
+                        query=args.query if isinstance(args, agent.Search) else run.question,
+                        document_numbers=(args.document,) if isinstance(args, agent.Exact) else (),
+                        unit_labels=(args.unit,) if isinstance(args, agent.Exact) else (),
+                        seed=refs[args.ref].unit_id if isinstance(args, agent.Traverse) else None,
+                        prior_units=[
+                            r.resolution.unit_id
+                            for r in state["resolutions"]
+                            if r.evidence and r.evidence.version_id in ref_ids
+                        ],
+                        original_question=run.question,
+                        as_of=as_of,
+                        event_date=event_date,
+                        as_of_source=source,
+                        user_context=run.user_context,
+                        budget=budget,
+                        state_facts=self._state_facts(state),
+                        excluded_state_facts=state.get("excluded_state_facts", ()),
+                    )
+                except SourceUnavailableError as exc:
+                    if name != "vector" or str(exc) not in {
+                        "embedding_failed",
+                        "invalid_query_vector",
+                        "embedding_unavailable_or_mismatch",
+                    }:
+                        raise
+                    available.discard("vector")
+                    agent.result(messages, name, args, {"error": "embedding_unavailable"}, call_id)
+                    continue
+                write("checking_validity")
+                updates.update(self._record_search_result(state, result))
+                state = {**state, **updates}
+                logging.getLogger("ctu.requests").info(
+                    json.dumps(
+                        {
+                            "tool": name,
+                            "step": budget.iterations,
+                            "hits": len(result.evidences),
+                            "elapsed_ms": round((monotonic() - started) * 1000),
+                        }
+                    )
+                )
+                if item := _find_primary_clarification(result.resolutions):
+                    return await self._clarify_missing_temporal_fact(
+                        state, item, profile=model.profile
+                    )
+                reg = result.regulation_resolution
+                if reg and reg.kind == "NEEDS_CLARIFICATION" and reg.missing_facts:
+                    return await self._clarify_missing_applicability_fact(
+                        state, reg, profile=model.profile
+                    )
+                rows = []
+                if result.regulation_resolution:
+                    refs.clear()
+                for ev in result.evidences:
+                    ref = ref_ids.setdefault(ev.version_id, len(ref_ids) + 1)
+                    refs[ref] = ev
+                    if ev.unit_id in result.direct_units:
+                        seeds.add(ref)
+                    rows.append(
+                        {
+                            "ref": ref,
+                            "document": ev.doc_number,
+                            "unit": ev.unit_path,
+                            "text": ev.quote,
+                        }
+                    )
+                agent.result(messages, name, args, rows, call_id)
+        except SourceUnavailableError:
+            return {"fixed": self._source_unavailable(state)}
+        except BudgetExceededError:
+            return {"fixed": self._insufficient(state, profile=model.profile)}
+        except Exception as exc:  # noqa: BLE001 - isolate endpoint errors
+            logging.getLogger("ctu.requests").warning("Agent action failed: %s", type(exc).__name__)
+            return {**updates, "route": "model_unavailable"}
+        if (reg := state.get("regulation_resolution")) and reg.conflicts:
+            return {
+                **updates,
+                "fixed": await self._conflict_abstain(state, reg, profile=model.profile),
+            }
+        return {**updates, "fixed": self._insufficient(state, profile=model.profile)}
 
     async def retrieve_hybrid(self, state: State) -> State:
         write = get_stream_writer()
@@ -1856,6 +2071,9 @@ class Runtime:
                     conflicting_version_ids=conflicting_ids,
                     resolution=reg_res,
                     fallback=previous,
+                    question=(self._question_standalone(state) or run.question)
+                    if state.get("route") == "agent"
+                    else None,
                 )
             except SourceUnavailableError:
                 write(self._source_unavailable(state))
@@ -1888,6 +2106,7 @@ class Runtime:
         if not result.passed:
             if (
                 not exact_verbatim
+                and state.get("route") != "agent"
                 and budget.regenerations < budget.max_regenerations
                 and budget.model_calls + 2 <= budget.max_model_calls
                 and budget.tool_calls < budget.max_tool_calls
@@ -2083,7 +2302,7 @@ class Runtime:
         if pol.reason == "conflict" and reg_res is not None and reg_res.conflicts:
             conflicting_evs = state.get("conflicting_evidences", [])
             try:
-                conflict_citations = await self._verify_conflict_citations(state, conflicting_evs)
+                conflict_citations = await self._verify_quotes(state, conflicting_evs)
             except SourceUnavailableError:
                 write(self._source_unavailable(state))
                 return {"next_step": "__end__"}
@@ -2141,6 +2360,12 @@ class Runtime:
                 for note in item.system_notes
             )
         )
+        if state.get("route") == "agent":
+            topic = answer_mod.missing_topic([g.gap_id for g in gaps])
+            if topic and any(answer_mod.missing_part(c) == topic for c in result.claims):
+                topic = None
+        else:
+            topic = answer_mod.missing_topic(state["decision"].classification.intents)
         note = (
             "\n".join(unknown_notes)
             if unknown_notes and not relevant_refs
@@ -2153,7 +2378,7 @@ class Runtime:
                     dict.fromkeys(part for part in (result.missing_part, *omitted) if part)
                 )
                 or (previous.missing_part if previous else None)
-                or answer_mod.missing_topic(state["decision"].classification.intents),
+                or topic,
             )
         )
 
@@ -2203,12 +2428,15 @@ class Runtime:
         exact = answer.trace is not None and answer.trace.route_path == "direct_lookup"
         if (
             run.release is None
+            or isinstance(self.model, ToolModel)
             or answer.contact_guidance is not None
             or not answer_mod.needs_guidance(
                 question, answer.status, answer.reason, answer.citations
             )
         ):
             return answer
+        if answer.status == "UNAVAILABLE":
+            return replace(answer, contact_guidance=ContactGuidance(kind="unknown", units=[]))
         budget = self._budgets[run.run_id]
         try:
             assignments, result = await self.retriever.find_assignments(
@@ -2361,6 +2589,7 @@ class Runtime:
 
     async def start_run(self, run: Run) -> AsyncIterator[Stage | ClarificationRequest | Answer]:
         initial = State(
+            **_empty_evidence(),
             run=run,
             rewritten=None,
             other=extract_question_applicability(run.question).asking_for_other,
@@ -2372,18 +2601,7 @@ class Runtime:
             clarify_event_date=None,
             preserve_as_of=False,
             pending_clarification=None,
-            fixed=None,
             draft=None,
-            evidences=[],
-            external_refs=[],
-            resolutions=[],
-            required_companions={},
-            regulation_resolution=None,
-            disallowed_version_ids=frozenset(),
-            conflicting_version_ids=frozenset(),
-            conflicting_evidences=[],
-            clarify_evidences=[],
-            clarify_units=(),
             channels_used=[],
             allowlist_version=None,
             fulltext_variant=None,
@@ -2392,14 +2610,7 @@ class Runtime:
             candidates_by_channel={},
             fused_unit_count=0,
             tried_targets=[],
-            pending_target=None,
-            generated_draft=None,
-            last_verified=None,
             exact_verbatim=False,
-            feedback=None,
-            retry_result=None,
-            retry_topics={},
-            retry_gaps=(),
             next_step="__end__",
         )
         async for event in self._consume(run, initial):

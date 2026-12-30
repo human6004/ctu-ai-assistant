@@ -7,3 +7,11 @@ export const uiPreview = import.meta.env.MODE !== "android" &&
       admin: () => import("../admin/Admin"),
     }
   : undefined;
+
+export const conversationTitle = "Đăng ký sử dụng phòng hội thảo";
+
+export const profile = {
+  office: "Khoa Kỹ thuật (mẫu)",
+  position: "Giảng viên",
+  formOfAddress: "Anh/Chị",
+};
