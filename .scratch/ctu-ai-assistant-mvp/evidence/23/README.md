@@ -1,6 +1,6 @@
 # Ticket 23 · Hỏi nối tiếp trong một hội thoại
 
-[Ticket và AC](../../issues/23-hoi-noi-tiep-va-tom-tat.md) · [Thiết kế bộ nhớ](../../../../docs/MEMORY.md) · [Kiểm thử REST và SSE](../../../../tests/api/test_follow_up.py)
+[Ticket và AC](https://github.com/human6004/ctu-ai-assistant/blob/556ae973096ecbb894726134d8b10b7446aecb0d/.scratch/ctu-ai-assistant-mvp/issues/23-hoi-noi-tiep-va-tom-tat.md) · [Thiết kế bộ nhớ](https://github.com/human6004/ctu-ai-assistant/blob/556ae973096ecbb894726134d8b10b7446aecb0d/docs/MEMORY.md) · [Kiểm thử REST và SSE](../../../../tests/api/test_follow_up.py)
 
 Nhánh `feat/23-follow-up` tách từ `master` và `origin/master` tại `53ece84df262a37787fff9acd0306d957c3e945c`, sau Ticket 22. Migration [014](../../../../migrations/014_follow_up.sql) cấp thêm quyền cập nhật cột `app.runs.as_of` cho `ctu_api`. Backend ghi ngày xét cùng kết quả hoặc yêu cầu làm rõ, chỉ cho lượt `running` của chủ hội thoại. Nghiệm thu theo Seam 1 với dữ liệu thử của Ticket 19, PostgreSQL 17.11 và hai Neo4j 5.26. Builder dựng hai Graph Release. Adapter mô hình và embedding dùng kịch bản thử. Hệ thống thật xử lý phiên, phân quyền, lưu tin, checkpoint LangGraph, truy xuất, quy tắc và kiểm chứng H1.
 

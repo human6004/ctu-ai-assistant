@@ -1,6 +1,6 @@
 # Ticket 19 · Hỏi đúng dữ kiện thiếu và tiếp tục lượt đang chờ
 
-26/12/2026 · [Ticket 19](../../issues/19-hoi-lam-ro-va-tiep-tuc.md) · [Kiểm thử Seam 1](../../../../tests/api/test_clarification_resume.py) · [Kiểm thử trích dữ kiện](../../../../tests/rules/test_clarification_facts.py) · [Checkpointer mã hóa](../../../../src/ctu_assistant/ai/memory.py) · [Runtime](../../../../src/ctu_assistant/ai/runtime.py)
+26/12/2026 · [Ticket 19](https://github.com/human6004/ctu-ai-assistant/blob/556ae973096ecbb894726134d8b10b7446aecb0d/.scratch/ctu-ai-assistant-mvp/issues/19-hoi-lam-ro-va-tiep-tuc.md) · [Kiểm thử Seam 1](../../../../tests/api/test_clarification_resume.py) · [Kiểm thử trích dữ kiện](../../../../tests/rules/test_clarification_facts.py) · [Checkpointer mã hóa](../../../../src/ctu_assistant/ai/memory.py) · [Runtime](../../../../src/ctu_assistant/ai/runtime.py)
 
 Nhánh `feat/19-clarification-and-resume` trong worktree riêng tách từ `master` (`bc9d7d7`). Kiểm thử tích hợp Seam 1 chạy trên PostgreSQL 17.11 và hai đích Neo4j 5.26 Community thật (`neo4j-blue`, `neo4j-green`) qua Testcontainers với hai tài khoản thật tạo qua Ticket 29 (`POST /api/v1/admin/users`), chỉ giả lập `ChatModelPort` và `EmbeddingPort`; không chạm dataset thật hay Local LLM thật.
 
@@ -28,7 +28,7 @@ Mốc so sánh `bc9d7d7` trên `master`. Review gồm cả tệp mới chưa đ�
 - [Quyền sở hữu và khóa](../../../../src/ctu_assistant/backend/conversations.py) được kiểm trước khi chuyển trạng thái. Ca tài khoản B đọc hoặc hủy lượt quá hạn đang bị khóa của A phải trả 404 ngay. Ca gửi trước hạn nhưng phải chờ khóa đến sau hạn phải kết thúc `expired`.
 - [Registry](../../../../migrations/011_clarification.sql) chỉ nhả đích sau khi chuyển trạng thái được ghi nhận. Ca kiểm giữ khóa ghi tin trả lời qua hạn, dùng quyền Builder kiểm tra đích vẫn chưa ghi được, rồi tiếp tục đúng release cũ.
 - Hủy khi kiểm tra hàng đợi không được khởi chạy mô hình. Ca kiểm trì hoãn truy vấn PostgreSQL và hủy sau khi có biên nhận. Chỉ đợt nhận hủy được xóa `draining` sau khi tác vụ đã thoát. Mốc đo thời gian của lượt giữ từ câu gốc qua các lần resume, kể cả sau khởi động lại.
-- [Luồng SSE](../../../../docs/API_DESIGN.md) trả 410 cho con trỏ cũ bị hụt sự kiện. Vết truy xuất của câu trước được xóa khi mở run độc lập.
+- [Luồng SSE](https://github.com/human6004/ctu-ai-assistant/blob/556ae973096ecbb894726134d8b10b7446aecb0d/docs/API_DESIGN.md) trả 410 cho con trỏ cũ bị hụt sự kiện. Vết truy xuất của câu trước được xóa khi mở run độc lập.
 
 ### Spec
 

@@ -1,8 +1,8 @@
 # Ticket 11 · Tra điều khoản và hỏi ngắn có trích dẫn từ Graph Release thử
 
-25/12/2026 · [Ticket 11](../../issues/11-tra-truc-tiep-co-trich-dan.md) · [Hợp đồng REST và SSE](../../../../docs/API_DESIGN.md#43-các-loại-sự-kiện) · [Kiểm thử Seam 1](../../../../tests/api/test_direct_citation.py)
+25/12/2026 · [Ticket 11](https://github.com/human6004/ctu-ai-assistant/blob/556ae973096ecbb894726134d8b10b7446aecb0d/.scratch/ctu-ai-assistant-mvp/issues/11-tra-truc-tiep-co-trich-dan.md) · [Hợp đồng REST và SSE](https://github.com/human6004/ctu-ai-assistant/blob/556ae973096ecbb894726134d8b10b7446aecb0d/docs/API_DESIGN.md#43-các-loại-sự-kiện) · [Kiểm thử Seam 1](../../../../tests/api/test_direct_citation.py)
 
-Nhánh `feat/11-direct-citation` từ `master` (`61f537d`). Phụ thuộc [Ticket 10](../../issues/10-kich-hoat-va-rollback-release.md) đã hoàn tất. Kiểm thử chạy trên PostgreSQL 17.11 và hai instance Neo4j 5.26 Community thật qua Testcontainers. Snapshot thử đi qua quy trình đầy đủ `POST /releases/jobs` → Builder `run_once` / `stage` / `verify_release` → `LEGAL_OFFICER` phê duyệt → `ADMIN` kích hoạt. Chỉ giả lập `ChatModelPort` và `EmbeddingPort`; không thay bộ truy xuất hay Answer Verifier, không dùng dataset thật hay model local.
+Nhánh `feat/11-direct-citation` từ `master` (`61f537d`). Phụ thuộc [Ticket 10](https://github.com/human6004/ctu-ai-assistant/blob/556ae973096ecbb894726134d8b10b7446aecb0d/.scratch/ctu-ai-assistant-mvp/issues/10-kich-hoat-va-rollback-release.md) đã hoàn tất. Kiểm thử chạy trên PostgreSQL 17.11 và hai instance Neo4j 5.26 Community thật qua Testcontainers. Snapshot thử đi qua quy trình đầy đủ `POST /releases/jobs` → Builder `run_once` / `stage` / `verify_release` → `LEGAL_OFFICER` phê duyệt → `ADMIN` kích hoạt. Chỉ giả lập `ChatModelPort` và `EmbeddingPort`; không thay bộ truy xuất hay Answer Verifier, không dùng dataset thật hay model local.
 
 ## Đối chiếu nghiệm thu
 
@@ -54,7 +54,7 @@ uv run --locked pytest -v
 
 ## Kiểm lại sau review độc lập
 
-So với `61f537d`, tính cả file chưa theo dõi. Dùng Seam 1 đã chốt tại [spec](../../spec.md#ba-seam-kiểm-thử-đã-chốt). Dựng release qua Builder, phê duyệt và kích hoạt trên Testcontainers. Các ca sai nguồn chỉ tác động vào fixture tạm.
+So với `61f537d`, tính cả file chưa theo dõi. Dùng Seam 1 đã chốt tại [spec](https://github.com/human6004/ctu-ai-assistant/blob/556ae973096ecbb894726134d8b10b7446aecb0d/.scratch/ctu-ai-assistant-mvp/spec.md#ba-seam-kiểm-thử-đã-chốt). Dựng release qua Builder, phê duyệt và kích hoạt trên Testcontainers. Các ca sai nguồn chỉ tác động vào fixture tạm.
 
 ### Standards
 

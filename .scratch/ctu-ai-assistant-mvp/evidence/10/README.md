@@ -1,6 +1,6 @@
 # Ticket 10 · Đổi Graph Release và rollback khi vẫn có lượt đang chạy
 
-25/12/2026 · [Ticket 10](../../issues/10-kich-hoat-va-rollback-release.md) · [Hợp đồng REST](../../../../docs/API_DESIGN.md#chuyển-graph-release-ở-ticket-10) · [Kiểm thử S1 và S2](../../../../tests/builder/test_release.py)
+25/12/2026 · [Ticket 10](https://github.com/human6004/ctu-ai-assistant/blob/556ae973096ecbb894726134d8b10b7446aecb0d/.scratch/ctu-ai-assistant-mvp/issues/10-kich-hoat-va-rollback-release.md) · [Hợp đồng REST](https://github.com/human6004/ctu-ai-assistant/blob/556ae973096ecbb894726134d8b10b7446aecb0d/docs/API_DESIGN.md#chuyển-graph-release-ở-ticket-10) · [Kiểm thử S1 và S2](../../../../tests/builder/test_release.py)
 
 Nhánh `codex/10-release` từ `c0e923d66f5c9381dc8a750f748792a133645963` trên master sau PR #31. Phụ thuộc 02 và 09 đã hoàn tất. Dùng TestClient của FastAPI, PostgreSQL 17.11 và hai Neo4j 5.26 Community trong Testcontainers. API và worker dùng role riêng. Fixture gồm văn bản tổng hợp, thư mục tạm và embedding giả. Test ghim lượt dùng Runtime thật, ChatModelPort giả giữ chậm câu chào, ghi nhận tham chiếu tại đầu vào `start_run`. Bộ hồi quy Ticket 04 kiểm thêm HTTPS và SSE qua Caddy.
 
@@ -18,11 +18,11 @@ Trong lượt hồi quy, đo trên cùng đồng hồ PostgreSQL của Testconta
 
 Ở lượt chạy cuối, `test_rollback` đo bằng `perf_counter` từ trước POST đến khi FastAPI TestClient trả về, gồm cả tác vụ dọn green. JUnit ghi `rollback elapsed 17.400s`. Hai phép đo khác lượt, khác điểm kết thúc, không lấy hiệu để ước tính thời gian dọn đích. Sau review, lượt chạy lại `test_rollback` ghi `19.060s` cùng cách đo. Số đo dao động theo lần khởi động lạnh của container.
 
-Khoảng cách với kỳ vọng "vài giây" của story 92 và ADR-0005 được ghi ở [K-21](../../../../docs/OPEN_QUESTIONS.md#k1-mâu-thuẫn-giữa-các-yêu-cầu), trạng thái TBD chờ tác giả. Ticket này không đổi R1' và không đặt ngưỡng thời gian.
+Khoảng cách với kỳ vọng "vài giây" của story 92 và ADR-0005 được ghi ở [K-21](https://github.com/human6004/ctu-ai-assistant/blob/556ae973096ecbb894726134d8b10b7446aecb0d/docs/OPEN_QUESTIONS.md#k1-mâu-thuẫn-giữa-các-yêu-cầu), trạng thái TBD chờ tác giả. Ticket này không đổi R1' và không đặt ngưỡng thời gian.
 
 ## Cách vận hành thử
 
-Cách bật tắt vẫn **PROPOSED** theo [ADR-0005](../../../../docs/adr/0005-release-hai-instance-neo4j.md). Trong test, `CTU_GRAPH_CONTROL` trỏ tới đường dẫn tuyệt đối của [script Python](../../../../src/ctu_assistant/graph/control.py). Biến máy chủ `CTU_BLUE_CONTAINER`, `CTU_GREEN_CONTAINER` chọn container, `CTU_BLUE_PASSWORD`, `CTU_GREEN_PASSWORD` là bí mật tạm. Script chạy trên máy có Docker CLI và Bolt qua cổng loopback, đọc ID container, dùng lệnh start/stop, không xóa volume. Backend không nhập Neo4j driver và không nhận lệnh Docker hay đích từ client. Không gắn Docker socket vào Compose. Cấu hình mặc định chưa bật điều khiển release.
+Cách bật tắt vẫn **PROPOSED** theo [ADR-0005](https://github.com/human6004/ctu-ai-assistant/blob/556ae973096ecbb894726134d8b10b7446aecb0d/docs/adr/0005-release-hai-instance-neo4j.md). Trong test, `CTU_GRAPH_CONTROL` trỏ tới đường dẫn tuyệt đối của [script Python](../../../../src/ctu_assistant/graph/control.py). Biến máy chủ `CTU_BLUE_CONTAINER`, `CTU_GREEN_CONTAINER` chọn container, `CTU_BLUE_PASSWORD`, `CTU_GREEN_PASSWORD` là bí mật tạm. Script chạy trên máy có Docker CLI và Bolt qua cổng loopback, đọc ID container, dùng lệnh start/stop, không xóa volume. Backend không nhập Neo4j driver và không nhận lệnh Docker hay đích từ client. Không gắn Docker socket vào Compose. Cấu hình mặc định chưa bật điều khiển release.
 
 Kiểm lại graph bằng SHA-256 trên dữ liệu đọc cùng định dạng với bước xác minh. Chi phí tăng theo kích thước graph. Bản thử cũ từ 09 chưa có `graph_hash` cần dựng và xác minh lại. Chưa thử dữ liệu thật, mô hình local, Cloud API, APK hay triển khai. Tích hợp Web của 35, tra cứu độc lập của 32, làm rõ và dọn lượt chờ của 19, 25 nằm ngoài phạm vi.
 

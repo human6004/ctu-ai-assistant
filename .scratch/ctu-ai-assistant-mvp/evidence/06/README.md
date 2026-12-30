@@ -1,6 +1,6 @@
 # Ticket 06 · Nghiệm thu tiếp nhận snapshot thử
 
-Ngày 23/12/2026, nhánh `codex/06-snapshot` từ `5a33135`. Điều kiện đầu vào [01](../../issues/01-dang-nhap-web.md) đã hoàn tất. [Ticket](../../issues/06-kiem-tra-snapshot-thu.md) · [API](../../../../docs/API_DESIGN.md#tiếp-nhận-snapshot-thử-ở-ticket-06) · [Kiểm thử hai seam](../../../../tests/builder/test_intake.py).
+Ngày 23/12/2026, nhánh `codex/06-snapshot` từ `5a33135`. Điều kiện đầu vào [01](https://github.com/human6004/ctu-ai-assistant/blob/556ae973096ecbb894726134d8b10b7446aecb0d/.scratch/ctu-ai-assistant-mvp/issues/01-dang-nhap-web.md) đã hoàn tất. [Ticket](https://github.com/human6004/ctu-ai-assistant/blob/556ae973096ecbb894726134d8b10b7446aecb0d/.scratch/ctu-ai-assistant-mvp/issues/06-kiem-tra-snapshot-thu.md) · [API](https://github.com/human6004/ctu-ai-assistant/blob/556ae973096ecbb894726134d8b10b7446aecb0d/docs/API_DESIGN.md#tiếp-nhận-snapshot-thử-ở-ticket-06) · [Kiểm thử hai seam](../../../../tests/builder/test_intake.py).
 
 ## Chạy lại
 
