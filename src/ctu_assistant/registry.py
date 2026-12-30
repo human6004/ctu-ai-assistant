@@ -181,6 +181,7 @@ def candidate(db: DB, release_id: UUID, rollback: bool) -> DictRow | None:
            FROM app.build_jobs j JOIN app.graph_targets t USING (target,job_id)
            WHERE j.release_id=%s AND j.state=%s AND j.staging->>'release_id'=j.release_id::text
            AND j.staging->>'snapshot_hash'=j.snapshot_hash AND j.staging->'embedding'=j.embedding
+           AND app.release_checked(j.staging->'verification'->'questions')
            AND j.staging->>'graph_hash' IS NOT NULL""",
         (release_id, "Retired" if rollback else "Approved"),
     ).fetchone()

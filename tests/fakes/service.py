@@ -62,7 +62,7 @@ class Script:
 
 logging.basicConfig(level=logging.INFO)
 if "WEB_ORIGIN" in os.environ:
-    app = from_env(model=Script())
+    app = from_env(model=Script(), automatic_memory=True)
 else:
     app = create_app(
         make_conninfo(

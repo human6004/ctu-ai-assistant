@@ -2,14 +2,16 @@
 
 Trợ lý tra cứu quy định và quy trình nghiệp vụ cho cán bộ, giảng viên Trường Đại học Cần Thơ. Trọng tâm phát triển là một Agent biết tìm thêm căn cứ, hỏi lại khi thiếu dữ kiện và dẫn người đọc đến đúng đoạn nguồn. Thầy cô được phân công sẽ có thể sửa và duyệt tri thức ngay trong ứng dụng. Quyết định chính thức thuộc về đơn vị có thẩm quyền.
 
-**Bản cài mặc định chưa tư vấn trên văn bản thật.** Bạn có thể dùng tài khoản, hội thoại và lịch sử ngay trên Web. Để người dùng hỏi bằng lời của mình và mở đúng nguồn đã duyệt, còn phải nối kho tệp, Neo4j, worker, Local LLM và embedding tự vận hành.
+**Chạy với AI thật trên laptop** theo [hướng dẫn cấu hình và phát hành](docs/OPERATIONS.md#model-và-kho-tri-thức). Chế độ `-AI` nối các endpoint OpenAI-compatible, KG Builder, kho tệp và hai đích Neo4j. Đã thử trên hai điều của Bộ luật Lao động. Khi dùng API ngoài để thử, chỉ cho phép bản phát hành và câu hỏi công khai đã chọn trong [cấu hình model](docs/OPERATIONS.md#đổi-model-hoặc-nơi-chạy). Phạm vi này chưa bao phủ quy định nội bộ CTU. Cài mặc định bên dưới chỉ chạy Web, API và PostgreSQL.
+
+Có thể dùng [Colab T4 và XGrammar qua terminal](docs/OPERATIONS.md#colab-và-gpu-riêng) để thử Agent trên dữ liệu công khai. Web vẫn dùng cấu hình LLM riêng.
 
 ## Hiện dùng được gì?
 
 | Thành phần | Đã có | Giới hạn |
 | --- | --- | --- |
 | Web và API | Đăng nhập, đồng ý xử lý dữ liệu, hồ sơ, hỏi đáp theo mẫu, xem tiến trình, dừng và nối lại. Có thể tìm, đổi tên và xuất hội thoại. ADMIN quản lý tài khoản và xem nhật ký. | Chưa có chức năng xóa toàn bộ hội thoại cùng checkpoint của các lượt hỏi. |
-| Tri thức và AI | Đã thử dựng, duyệt, kích hoạt và quay lại bản cũ trên PostgreSQL và Neo4j. Đã thử tìm nguồn, xét hiệu lực, hỏi lại và kiểm trích dẫn. | Các lần thử dùng văn bản tự tạo và mô hình giả. Thẻ trích dẫn hiển thị đoạn và vị trí từ API, chưa mở được tệp gốc đã duyệt. |
+| Tri thức và AI | Agent chọn công cụ, kiểm hiệu lực và trích dẫn. Web mở lại đoạn đã duyệt sau khi tải lại. | Đầu vào là bản trích UTF-8 duyệt thủ công. Chưa định vị trên PDF. Câu nhiều ý có thể chỉ trả phần đã kiểm. |
 | Quản lý tài liệu | Có màn hình mẫu cho tra cứu, biên tập, xác minh và điều hành bản phát hành. | Bản thường báo “Chưa kết nối nguồn văn bản”. Chưa có luồng tải tệp, OCR và duyệt bản trích trong ứng dụng. |
 | Android | Đã thử đăng nhập và hỏi đáp trên giả lập với APK dùng chung giao diện React qua Capacitor. | Chưa kiểm trên máy thật hoặc xác nhận đồng bộ đầy đủ giữa Web và Android. |
 

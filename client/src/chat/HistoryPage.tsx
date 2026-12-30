@@ -1,7 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { Download, MessageCircle, Pencil, PencilLine, Search, Trash2 } from "lucide-react";
-import { uiPreview } from "../app/preview";
-import { conversationTitle as title } from "../app/user.sample";
+import { conversationTitle as title, uiPreview } from "../app/preview";
 import { PreviewDialog } from "../app/PreviewDialog";
 import { StateView } from "../app/StateView";
 import { SampleCitationLink } from "./AnswerParts";

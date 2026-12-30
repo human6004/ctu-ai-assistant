@@ -1,7 +1,8 @@
 """Model capabilities shared by the application and Builder."""
 
 from collections.abc import Sequence
-from typing import Any, Literal, Protocol
+from typing import Any, Literal, Protocol, runtime_checkable
+from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -12,13 +13,11 @@ class ChatMessage(BaseModel):
     content: str
 
 
-class ChatModelPort(Protocol):
-    """Only trusted adapters explicitly declaring is_local=True can process personal memory."""
+class StructuredModel(Protocol):
+    """Automatic account memory also requires explicit application opt-in."""
 
     @property
     def profile(self) -> str: ...
-
-    async def generate(self, question: str, *, max_tokens: int) -> str: ...
 
     async def structured(
         self,
@@ -28,6 +27,22 @@ class ChatModelPort(Protocol):
         *,
         max_tokens: int,
     ) -> object: ...
+
+
+@runtime_checkable
+class ToolModel(StructuredModel, Protocol):
+    def allowed(self, release_id: UUID | None, *inputs: str) -> bool: ...
+
+    async def complete(
+        self, messages: list[dict[str, Any]], max_tokens: int, **options: Any
+    ) -> dict[str, Any]: ...
+
+
+class TextModel(StructuredModel, Protocol):
+    async def generate(self, question: str, *, max_tokens: int) -> str: ...
+
+
+type ChatModelPort = ToolModel | TextModel
 
 
 class EmbeddingProfile(BaseModel):

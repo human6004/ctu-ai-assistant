@@ -1,0 +1,34 @@
+[
+  {
+    "key": "BLLD2019",
+    "kind": "Law",
+    "number": "45/2019/QH14",
+    "title": "Bộ luật Lao động (trích Điều 106 và Điều 110)",
+    "issuer": "Quốc hội",
+    "issued": "2019-11-20",
+    "effective_from": "2021-01-01",
+    "method": "manual",
+    "distribution": "all",
+    "publish_metadata": true,
+    "approved": true,
+    "source_text": "Điều 106. Giờ làm việc ban đêm\nGiờ làm việc ban đêm được tính từ 22 giờ đến 06 giờ sáng ngày hôm sau.\n\nĐiều 110. Nghỉ chuyển ca\nNgười lao động làm việc theo ca được nghỉ ít nhất 12 giờ trước khi chuyển sang ca làm việc khác.",
+    "units": [
+      {
+        "key": "a106",
+        "kind": "Article",
+        "number": "106",
+        "location": "Điều 106",
+        "page": 1,
+        "text": "Giờ làm việc ban đêm được tính từ 22 giờ đến 06 giờ sáng ngày hôm sau."
+      },
+      {
+        "key": "a110",
+        "kind": "Article",
+        "number": "110",
+        "location": "Điều 110",
+        "page": 1,
+        "text": "Người lao động làm việc theo ca được nghỉ ít nhất 12 giờ trước khi chuyển sang ca làm việc khác."
+      }
+    ]
+  }
+]

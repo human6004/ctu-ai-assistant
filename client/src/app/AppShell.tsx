@@ -33,7 +33,7 @@ import { Audit } from "../admin/Audit";
 import { Accounts } from "../admin/Accounts";
 import { MemorySettings } from "../account/MemorySettings";
 import { SettingsPreview } from "../account/SettingsPreview";
-import { ChatMain, ChatRecents, useChat } from "../chat/Chat";
+import { ChatMain, sourceLabel, ChatRecents, useChat } from "../chat/Chat";
 import { ExportHistory, HistoryPage, HistoryPreview } from "../chat/HistoryPage";
 import { Documents, createDocumentViews } from "../documents/Documents";
 import type { ProposalDraft } from "../legal/legal.sample";
@@ -364,8 +364,8 @@ export function AppShell(props: AccountProps & { channel?: AppChannel }) {
         return uiPreview ? <Documents views={documentViews} hash={hash} navigate={navigate} /> : (
           <div className="shell-page">
             <section className="shell-card">
-              <StateView kind="empty" title="Chưa kết nối nguồn văn bản" icon={<BookOpen />}
-                description="Chưa thể tra cứu hoặc kiểm tra hiệu lực văn bản."
+              <StateView kind="empty" title="Chưa kết nối nguồn văn bản cho màn hình tra cứu" icon={<BookOpen />}
+                description="Bạn có thể mở từng đoạn nguồn từ trích dẫn trong Hỏi đáp."
                 actions={<button type="button" className="btn-secondary" onClick={() => navigate("/chat")}>Về Hỏi đáp</button>} />
             </section>
           </div>
@@ -661,7 +661,7 @@ export function AppShell(props: AccountProps & { channel?: AppChannel }) {
           <div className="shell-header-actions">
             {isChat && (
               <span className="source shell-source-desktop">
-                <span />Chưa kết nối nguồn văn bản
+                {sourceLabel(chatController)}
               </span>
             )}
             <button

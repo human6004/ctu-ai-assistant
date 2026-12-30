@@ -6,7 +6,7 @@ RUN uv sync --frozen --no-dev --no-install-project
 ENV PATH="/app/.venv/bin:$PATH" PYTHONPATH=/app/src PYTHONDONTWRITEBYTECODE=1
 COPY migrations migrations
 COPY src/ctu_assistant src/ctu_assistant
-RUN install -d -m 700 -o 10001 /var/lib/ctu-deletions
+RUN install -d -m 700 -o 10001 /var/lib/ctu-deletions /var/lib/ctu-files
 USER 10001
 CMD ["uvicorn", "ctu_assistant.api:from_env", "--factory", "--host", "0.0.0.0", "--no-access-log", "--forwarded-allow-ips", "*"]
 

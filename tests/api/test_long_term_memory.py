@@ -5,6 +5,7 @@ import json
 from collections.abc import Callable, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime
+from functools import partial
 from pathlib import Path
 from secrets import token_bytes
 from threading import Event
@@ -14,10 +15,12 @@ from typing import Any
 import psycopg
 import pytest
 from api import test_follow_up as trial
-from api.test_clarification_resume import ScriptedChatModel, login_account, make_qa_handler
-from api.test_follow_up import KNOWN, Infra, ask, client, conversation
+from api.test_clarification_resume import make_qa_handler
+from api.test_follow_up import KNOWN, Infra, ask, conversation
+from fakes.models import ScriptedChatModel
 from fastapi.testclient import TestClient
 from fixtures import builder
+from fixtures.builder import login_account
 from psycopg.conninfo import make_conninfo
 
 from ctu_assistant.ai import long_term
@@ -26,6 +29,7 @@ from ctu_assistant.api import create_app
 from ctu_assistant.backend.limits import Limits
 from ctu_assistant.models import ChatMessage
 
+client = partial(trial.client, automatic_memory=True)
 owner = builder.owner
 dual_infra = trial.dual_infra
 seeded_dual_releases = trial.seeded_dual_releases
@@ -33,6 +37,17 @@ A = "user_a@example.org"
 B = "user_b@example.org"
 PATH = "me/memories"
 QUESTION = f"{KNOWN} thì hưởng phụ cấp thâm niên bao nhiêu?"
+
+
+def test_local_flag_alone_does_not_enable_memory(owner: str) -> None:
+    app = create_app(
+        make_conninfo(owner, user="ctu_api", password=builder.API_PASSWORD),
+        message_key=token_bytes(32),
+        session_key=token_bytes(32),
+        model=Local(),
+    )
+    with TestClient(app):
+        assert app.state.runs.ai.memories is None
 
 
 class Local(ScriptedChatModel):
@@ -129,6 +144,7 @@ def test_completed_turn_upserts_only_personal_items(
 
 
 def local_web(owner: str, model: Local, key: bytes, **options: Any) -> TestClient:
+    options.setdefault("automatic_memory", True)
     app = create_app(
         make_conninfo(owner, user="ctu_api", password=builder.API_PASSWORD),
         message_key=key,
@@ -189,13 +205,13 @@ def test_rejects_sensitive_values_even_under_allowed_keys(owner: str) -> None:
         ]
 
         def wait_for_extraction(count: int) -> None:
-            eventually(lambda: len(model.calls) == count)
+            eventually(lambda: len(model.structured_calls) == count)
 
         for index, value in enumerate(sensitive, 1):
             model.items = [{"key": "topic", "value": value}]
             ask(web, conversation(web), "Tôi theo dõi " + value + ". Thời tiết hôm nay?")
             wait_for_extraction(index)
-            assert model.calls[-1] == (
+            assert model.structured_calls[-1] == (
                 "extract_memory",
                 {"text": "Tôi theo dõi " + value + ". Thời tiết hôm nay?"},
             )
@@ -257,20 +273,22 @@ def test_memory_is_only_an_assumption_for_the_speaker(
         eventually(lambda: len(memories(web)) == 4)
         assert memories(web).keys() == {"role", "unit", "presentation", "topic"}
         model.items = []
-        model.calls.clear()
+        model.structured_calls.clear()
         rid, wave = ask(web, conversation(web), QUESTION)
         assert wave[-1]["status"] == "ANSWERED", wave
         assert "bộ nhớ dài hạn" in str(wave) and "1.000.000" in str(wave)
         assert "Giảng viên" in str(wave)
         trace = web.get(f"runs/{rid}").json()["trace"]
         assert "Định mức giờ giảng" not in str(trace) and "Giảng viên" not in str(trace)
-        answer = next(p for t, p in model.calls if t == "answer")
+        answer = next(p for t, p in model.structured_calls if t == "answer")
         assert answer["memory_context"] == {
             "topic": "Định mức giờ giảng",
             "presentation": "Theo từng bước",
         }
         assert "Định mức giờ giảng" not in str(answer["evidence"])
-        assert "Định mức giờ giảng" not in str([p for t, p in model.calls if t == "verifier"])
+        assert "Định mức giờ giảng" not in str(
+            [p for t, p in model.structured_calls if t == "verifier"]
+        )
         for question in (
             "Tôi là chuyên viên. " + QUESTION,
             (
@@ -290,8 +308,10 @@ def test_memory_is_only_an_assumption_for_the_speaker(
         _, without = ask(web, conversation(web), QUESTION)
         assert without[-1]["status"] == "CLARIFY"
         assert "bộ nhớ dài hạn" not in str(without)
-    assert all(t != "extract_memory" and "memory_context" not in p for t, p in remote.calls)
-    assert "Định mức giờ giảng" not in str(remote.calls)
+    assert all(
+        t != "extract_memory" and "memory_context" not in p for t, p in remote.structured_calls
+    )
+    assert "Định mức giờ giảng" not in str(remote.structured_calls)
 
 
 def test_owner_deletes_during_extraction_without_erasing_history(
@@ -602,7 +622,7 @@ def test_invalid_unit_cannot_replace_or_retire_a_saved_unit(
         ask(web, conversation(web), source)
     with local_web(owner, model, key) as web:
         login_account(web, email, builder.PASSWORD)
-        assert len(model.calls) == 2
+        assert len(model.structured_calls) == 2
         assert memories(web) == original
 
 
@@ -626,11 +646,11 @@ def test_partial_secrets_are_not_personal_context(owner: str) -> None:
             ("Tôi là giảng viên. Mã OTP của tôi là 552233.", "topic", "552233"),
         ):
             model.items = [{"key": category, "value": value}]
-            count = len(model.calls)
+            count = len(model.structured_calls)
             ask(web, conversation(web), source)
 
             def received(expected: int = count + 1) -> bool:
-                return len(model.calls) == expected
+                return len(model.structured_calls) == expected
 
             eventually(received)
     with local_web(owner, model, key) as web:

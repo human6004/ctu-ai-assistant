@@ -6,7 +6,8 @@ from typing import Any
 
 import pytest
 from api import test_direct_citation as trial
-from fixtures.builder import login
+from fakes.models import ScriptedChatModel
+from fixtures.builder import login, make_client, parse_sse, put, stage_and_verify
 from neo4j import Driver
 from testcontainers.community.neo4j import Neo4jContainer
 
@@ -83,7 +84,7 @@ def snapshot(root: Path, *, scoped: bool = False) -> str:
             for i, text in enumerate([*lines, STEP], 1)
         ],
         "method": "manual",
-        "source_hash": trial.put(root, "\f".join([*lines, STEP])),
+        "source_hash": put(root, "\f".join([*lines, STEP])),
         "distribution": "all",
         "publish_metadata": True,
     }
@@ -95,7 +96,7 @@ def snapshot(root: Path, *, scoped: bool = False) -> str:
                 "norm_aspect": "responsible_unit",
                 "norm_value": org_key,
             }
-        doc["source_hash"] = trial.put(root, "\f".join([*lines, STEP, LIMITED]))
+        doc["source_hash"] = put(root, "\f".join([*lines, STEP, LIMITED]))
         doc["units"].append(
             {
                 "key": "a5",
@@ -131,7 +132,7 @@ def snapshot(root: Path, *, scoped: bool = False) -> str:
         "issued": "2025-05-01",
         "effective_from": "2025-05-01",
         "method": "manual",
-        "source_hash": trial.put(root, note),
+        "source_hash": put(root, note),
         "distribution": "all",
         "publish_metadata": True,
         "units": [
@@ -157,9 +158,7 @@ def snapshot(root: Path, *, scoped: bool = False) -> str:
             }
         ],
     }
-    return trial.put(
-        root, json.dumps({"version": "v1", "records": [doc, amendment]}, ensure_ascii=False)
-    )
+    return put(root, json.dumps({"version": "v1", "records": [doc, amendment]}, ensure_ascii=False))
 
 
 @pytest.fixture(scope="module")
@@ -167,15 +166,15 @@ def release(infra: Infra, tmp_path_factory: pytest.TempPathFactory) -> str:
     owner, _, drivers = infra
     root = tmp_path_factory.mktemp("assignments")
     embeddings = trial.SemanticEmbeddings()
-    with trial.make_client(owner, model=None, embeddings=embeddings, graphs=drivers) as web:
-        return trial.stage_and_verify(owner, web, root, drivers, embeddings, snapshot(root))
+    with make_client(owner, model=None, embeddings=embeddings, graphs=drivers) as web:
+        return stage_and_verify(owner, web, root, drivers, embeddings, snapshot(root))
 
 
 def test_renamed_and_joint_units_have_their_own_verified_citations(
     infra: Infra, release: str
 ) -> None:
     owner, _, drivers = infra
-    with trial.make_client(owner, model=None, embeddings=None, graphs=drivers) as web:
+    with make_client(owner, model=None, embeddings=None, graphs=drivers) as web:
         login(web, "USER")
         for day, expected in [
             ("31/12/2025", {"Phòng Hồ sơ cũ": OLD}),
@@ -221,9 +220,9 @@ def test_partial_uses_verified_step_even_when_procedure_key_is_not_in_question(
         return {"verdicts": [{"claim_id": "first", "support_status": "SUPPORTED"}]}
 
     owner, _, drivers = infra
-    with trial.make_client(
+    with make_client(
         owner,
-        model=trial.ScriptedChatModel(handle),
+        model=ScriptedChatModel(handle),
         embeddings=trial.SemanticEmbeddings(),
         graphs=drivers,
     ) as web:
@@ -276,9 +275,9 @@ def test_expert_interpretation_prefers_assignment_over_topic(
             monkeypatch.setattr(drivers["neo4j-blue"], "session", unavailable)
         return {"verdicts": [{"claim_id": "copy", "support_status": "SUPPORTED"}]}
 
-    with trial.make_client(
+    with make_client(
         owner,
-        model=trial.ScriptedChatModel(handle),
+        model=ScriptedChatModel(handle),
         embeddings=trial.SemanticEmbeddings(),
         graphs=drivers,
     ) as web:
@@ -320,7 +319,7 @@ def test_question_naming_an_article_uses_only_that_assignment(
     infra: Infra, release: str, query: str
 ) -> None:
     owner, _, drivers = infra
-    with trial.make_client(owner, model=None, embeddings=None, graphs=drivers) as web:
+    with make_client(owner, model=None, embeddings=None, graphs=drivers) as web:
         login(web, "USER")
         _, events, messages = trial.ask_and_read(
             web,
@@ -335,7 +334,7 @@ def test_question_naming_an_article_uses_only_that_assignment(
 
 def test_citing_an_article_does_not_assign_an_unrelated_topic(infra: Infra, release: str) -> None:
     owner, _, drivers = infra
-    with trial.make_client(owner, model=None, embeddings=None, graphs=drivers) as web:
+    with make_client(owner, model=None, embeddings=None, graphs=drivers) as web:
         login(web, "USER")
         _, events, messages = trial.ask_and_read(
             web,
@@ -353,27 +352,17 @@ def test_expert_guidance_does_not_inherit_an_unrelated_citation(
     infra: Infra, release: str, article: int, topic: str
 ) -> None:
     owner, _, drivers = infra
-    with trial.make_client(owner, model=None, embeddings=None, graphs=drivers) as web:
+    with make_client(owner, model=None, embeddings=None, graphs=drivers) as web:
         login(web, "USER")
         _, events, messages = trial.ask_and_read(
             web,
             f"Theo Điều {article} Quyết định 20/2025/QĐ-ĐHCT, {topic} cần diễn giải chuyên môn thế nào tại ngày 01/02/2026?",
         )
+    assert events[-1]["status"] == "UNAVAILABLE"
+    assert messages[-1]["abstain_reason"] == "model_unavailable"
+    assert not messages[-1]["citations"]
     assert events[-1]["contact_guidance"] == {"kind": "unknown", "units": []}
     assert messages[-1]["contact_guidance"] == events[-1]["contact_guidance"]
-
-
-def test_responsibility_cannot_come_from_a_different_document(infra: Infra, release: str) -> None:
-    owner, _, drivers = infra
-    with trial.make_client(owner, model=None, embeddings=None, graphs=drivers) as web:
-        login(web, "USER")
-        _, events, messages = trial.ask_and_read(
-            web,
-            "Theo Quyết định 21/2025/QĐ-ĐHCT, đơn vị nào phụ trách cấp bản sao tại ngày 01/02/2026?",
-        )
-    assert events[-1]["status"] == "ABSTAINED"
-    assert messages[-1]["contact_guidance"] == {"kind": "unknown", "units": []}
-    assert not messages[-1]["citations"]
 
 
 def test_expired_unit_cannot_be_suggested(infra: Infra, release: str) -> None:
@@ -381,7 +370,7 @@ def test_expired_unit_cannot_be_suggested(infra: Infra, release: str) -> None:
 
     owner, _, drivers = infra
     seed_contacts(owner, release, "old", topics=("thực hành",))
-    with trial.make_client(owner, model=None, embeddings=None, graphs=drivers) as web:
+    with make_client(owner, model=None, embeddings=None, graphs=drivers) as web:
         login(web, "USER")
         for day, kind in [("31/12/2025", "suggested"), ("01/01/2026", "unknown")]:
             _, events, messages = trial.ask_and_read(
@@ -396,11 +385,11 @@ def test_assignment_respects_the_subject_of_its_provision(
 ) -> None:
     owner, _, drivers = scoped_infra
     embeddings = trial.SemanticEmbeddings()
-    with trial.make_client(owner, model=None, embeddings=embeddings, graphs=drivers) as admin:
-        trial.stage_and_verify(
+    with make_client(owner, model=None, embeddings=embeddings, graphs=drivers) as admin:
+        stage_and_verify(
             owner, admin, tmp_path, drivers, embeddings, snapshot(tmp_path, scoped=True)
         )
-    with trial.make_client(owner, model=None, embeddings=None, graphs=drivers) as web:
+    with make_client(owner, model=None, embeddings=None, graphs=drivers) as web:
         login(web, "USER")
         for subject, status in [("giảng viên", "ANSWERED"), ("chuyên viên", "ABSTAINED")]:
             _, events, messages = trial.ask_and_read(
@@ -428,7 +417,7 @@ def test_assignment_respects_the_subject_of_its_provision(
             },
         )
         assert response.status_code == 202
-        resumed = trial.parse_sse(web.get(f"runs/{run_id}/events").text)
+        resumed = parse_sse(web.get(f"runs/{run_id}/events").text)
         assert resumed[-1]["status"] == "ANSWERED", resumed[-1]
         assert resumed[-1]["contact_guidance"]["units"][0]["org_id"] == "new"
         _, conflict, history = trial.ask_and_read(
@@ -443,7 +432,7 @@ def test_joint_assignment_cannot_silently_overrun_candidate_limit(
     infra: Infra, release: str
 ) -> None:
     owner, _, drivers = infra
-    with trial.make_client(
+    with make_client(
         owner,
         model=None,
         embeddings=None,
@@ -471,7 +460,7 @@ def test_exhausted_lookup_cannot_replace_assignment_with_suggestion(
 
     owner, _, drivers = infra
     seed_contacts(owner, release, "joint", topics=("dịch vụ cấp bản sao",))
-    with trial.make_client(
+    with make_client(
         owner,
         model=None,
         embeddings=None,
@@ -490,7 +479,7 @@ def test_exhausted_lookup_cannot_replace_assignment_with_suggestion(
 
 def test_unverified_amendment_cannot_establish_responsibility(infra: Infra, release: str) -> None:
     owner, _, drivers = infra
-    with trial.make_client(owner, model=None, embeddings=None, graphs=drivers) as web:
+    with make_client(owner, model=None, embeddings=None, graphs=drivers) as web:
         login(web, "USER")
         _, events, messages = trial.ask_and_read(
             web, "Đơn vị nào phụ trách cấp bản sao tại ngày 01/06/2025?"
@@ -500,32 +489,24 @@ def test_unverified_amendment_cannot_establish_responsibility(infra: Infra, rele
     assert "Phòng Hồ sơ cũ" not in str(events)
 
 
-def test_unassigned_step_never_inherits_general_function(infra: Infra, release: str) -> None:
+def test_unassigned_document_or_step_never_inherits_general_function(
+    infra: Infra, release: str
+) -> None:
     owner, _, drivers = infra
-    with trial.make_client(owner, model=None, embeddings=None, graphs=drivers) as web:
+    with make_client(owner, model=None, embeddings=None, graphs=drivers) as web:
         login(web, "USER")
-        _, events, messages = trial.ask_and_read(
-            web, "Tại ngày 02/02/2026, đơn vị nào phụ trách bước 2 cấp bản sao?"
-        )
-    assert events[-1]["status"] == "ABSTAINED"
-    assert messages[-1]["contact_guidance"] == {"kind": "unknown", "units": []}
-    assert not messages[-1]["citations"]
+        for question in (
+            "Theo Quyết định 21/2025/QĐ-ĐHCT, đơn vị nào phụ trách cấp bản sao tại ngày 01/02/2026?",
+            "Tại ngày 02/02/2026, đơn vị nào phụ trách bước 2 cấp bản sao?",
+        ):
+            _, events, messages = trial.ask_and_read(web, question)
+            assert events[-1]["status"] == "ABSTAINED", question
+            assert messages[-1]["contact_guidance"] == {"kind": "unknown", "units": []}
+            assert not messages[-1]["citations"]
 
 
-@pytest.mark.parametrize(
-    "fabrication",
-    [
-        "Ban Tự Đoán phụ trách cấp bản sao. Liên hệ fake@example.org.",
-        "Nộp hồ sơ tại Ban Tự Đoán.",
-        "Nộp hồ sơ tại ban tự đoán.",
-        "Hồ sơ do ban tự đoán xử lý.",
-        "Bộ phận Một Cửa nhận hồ sơ.",
-        "Hồ sơ do đoàn thanh niên xử lý.",
-        "Hồ sơ do công đoàn duyệt.",
-    ],
-)
 def test_even_a_positive_model_verdict_cannot_invent_an_assignment_or_contact(
-    infra: Infra, release: str, fabrication: str
+    infra: Infra, release: str
 ) -> None:
     def handle(task: str, payload: dict[str, Any]) -> object:
         if task == "router":
@@ -545,22 +526,31 @@ def test_even_a_positive_model_verdict_cannot_invent_an_assignment_or_contact(
         return {"verdicts": [{"claim_id": "fake", "support_status": "SUPPORTED"}]}
 
     owner, _, drivers = infra
-    with trial.make_client(
+    with make_client(
         owner,
-        model=trial.ScriptedChatModel(handle),
+        model=ScriptedChatModel(handle),
         embeddings=trial.SemanticEmbeddings(),
         graphs=drivers,
     ) as web:
         login(web, "USER")
-        _, events, messages = trial.ask_and_read(
-            web, "Thời hạn cấp bản sao tại ngày 10/01/2026 là bao lâu?"
-        )
-    for output in [events, messages]:
-        assert "tự đoán" not in str(output).casefold()
-        assert "fake@example.org" not in str(output)
-    assert events[-1]["status"] == "ABSTAINED"
-    guidance = events[-1]["contact_guidance"]
-    assert guidance == messages[-1]["contact_guidance"]
-    assert guidance["kind"] == "assigned"
-    assert {u["org_id"] for u in guidance["units"]} == {"new", "joint"}
-    assert {c["quote"] for c in messages[-1]["citations"]} == {NEW, JOINT}
+        for fabrication in [
+            "Ban Tự Đoán phụ trách cấp bản sao. Liên hệ fake@example.org.",
+            "Nộp hồ sơ tại Ban Tự Đoán.",
+            "Nộp hồ sơ tại ban tự đoán.",
+            "Hồ sơ do ban tự đoán xử lý.",
+            "Bộ phận Một Cửa nhận hồ sơ.",
+            "Hồ sơ do đoàn thanh niên xử lý.",
+            "Hồ sơ do công đoàn duyệt.",
+        ]:
+            _, events, messages = trial.ask_and_read(
+                web, "Thời hạn cấp bản sao tại ngày 10/01/2026 là bao lâu?"
+            )
+            for output in [events, messages]:
+                assert "tự đoán" not in str(output).casefold()
+                assert "fake@example.org" not in str(output)
+            assert events[-1]["status"] == "ABSTAINED", fabrication
+            guidance = events[-1]["contact_guidance"]
+            assert guidance == messages[-1]["contact_guidance"]
+            assert guidance["kind"] == "assigned"
+            assert {u["org_id"] for u in guidance["units"]} == {"new", "joint"}
+            assert {c["quote"] for c in messages[-1]["citations"]} == {NEW, JOINT}

@@ -1,3 +1,5 @@
+import { useState } from "react";
+import { readSource } from "../transport/chat";
 import { BookOpen } from "lucide-react";
 import { formatDate } from "../app/date";
 import { Stars } from "../app/Stars";
@@ -81,11 +83,40 @@ export function ContactGuidance({ guidance, citations = [] }: {
   );
 }
 
+function SourceExcerpt({ sessionId, runId, item }: { sessionId: string; runId?: string; item: Citation }) {
+  const [status, setStatus] = useState<"closed" | "loading" | "open" | "failed">("closed");
+  async function openSource() {
+    if (!runId) return;
+    if (status === "open") { setStatus("closed"); return; }
+    setStatus("loading");
+    try {
+      const source = await readSource(sessionId, runId, item.source.fragment_id);
+      setStatus(source === item.quote ? "open" : "failed");
+    } catch {
+      setStatus("failed");
+    }
+  }
+  return (
+    <div className="citation-source">
+      {status === "open" && <strong>Đã đối chiếu tệp nguồn · Trang {item.source.page} của bản trích</strong>}
+      <blockquote className="citation-quote">{item.quote}</blockquote>
+      {runId && <button type="button" aria-expanded={status === "open"} disabled={status === "loading"} onClick={openSource}>
+        {status === "loading" ? "Đang đối chiếu…" : status === "open" ? "Đóng đoạn nguồn" : "Mở đoạn nguồn"}
+      </button>}
+      {status === "failed" && <p role="alert">Không thể đối chiếu tệp nguồn. Vui lòng thử lại sau.</p>}
+    </div>
+  );
+}
+
 export function CitationCards({
+  sessionId,
+  runId,
   citations,
   asOf,
   releaseId,
 }: {
+  sessionId: string;
+  runId?: string;
   citations: Citation[];
   asOf?: string;
   releaseId?: string | null;
@@ -114,7 +145,7 @@ export function CitationCards({
               </div>
               <div className="citation-doc-title">{item.document.title}</div>
               <div className="citation-issuer">{item.document.issuer}</div>
-              <blockquote className="citation-quote">{item.quote}</blockquote>
+              <SourceExcerpt key={`${runId}-${item.source.fragment_id}`} sessionId={sessionId} runId={runId} item={item} />
               {item.note && <div className="citation-note">{item.note}</div>}
               <details className="citation-details">
                 <summary>Đối chiếu nguồn và phiên bản</summary>

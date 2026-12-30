@@ -4,9 +4,9 @@
 
 **Hoàn tất phần tài liệu.** Thống nhất hướng phát triển sản phẩm, gộp thiết kế, rút gọn quy tắc và bỏ kế hoạch theo ticket. [README](README.md) phân biệt rõ bản chạy hiện tại với kiến trúc mục tiêu. Mã và cấu hình vận hành giữ nguyên.
 
-## Cụm 2 — Nền tảng AI thực tế
+## Cụm 2 — Nền tảng AI thực tế và Agent cơ bản
 
-**Chưa triển khai tích hợp.** Nối Local LLM, embedding, hai đích Neo4j, kho tệp và worker với API. Dùng một nguồn được phép phổ biến, đã đối chiếu và duyệt. Người dùng Web hỏi nguyên văn hoặc diễn đạt khác, mở đúng đoạn nguồn từ câu trả lời và vẫn đối chiếu được sau khi tải lại.
+**Đã chạy xuyên suốt trên laptop.** [Chế độ AI](docs/OPERATIONS.md#model-và-kho-tri-thức) dựng và kích hoạt bản trích Điều 106, 110 với embedding thật. Web hỏi qua LangGraph và LLM, mở đúng đoạn nguồn, tải lại và mở lại được. Đã thử đổi giữa Ollama và một endpoint OpenAI-compatible có xác thực, kiểm tra Web với preview tắt. [Phiên nghiên cứu qua terminal](docs/OPERATIONS.md#colab-và-gpu-riêng) nối Agent trên laptop với Qwen và XGrammar trên Colab T4. Web không dùng Colab Free.
 
 ## Cụm 3 — Quản lý tri thức
 
@@ -14,7 +14,7 @@
 
 ## Cụm 4 — AI Agent
 
-**Chưa triển khai cách điều phối mới.** Một Agent chọn công cụ theo từng ý, tìm thêm căn cứ, hỏi lại và dùng ngữ cảnh đúng người trong hội thoại. Mỗi kết luận có nguồn đã kiểm về hiệu lực và điều kiện áp dụng. Phần thiếu được nêu rõ, kết luận phụ thuộc bị giữ lại.
+**Tiếp tục từ vòng lặp cơ bản của Cụm 2.** Nâng cấp Agent để tách và kiểm chứng nhiều ý, tìm thêm căn cứ, hỏi lại và dùng ngữ cảnh đúng người trong hội thoại. Mỗi kết luận có nguồn đã kiểm về hiệu lực và điều kiện áp dụng. Phần thiếu được nêu rõ, kết luận phụ thuộc bị giữ lại.
 
 ## Cụm 5 — Hoàn thiện sản phẩm
 

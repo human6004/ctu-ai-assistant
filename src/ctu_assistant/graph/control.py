@@ -5,6 +5,7 @@ import os
 import subprocess
 import sys
 from hashlib import sha256
+from pathlib import Path
 from time import sleep
 from typing import Any
 
@@ -12,26 +13,33 @@ from neo4j import Driver, GraphDatabase, RoutingControl
 from neo4j.exceptions import ServiceUnavailable
 
 
+def read_rows(driver: Driver, query: str) -> list[dict[str, Any]]:
+    return [
+        r.data()
+        for r in driver.execute_query(
+            query, database_="neo4j", routing_=RoutingControl.READ
+        ).records
+    ]
+
+
 def inspect_graph(
     driver: Driver,
 ) -> tuple[dict[str, Any], list[dict[str, Any]], list[dict[str, Any]], str]:
-    def rows(query: str) -> list[dict[str, Any]]:
-        return [
-            r.data()
-            for r in driver.execute_query(
-                query, database_="neo4j", routing_=RoutingControl.READ
-            ).records
-        ]
-
     indexes = {
         r["name"]: r
-        for r in rows(
-            "SHOW INDEXES YIELD name, state, type, entityType, labelsOrTypes, properties, options, owningConstraint"
+        for r in read_rows(
+            driver,
+            "SHOW INDEXES YIELD name, state, type, entityType, labelsOrTypes, properties, options, owningConstraint",
         )
     }
-    nodes = rows("MATCH (n) RETURN labels(n) AS labels, properties(n) AS props ORDER BY n.id")
-    edges = rows("""MATCH (a)-[r]->(b)
-        RETURN a.id AS start, b.id AS end, type(r) AS kind, properties(r) AS props ORDER BY r.id""")
+    nodes = read_rows(
+        driver, "MATCH (n) RETURN labels(n) AS labels, properties(n) AS props ORDER BY n.id"
+    )
+    edges = read_rows(
+        driver,
+        """MATCH (a)-[r]->(b)
+        RETURN a.id AS start, b.id AS end, type(r) AS kind, properties(r) AS props ORDER BY r.id""",
+    )
     for node in nodes:
         node["labels"].sort()
     digest = sha256(
@@ -40,8 +48,40 @@ def inspect_graph(
     return indexes, nodes, edges, digest
 
 
+def credentials(color: str) -> str:
+    secret = Path("/run/secrets") / (color + "_auth")
+    if secret.is_file():
+        user, password = secret.read_text().strip().split("/", 1)
+        if user != "neo4j" or not password:
+            raise ValueError("Invalid Neo4j credentials")
+        return password
+    return os.environ.get(f"CTU_{color.upper()}_PASSWORD", "")
+
+
+def graph_driver(color: str) -> Driver:
+    return GraphDatabase.driver(
+        os.environ[f"CTU_{color.upper()}_URI"],
+        auth=("neo4j", credentials(color)),
+        max_transaction_retry_time=0,
+    )
+
+
 def main(target: str, command: str, expected: str) -> None:
     prefix = {"neo4j-blue": "CTU_BLUE", "neo4j-green": "CTU_GREEN"}[target]
+    if os.getenv("CTU_GRAPH_ALWAYS_ON") == "1":
+        if command == "stop":
+            return
+        with graph_driver(target.removeprefix("neo4j-")) as driver:
+            database = driver.execute_query(
+                "CALL db.info() YIELD id RETURN id", database_="neo4j"
+            ).records[0][0]
+            if command == "start":
+                print(database)
+            elif command in ("inspect", "rollback"):
+                print(database, inspect_graph(driver)[3])
+            else:
+                raise ValueError("Unknown action")
+        return
     container = os.environ[prefix + "_CONTAINER"]
     container = subprocess.check_output(
         ["docker", "inspect", "--type", "container", "--format", "{{.Id}}", container], text=True

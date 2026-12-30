@@ -2,31 +2,29 @@
 
 import json
 import math
-from collections.abc import Callable, Iterator, Sequence
-from contextlib import ExitStack
+from collections.abc import Iterator
 from hashlib import sha256
 from pathlib import Path
-from secrets import token_bytes, token_urlsafe
 from typing import Any
-from uuid import UUID, uuid4
+from uuid import uuid4
 
 import psycopg
 import pytest
+from fakes.models import ScriptedChatModel
 from fastapi.testclient import TestClient
-from fixtures.builder import API_PASSWORD, BUILDER_PASSWORD, PASSWORD, login, worker_dsn
-from fixtures.intake import decode
+from fixtures.builder import (
+    ask_with_history,
+    graph_stack,
+    login,
+    make_client,
+    parse_sse,
+    put,
+    stage_and_verify,
+)
 from neo4j import Driver, GraphDatabase
-from psycopg import sql
-from psycopg.conninfo import make_conninfo
-from psycopg.types.json import Jsonb
 from testcontainers.community.neo4j import Neo4jContainer
-from testcontainers.community.postgres import PostgresContainer
 
-from ctu_assistant import worker
-from ctu_assistant.api import create_app
-from ctu_assistant.backend.limits import Limits
-from ctu_assistant.bootstrap import install
-from ctu_assistant.models import ChatMessage, EmbeddingProfile
+from ctu_assistant.models import EmbeddingProfile
 
 V1_REPORT_TEXT = "Cán bộ phải nộp báo cáo tổng kết trong thời hạn 05 ngày làm việc kể từ ngày kết thúc đợt công tác."
 V2_REPORT_TEXT = (
@@ -80,53 +78,6 @@ class SemanticEmbeddings:
         if self.override_vectors is not None:
             return self.override_vectors
         return [self._vector(t) for t in texts]
-
-
-type StructuredHandler = Callable[[str, dict[str, Any]], object]
-
-
-class ScriptedChatModel:
-    """Controllable ChatModelPort fake recording calls and dispatching structured tasks."""
-
-    profile = "trial-chat-v1"
-
-    def __init__(self, handler: StructuredHandler | None = None) -> None:
-        self.generate_calls: list[str] = []
-        self.structured_calls: list[tuple[str, dict[str, Any]]] = []
-        self.forbid_calls: bool = False
-        self.handler = handler
-
-    async def generate(self, question: str, *, max_tokens: int) -> str:
-        if self.forbid_calls:
-            raise AssertionError("ChatModelPort.generate must not be called")
-        self.generate_calls.append(question)
-        from ctu_assistant.ai.runtime import INTRO
-
-        return INTRO
-
-    async def structured(
-        self,
-        task: str,
-        messages: Sequence[ChatMessage],
-        schema: dict[str, Any],
-        *,
-        max_tokens: int,
-    ) -> object:
-        if self.forbid_calls:
-            raise AssertionError(f"ChatModelPort.structured({task}) must not be called")
-        assert messages[0].role == "system" and messages[1].role == "user"
-        payload = json.loads(messages[1].content)
-        self.structured_calls.append((task, payload))
-        if self.handler is None:
-            raise AssertionError(f"Unexpected structured call: {task}")
-        return self.handler(task, payload)
-
-
-def put(root: Path, text: str) -> str:
-    data = text.encode("utf-8")
-    digest = sha256(data).hexdigest()
-    (root / digest).write_bytes(data)
-    return digest
 
 
 def build_trial_snapshot(root: Path) -> str:
@@ -234,131 +185,17 @@ def build_staging_only_snapshot(root: Path) -> str:
     return put(root, json.dumps({"version": "v1", "records": records}, ensure_ascii=False))
 
 
-def parse_sse(text: str) -> list[dict[str, Any]]:
-    return [json.loads(line[6:]) for line in text.splitlines() if line.startswith("data: ")]
-
-
 def ask_and_read(
     web: TestClient, question: str
 ) -> tuple[str, list[dict[str, Any]], list[dict[str, Any]]]:
-    cid = web.post("conversations", json={}, headers={"Idempotency-Key": str(uuid4())}).json()[
-        "conversation_id"
-    ]
-    sent = web.post(
-        f"conversations/{cid}/messages",
-        headers={"Idempotency-Key": str(uuid4())},
-        json={"question": question},
-    )
-    assert sent.status_code == 202, sent.text
-    run_id = sent.json()["run_id"]
-    stream = web.get(f"runs/{run_id}/events")
-    assert stream.status_code == 200, stream.text
-    messages = web.get(f"conversations/{cid}/messages")
-    assert messages.status_code == 200, messages.text
-    return run_id, parse_sse(stream.text), messages.json()
-
-
-def stage_and_verify(
-    owner: str,
-    web: TestClient,
-    root: Path,
-    drivers: dict[str, Driver],
-    embedder: SemanticEmbeddings,
-    manifest_hash: str,
-    *,
-    approve: bool = True,
-    activate: bool = True,
-) -> str:
-    snapshot = uuid4()
-    with psycopg.connect(owner) as db:
-        db.execute("INSERT INTO app.data_snapshots VALUES (%s,%s)", (snapshot, manifest_hash))
-        db.execute(
-            """INSERT INTO app.build_settings(version,embedding) VALUES ('v1',%s)
-               ON CONFLICT(singleton) DO UPDATE SET embedding=excluded.embedding""",
-            (Jsonb(embedder.profile.model_dump()),),
-        )
-    login(web, "LEGAL_OFFICER")
-    created = web.post("releases/jobs", json={"snapshot_id": str(snapshot)})
-    assert created.status_code == 202, created.text
-    job_id = UUID(created.json()["job_id"])
-    dsn = worker_dsn(owner)
-    assert worker.run_once(dsn, root, decode)
-    assert worker.stage(dsn, root, decode, job_id, drivers, embedder)
-    assert worker.verify_release(dsn, root, decode, job_id, drivers)
-    verified = web.get(f"releases/jobs/{job_id}").json()
-    assert verified["state"] == "Verified", verified
-    release_id = str(verified["staging"]["release_id"])
-    if approve:
-        assert web.post(f"releases/{release_id}/approve").status_code == 200
-    if activate:
-        login(web, "ADMIN")
-        assert web.post(f"releases/{release_id}/activate").status_code == 200
-    return release_id
-
-
-def make_client(
-    owner: str,
-    *,
-    model: ScriptedChatModel | None,
-    embeddings: SemanticEmbeddings | None,
-    graphs: dict[str, Driver] | None,
-    **kwargs: Any,
-) -> TestClient:
-    origin = "https://localhost:8443"
-    app = create_app(
-        make_conninfo(owner, user="ctu_api", password=API_PASSWORD),
-        message_key=token_bytes(32),
-        session_key=token_bytes(32),
-        model=model,
-        embeddings=embeddings,
-        graphs=graphs,
-        limits=Limits(ip_limit=1000, account_limit=1000),
-        **kwargs,
-    )
-    return TestClient(
-        app, base_url=origin + "/api/v1/", headers={"Origin": origin, "X-CTU-Client": "web"}
-    )
+    _, run_id, events, messages, _ = ask_with_history(web, question)
+    return run_id, events, messages
 
 
 @pytest.fixture(scope="module")
 def infra() -> Iterator[tuple[str, dict[str, Neo4jContainer], dict[str, Driver]]]:
-    with ExitStack() as stack:
-        env = stack.enter_context(pytest.MonkeyPatch.context())
-        env.setenv("CTU_GRAPH_CONTROL", str(Path("src/ctu_assistant/graph/control.py").resolve()))
-        pg = stack.enter_context(PostgresContainer("postgres:17.11-bookworm", driver=None))
-        owner = pg.get_connection_url()
-        install(owner, API_PASSWORD, "admin@example.org", PASSWORD)
-        with psycopg.connect(owner) as db:
-            verifier = db.pgconn.encrypt_password(BUILDER_PASSWORD.encode(), b"ctu_builder")
-            db.execute(
-                sql.SQL("ALTER ROLE ctu_builder LOGIN PASSWORD {}").format(verifier.decode())
-            )
-            for role in ("USER", "LEGAL_OFFICER"):
-                db.execute(
-                    """INSERT INTO app.users (email, password_hash, role)
-                       SELECT %s, password_hash, %s FROM app.users WHERE role='ADMIN'""",
-                    (role.lower() + "@example.org", role),
-                )
-        containers: dict[str, Neo4jContainer] = {}
-        drivers: dict[str, Driver] = {}
-        for color in ("blue", "green"):
-            name = "neo4j-" + color
-            container = Neo4jContainer("neo4j:5.26-community", password="ctu" + token_urlsafe(24))
-            container.with_env("NEO4J_server_memory_heap_max__size", "512m")
-            container.with_env("NEO4J_server_memory_pagecache_size", "128m")
-            stack.enter_context(container)
-            containers[name] = container
-            env.setenv(f"CTU_{color.upper()}_CONTAINER", container.get_wrapped_container().id)
-            env.setenv(f"CTU_{color.upper()}_PASSWORD", container.password)
-            driver = stack.enter_context(container.get_driver())
-            drivers[name] = driver
-            dbid = driver.execute_query("CALL db.info() YIELD id RETURN id").records[0][0]
-            with psycopg.connect(owner) as db:
-                db.execute(
-                    "INSERT INTO app.graph_targets(target,database_id) VALUES (%s,%s)",
-                    (name, dbid),
-                )
-        yield owner, containers, drivers
+    with graph_stack(dual=True) as stack:
+        yield stack
 
 
 @pytest.fixture(scope="module")
@@ -504,6 +341,32 @@ def test_exact_lookup_returns_verbatim_with_citation_without_llm(
     assert missing_saved[1]["citations"] == []
 
 
+def test_citation_source_bound_to_owner_and_immutable_file(
+    infra: tuple[str, dict[str, Neo4jContainer], dict[str, Driver]],
+    active_release: tuple[str, dict[str, str], Path],
+    tmp_path: Path,
+) -> None:
+    owner, _, drivers = infra
+    _, _, root = active_release
+    with make_client(
+        owner, model=None, embeddings=None, graphs=drivers, source_root=tmp_path
+    ) as web:
+        login(web, "USER")
+        run, _, history = ask_and_read(web, "Khoản 2 Điều 5 của 01/2026/QĐ-ĐHCT")
+        citation = history[1]["citations"][0]
+        source = citation["source"]
+        path = f"runs/{run}/sources/{source['fragment_id']}"
+        assert web.get(path).status_code == 503
+        file = tmp_path / source["sha256"]
+        file.write_bytes((root / file.name).read_bytes())
+        assert web.get(path).json() == citation["quote"]
+        assert web.get(f"runs/{run}/sources/unknown").status_code == 404
+        file.write_bytes(b"changed")
+        assert web.get(path).status_code == 503
+        login(web, "ADMIN")
+        assert web.get(path).status_code == 404
+
+
 def test_exact_uses_version_label_and_preserves_long_quote(
     infra: tuple[str, dict[str, Neo4jContainer], dict[str, Driver]],
     active_release: tuple[str, dict[str, str], Path],
@@ -547,25 +410,9 @@ def test_citation_uses_explicit_as_of_on_sse_and_in_history(
         assert invalid[-1]["status"] == "ABSTAINED"
 
 
-@pytest.mark.parametrize(
-    "fabrication",
-    [
-        "Hội Sinh viên nhận hồ sơ.",
-        "Công đoàn nhận báo cáo.",
-        "HTX ABC quản lý tài liệu.",
-        "Trạm y tế nhận hồ sơ.",
-        "Viettel xử lý hồ sơ.",
-        "Viettel hỗ trợ công tác phí.",
-        "Viettel thanh toán công tác phí.",
-        "Công ty ĐHCT hỗ trợ công tác phí.",
-        "Viettel hỗ trợ xử lý hồ sơ công tác phí.",
-        "Liên chi hội quản lý hồ sơ.",
-    ],
-)
 def test_model_cannot_add_an_organization_to_a_source_without_any_contact(
     infra: tuple[str, dict[str, Neo4jContainer], dict[str, Driver]],
     active_release: tuple[str, dict[str, str], Path],
-    fabrication: str,
 ) -> None:
     owner, _, drivers = infra
     _, versions, _ = active_release
@@ -590,11 +437,23 @@ def test_model_cannot_add_an_organization_to_a_source_without_any_contact(
         owner, model=ScriptedChatModel(handle), embeddings=SemanticEmbeddings(), graphs=drivers
     ) as web:
         login(web, "USER")
-        _, events, messages = ask_and_read(
-            web, "Mức chi tối đa cho mỗi đợt công tác phí là bao nhiêu?"
-        )
-    assert events[-1]["status"] == "ABSTAINED"
-    assert fabrication not in str([events, messages])
+        for fabrication in [
+            "Hội Sinh viên nhận hồ sơ.",
+            "Công đoàn nhận báo cáo.",
+            "HTX ABC quản lý tài liệu.",
+            "Trạm y tế nhận hồ sơ.",
+            "Viettel xử lý hồ sơ.",
+            "Viettel hỗ trợ công tác phí.",
+            "Viettel thanh toán công tác phí.",
+            "Công ty ĐHCT hỗ trợ công tác phí.",
+            "Viettel hỗ trợ xử lý hồ sơ công tác phí.",
+            "Liên chi hội quản lý hồ sơ.",
+        ]:
+            _, events, messages = ask_and_read(
+                web, "Mức chi tối đa cho mỗi đợt công tác phí là bao nhiêu?"
+            )
+            assert events[-1]["status"] == "ABSTAINED", fabrication
+            assert fabrication not in str([events, messages])
 
 
 @pytest.mark.parametrize(
@@ -1727,3 +1586,23 @@ def test_no_active_release_never_uses_staging(
                 "UPDATE app.build_settings SET active_release=%s, active_target='neo4j-blue'",
                 (release_id,),
             )
+
+
+def test_prepare_exact_only_explains_registered_queries() -> None:
+    from unittest.mock import MagicMock
+
+    from ctu_assistant.graph.queries import RETRIEVAL_QUERIES, prepare_exact
+
+    driver = MagicMock(spec=Driver)
+    prepare_exact(driver, str(uuid4()), "2026-01-01")
+    session = driver.session.return_value.__enter__.return_value
+    assert driver.session.call_args.kwargs["default_access_mode"] == "READ"
+    assert [c.args[0] for c in session.run.call_args_list] == [
+        "EXPLAIN " + RETRIEVAL_QUERIES[key]
+        for key in (
+            "release",
+            "exact_unit_candidates",
+            "read_unit_temporal",
+            "read_version_evidence",
+        )
+    ]

@@ -9,7 +9,7 @@ from typing import Any
 from neo4j import Driver, RoutingControl
 
 from ctu_assistant import files
-from ctu_assistant.graph.control import inspect_graph
+from ctu_assistant.graph.control import inspect_graph, read_rows
 from ctu_assistant.graph.queries import QUERIES, read
 
 from . import writer
@@ -37,14 +37,6 @@ def relations(driver: Driver, plan: GraphPlan) -> dict[str, object]:
 
 
 def check(driver: Driver, plan: GraphPlan, info: dict[str, Any]) -> None:
-    def rows(query: str) -> list[dict[str, Any]]:
-        return [
-            r.data()
-            for r in driver.execute_query(
-                query, database_="neo4j", routing_=RoutingControl.READ
-            ).records
-        ]
-
     checks = questions(driver, plan)
     info["verification"] = {"questions": checks}
     indexes, nodes, edges, info["graph_hash"] = inspect_graph(driver)
@@ -76,18 +68,24 @@ def check(driver: Driver, plan: GraphPlan, info: dict[str, Any]) -> None:
         raise BuildError("index_mismatch", field="unit_vector")
 
     info["verification"].update(nodes=len(nodes), edges=len(edges))
-    if rows("""
+    if read_rows(
+        driver,
+        """
         MATCH (n:Entity) WHERE NOT (n:SourceFile OR n:SourceFragment OR n:Topic)
         AND NOT EXISTS { MATCH (n)-[:SOURCED_FROM]->(:SourceFragment)-[:IN_FILE]->(:SourceFile) }
         RETURN n.id LIMIT 1
-    """):
+    """,
+    ):
         raise BuildError("missing_source", field="staging")
-    if rows("""
+    if read_rows(
+        driver,
+        """
         MATCH (a:LegalUnitVersion)<-[:HAS_VERSION]-(:LegalUnit)-[:HAS_VERSION]->(b:LegalUnitVersion)
         WHERE a.effective_from < b.effective_from AND
               (a.effective_to IS NULL OR b.effective_from < a.effective_to)
         RETURN a.id LIMIT 1
-    """):
+    """,
+    ):
         raise BuildError("overlapping_versions", field="staging")
     if len(nodes) != len(plan.nodes) or len(edges) != len(plan.edges):
         raise BuildError("count_mismatch", field="staging")
@@ -174,8 +172,10 @@ def questions(driver: Driver, plan: GraphPlan) -> dict[str, dict[str, Any]]:
         )
 
     cases: dict[str, tuple[dict[str, Any], list[dict[str, Any]]]] = {}
+    applicable = {"version"}
 
     def sample(name: str, when: str | None, *expected: dict[str, Any], **params: Any) -> None:
+        applicable.add(name)
         if when and name not in cases:
             cases[name] = ({"as_of": when, **params}, list(expected))
 
@@ -201,6 +201,7 @@ def questions(driver: Driver, plan: GraphPlan) -> dict[str, dict[str, Any]]:
                 unit=props[uid]["key"],
             )
             for rule in paths["<CONTINUES"]:
+                applicable.add("transition")
                 before = props[rule]["before"]
                 if before > "0001-01-01":
                     fragment = links[rule]["SOURCED_FROM"][0]
@@ -312,6 +313,7 @@ def questions(driver: Driver, plan: GraphPlan) -> dict[str, dict[str, Any]]:
     for edge in plan.edges.values():
         if edge["kind"] == "BASED_ON":
             basis = edge["end"]
+            applicable.add("bases")
             when = day(basis)
             if not when:
                 continue
@@ -350,13 +352,16 @@ def questions(driver: Driver, plan: GraphPlan) -> dict[str, dict[str, Any]]:
     results: dict[str, dict[str, Any]] = {}
     for name in QUESTIONS:
         if name not in QUERIES:
-            results[name] = {"status": "unchecked", "reason": "missing_query"}
+            results[name] = {"status": "failed", "reason": "missing_query"}
             continue
         params, expected = cases.get(name, ({"as_of": None}, []))
-        rows = read(driver, name, **params)
         if not expected:
-            results[name] = {"status": "unchecked", "reason": "missing_data"}
+            results[name] = {
+                "status": "failed" if name in applicable else "not_applicable",
+                "reason": "missing_data",
+            }
             continue
+        rows = read(driver, name, **params)
         passed = all(any(want.items() <= row.items() for row in rows) for want in expected)
         results[name] = dict(
             status="passed" if passed else "failed", **params, fragment=expected[0]["fragment"]

@@ -322,3 +322,20 @@ def test_first_job_needs_no_fictitious_release(owner: str, web: TestClient) -> N
     assert web.post(JOBS, json={"snapshot_id": str(snapshot)}).status_code == 202
     with psycopg.connect(owner) as db:
         assert db.execute("SELECT target FROM app.build_jobs").fetchone() == ("neo4j-blue",)
+
+
+def test_manual_snapshot_rejects_unapproved(tmp_path: Path) -> None:
+    from ctu_assistant.worker import manual, register
+
+    doc = record()
+    approved = json.dumps([dict(doc, approved=True)]).encode()
+    assert manual(approved, "manual-v1") == [doc]
+    for row in (doc, dict(doc, approved=True, distribution="restricted")):
+        with pytest.raises(ValueError, match="Unapproved document"):
+            manual(json.dumps([row]).encode(), "manual-v1")
+    ambiguous = approved.replace(b'"approved": true', b'"approved": false, "approved": true')
+    with pytest.raises(ValueError, match="Duplicate"):
+        manual(ambiguous, "manual-v1")
+    with pytest.raises(ValueError, match="Duplicate"):
+        register("", tmp_path, ambiguous)
+    assert not list(tmp_path.iterdir())

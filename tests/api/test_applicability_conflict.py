@@ -4,33 +4,29 @@ from __future__ import annotations
 
 import json
 import math
-from collections.abc import Callable, Iterator, Sequence
-from contextlib import ExitStack
+from collections.abc import Iterator
 from datetime import date
-from hashlib import sha256
 from pathlib import Path
-from secrets import token_bytes, token_urlsafe
 from typing import Any
-from uuid import UUID, uuid4
+from uuid import uuid4
 
-import psycopg
 import pytest
-from fastapi.testclient import TestClient
-from fixtures.builder import API_PASSWORD, BUILDER_PASSWORD, PASSWORD, login, worker_dsn
-from fixtures.intake import decode
+from fakes.models import ScriptedChatModel
+from fixtures.builder import (
+    PASSWORD,
+    ask_with_history,
+    graph_stack,
+    login_account,
+    make_client,
+    parse_sse,
+    put,
+    stage_and_verify,
+)
 from neo4j import Driver
-from psycopg import sql
-from psycopg.conninfo import make_conninfo
-from psycopg.types.json import Jsonb
-from testcontainers.community.neo4j import Neo4jContainer
-from testcontainers.community.postgres import PostgresContainer
 
-from ctu_assistant import worker
+from ctu_assistant import endpoints
 from ctu_assistant.ai.retrieval import BudgetConfig, RetrievalConfig
-from ctu_assistant.api import create_app
-from ctu_assistant.backend.limits import Limits
-from ctu_assistant.bootstrap import install
-from ctu_assistant.models import ChatMessage, EmbeddingProfile
+from ctu_assistant.models import EmbeddingProfile
 
 # Scenario 1: Complementary CTU general + Unit specific (CNTT vs KT) + mismatched audience
 CTU_GEN_GV = "Quy định chung CTU: mức hỗ trợ tài liệu bồi dưỡng cho viên chức giảng dạy là 500.000 đồng mỗi học kỳ."
@@ -103,43 +99,6 @@ class ControlledEmbeddings:
 
     def embed(self, texts: list[str]) -> list[list[float]]:
         return [self._vector(t) for t in texts]
-
-
-type StructuredHandler = Callable[[str, dict[str, Any]], object]
-
-
-class ScriptedChatModel:
-    profile = "trial-chat-18"
-
-    def __init__(self, handler: StructuredHandler | None = None) -> None:
-        self.structured_calls: list[tuple[str, dict[str, Any]]] = []
-        self.handler = handler
-
-    async def generate(self, question: str, *, max_tokens: int) -> str:
-        from ctu_assistant.ai.runtime import INTRO
-
-        return INTRO
-
-    async def structured(
-        self,
-        task: str,
-        messages: Sequence[ChatMessage],
-        schema: dict[str, Any],
-        *,
-        max_tokens: int,
-    ) -> object:
-        payload = json.loads(messages[1].content)
-        self.structured_calls.append((task, payload))
-        if self.handler is None:
-            raise AssertionError(f"Unexpected structured call: {task}")
-        return self.handler(task, payload)
-
-
-def put(root: Path, text: str) -> str:
-    data = text.encode("utf-8")
-    digest = sha256(data).hexdigest()
-    (root / digest).write_bytes(data)
-    return digest
 
 
 def build_ticket18_snapshot(root: Path) -> str:
@@ -491,101 +450,10 @@ def build_ticket18_snapshot(root: Path) -> str:
     return put(root, json.dumps({"version": "v1", "records": records}, ensure_ascii=False))
 
 
-def parse_sse(text: str) -> list[dict[str, Any]]:
-    return [json.loads(line[6:]) for line in text.splitlines() if line.startswith("data: ")]
-
-
-def login_account(web: TestClient, email: str, password: str = PASSWORD) -> dict[str, Any]:
-    resp = web.post("auth/login", json={"email": email, "password": password})
-    assert resp.status_code == 200, resp.text
-    web.headers["Authorization"] = "Bearer " + resp.json()["access_token"]
-    terms = web.post("me/terms", json={"accepted": True})
-    assert terms.status_code == 200, terms.text
-    return dict(terms.json())
-
-
-def ask_and_read(
-    web: TestClient, question: str
-) -> tuple[str, str, list[dict[str, Any]], list[dict[str, Any]], dict[str, Any]]:
-    cid = web.post("conversations", json={}, headers={"Idempotency-Key": str(uuid4())}).json()[
-        "conversation_id"
-    ]
-    sent = web.post(
-        f"conversations/{cid}/messages",
-        headers={"Idempotency-Key": str(uuid4())},
-        json={"question": question},
-    )
-    assert sent.status_code == 202, sent.text
-    run_id = sent.json()["run_id"]
-    stream = web.get(f"runs/{run_id}/events")
-    assert stream.status_code == 200, stream.text
-    messages = web.get(f"conversations/{cid}/messages")
-    assert messages.status_code == 200, messages.text
-    run_info = web.get(f"runs/{run_id}")
-    assert run_info.status_code == 200, run_info.text
-    return cid, run_id, parse_sse(stream.text), messages.json(), run_info.json()
-
-
-def make_client(
-    owner: str,
-    *,
-    model: ScriptedChatModel | None,
-    embeddings: ControlledEmbeddings | None,
-    graphs: dict[str, Driver] | None,
-    clock: Callable[[], date] | None = None,
-    budget_config: BudgetConfig | None = None,
-    retrieval_config: RetrievalConfig | None = None,
-) -> TestClient:
-    origin = "https://localhost:8443"
-    app = create_app(
-        make_conninfo(owner, user="ctu_api", password=API_PASSWORD),
-        message_key=token_bytes(32),
-        session_key=token_bytes(32),
-        model=model,
-        embeddings=embeddings,
-        graphs=graphs,
-        clock=clock,
-        budget_config=budget_config,
-        retrieval_config=retrieval_config,
-        limits=Limits(ip_limit=1000, account_limit=1000),
-    )
-    return TestClient(
-        app, base_url=origin + "/api/v1/", headers={"Origin": origin, "X-CTU-Client": "web"}
-    )
-
-
 @pytest.fixture(scope="module")
 def infra() -> Iterator[tuple[str, dict[str, Driver]]]:
-    with ExitStack() as stack:
-        env = stack.enter_context(pytest.MonkeyPatch.context())
-        env.setenv("CTU_GRAPH_CONTROL", str(Path("src/ctu_assistant/graph/control.py").resolve()))
-        pg = stack.enter_context(PostgresContainer("postgres:17.11-bookworm", driver=None))
-        owner = pg.get_connection_url()
-        install(owner, API_PASSWORD, "admin@example.org", PASSWORD)
-        with psycopg.connect(owner) as db:
-            verifier = db.pgconn.encrypt_password(BUILDER_PASSWORD.encode(), b"ctu_builder")
-            db.execute(
-                sql.SQL("ALTER ROLE ctu_builder LOGIN PASSWORD {}").format(verifier.decode())
-            )
-            db.execute(
-                """INSERT INTO app.users (email, password_hash, role)
-                   SELECT 'legal_officer@example.org', password_hash, 'LEGAL_OFFICER'
-                   FROM app.users WHERE role='ADMIN'"""
-            )
-        container = Neo4jContainer("neo4j:5.26-community", password="ctu" + token_urlsafe(24))
-        container.with_env("NEO4J_server_memory_heap_max__size", "512m")
-        container.with_env("NEO4J_server_memory_pagecache_size", "128m")
-        stack.enter_context(container)
-        env.setenv("CTU_BLUE_CONTAINER", container.get_wrapped_container().id)
-        env.setenv("CTU_BLUE_PASSWORD", container.password)
-        driver = stack.enter_context(container.get_driver())
-        dbid = driver.execute_query("CALL db.info() YIELD id RETURN id").records[0][0]
-        with psycopg.connect(owner) as db:
-            db.execute(
-                "INSERT INTO app.graph_targets(target,database_id) VALUES (%s,%s)",
-                ("neo4j-blue", dbid),
-            )
-        yield owner, {"neo4j-blue": driver}
+    with graph_stack(user=False) as (owner, _, drivers):
+        yield owner, drivers
 
 
 @pytest.fixture(scope="module")
@@ -597,30 +465,8 @@ def active_release_and_accounts(
     root = tmp_path_factory.mktemp("ticket18-release")
     embedder = ControlledEmbeddings()
     manifest_hash = build_ticket18_snapshot(root)
-    snapshot = uuid4()
-    with psycopg.connect(owner) as db:
-        db.execute("INSERT INTO app.data_snapshots VALUES (%s,%s)", (snapshot, manifest_hash))
-        db.execute(
-            """INSERT INTO app.build_settings(version,embedding) VALUES ('v1',%s)
-               ON CONFLICT(singleton) DO UPDATE SET embedding=excluded.embedding""",
-            (Jsonb(embedder.profile.model_dump()),),
-        )
     with make_client(owner, model=None, embeddings=embedder, graphs=drivers) as web:
-        # 1. Build, verify, approve, activate Graph Release fixture.
-        login(web, "LEGAL_OFFICER")
-        created = web.post("releases/jobs", json={"snapshot_id": str(snapshot)})
-        assert created.status_code == 202, created.text
-        job_id = UUID(created.json()["job_id"])
-        dsn = worker_dsn(owner)
-        assert worker.run_once(dsn, root, decode)
-        assert worker.stage(dsn, root, decode, job_id, drivers, embedder)
-        assert worker.verify_release(dsn, root, decode, job_id, drivers)
-        verified = web.get(f"releases/jobs/{job_id}").json()
-        assert verified["state"] == "Verified", verified
-        release_id = str(verified["staging"]["release_id"])
-        assert web.post(f"releases/{release_id}/approve").status_code == 200
-        login(web, "ADMIN")
-        assert web.post(f"releases/{release_id}/activate").status_code == 200
+        release_id = stage_and_verify(owner, web, root, drivers, embedder, manifest_hash)
 
         # 2. Provision real Ticket 29 accounts via ADMIN API (/admin/users):
         #    - Account A: USER, Khoa Công nghệ Thông tin, Viên chức giảng dạy
@@ -788,7 +634,7 @@ def test_s1_two_accounts_isolation_assumptions_colleague_override_and_adr0002(
 
         # 1. Account A (USER, Khoa CNTT, Viên chức giảng dạy) asks same question -> CNTT + CTU general + profile assumption!
         same_q = "Mức hỗ trợ bồi dưỡng hiện nay là bao nhiêu?"
-        cid_a, run_a, sse_a, msgs_a, info_a = ask_and_read(client_a, same_q)
+        cid_a, run_a, sse_a, msgs_a, info_a = ask_with_history(client_a, same_q)
         assert sse_a[-1] == {
             "event": "run.completed",
             "status": "ANSWERED",
@@ -810,7 +656,7 @@ def test_s1_two_accounts_isolation_assumptions_colleague_override_and_adr0002(
         assert "250.000" not in msgs_a[1]["text"]
 
         # 2. Account B (LEGAL_OFFICER, Khoa Kinh tế, Chuyên viên) asks THE EXACT SAME QUESTION -> KT + CTU CV!
-        _, _, sse_b, msgs_b, info_b = ask_and_read(client_b, same_q)
+        _, _, sse_b, msgs_b, info_b = ask_with_history(client_b, same_q)
         assert sse_b[-1] == {"event": "run.completed", "status": "ANSWERED", "abstain_reason": None}
         assert info_b["trace"]["used_assumption_sources"] == ["profile"]
         assert [c["version"]["version_id"] for c in msgs_b[1]["citations"]] == [
@@ -827,7 +673,7 @@ def test_s1_two_accounts_isolation_assumptions_colleague_override_and_adr0002(
         # 4. Account A asks ON BEHALF OF COLLEAGUE (Chuyên viên at Khoa Kinh tế):
         #    Explicit subject & org beat Account A's profile; ZERO profile assumption; ADR-0002 allows reading KT doc!
         colleague_q = "Tôi là giảng viên ở Khoa CNTT, hỏi thay đồng nghiệp là chuyên viên tại Khoa Kinh tế về mức hỗ trợ bồi dưỡng hiện nay?"
-        _, _, sse_col, msgs_col, info_col = ask_and_read(client_a, colleague_q)
+        _, _, sse_col, msgs_col, info_col = ask_with_history(client_a, colleague_q)
         assert sse_col[-1] == {
             "event": "run.completed",
             "status": "ANSWERED",
@@ -843,7 +689,7 @@ def test_s1_two_accounts_isolation_assumptions_colleague_override_and_adr0002(
         assert "300.000" not in msgs_col[1]["text"]
 
         # 5. Account A asks ON BEHALF OF COLLEAGUE without naming unit -> Account A's CNTT MUST NOT leak -> CLARIFY!
-        _, _, sse_noleak, msgs_noleak, info_noleak = ask_and_read(
+        _, _, sse_noleak, msgs_noleak, info_noleak = ask_with_history(
             client_a, "Tôi hỏi thay đồng nghiệp là chuyên viên về mức hỗ trợ bồi dưỡng hiện nay?"
         )
         assert sse_noleak[-1] == {
@@ -856,7 +702,7 @@ def test_s1_two_accounts_isolation_assumptions_colleague_override_and_adr0002(
         assert "khoa công nghệ thông tin" not in msgs_noleak[1]["text"].casefold()
 
         # 6. ADR-0002: Account A (USER at Khoa CNTT) can directly look up Khoa Kinh tế's published document verbatim!
-        _, _, sse_adr, msgs_adr, _ = ask_and_read(client_a, "Xem Điều 2 của 11/2026/QĐ-KT")
+        _, _, sse_adr, msgs_adr, _ = ask_with_history(client_a, "Xem Điều 2 của 11/2026/QĐ-KT")
         assert sse_adr[-1]["status"] == "ANSWERED"
         assert msgs_adr[1]["citations"][0]["quote"] == KT_SUP_CV
 
@@ -877,7 +723,7 @@ def test_s1_two_accounts_isolation_assumptions_colleague_override_and_adr0002(
         )
         assert patched.status_code == 200, patched.text
         try:
-            _, _, sse_upd, msgs_upd, info_upd = ask_and_read(
+            _, _, sse_upd, msgs_upd, info_upd = ask_with_history(
                 client_b, "Mức hỗ trợ bồi dưỡng sau cập nhật hồ sơ hiện nay là bao nhiêu?"
             )
             assert sse_upd[-1] == {
@@ -949,7 +795,7 @@ def test_s1_conditions_clarify_materiality_freetext_and_account_only_unit(
     ) as web:
         # 1. Account A (Viên chức giảng dạy) missing years_of_service -> CLARIFY with verified citation, never guesses!
         login_account(web, "user_cntt@example.org")
-        _, _, sse_cl, msgs_cl, info_cl = ask_and_read(
+        _, _, sse_cl, msgs_cl, info_cl = ask_with_history(
             web, "Mức phụ cấp thâm niên hiện nay là bao nhiêu?"
         )
         assert sse_cl[-1] == {
@@ -965,7 +811,7 @@ def test_s1_conditions_clarify_materiality_freetext_and_account_only_unit(
         ]
 
         # 2. Providing years=6 and not on probation -> SATISFIED -> ANSWERED!
-        _, _, sse_ok, msgs_ok, _ = ask_and_read(
+        _, _, sse_ok, msgs_ok, _ = ask_with_history(
             web, "Tôi có thâm niên 6 năm và đã hết tập sự thì hưởng phụ cấp thâm niên bao nhiêu?"
         )
         assert sse_ok[-1] == {
@@ -984,7 +830,7 @@ def test_s1_conditions_clarify_materiality_freetext_and_account_only_unit(
             clock=lambda: date(2026, 3, 15),
         ) as baseline:
             login_account(baseline, "user_cntt@example.org")
-            _, _, events, messages, info = ask_and_read(
+            _, _, events, messages, info = ask_with_history(
                 baseline,
                 "Tôi có thâm niên 6 năm và đã hết tập sự thì hưởng phụ cấp thâm niên bao nhiêu?",
             )
@@ -993,7 +839,7 @@ def test_s1_conditions_clarify_materiality_freetext_and_account_only_unit(
             assert info["trace"]["structured_conditions_enabled"] is False
 
         # 3. Exception triggered (on_probation=True) -> NOT_SATISFIED -> ABSTAINED (no CLARIFY)!
-        _, _, sse_prob, msgs_prob, info_prob = ask_and_read(
+        _, _, sse_prob, msgs_prob, info_prob = ask_with_history(
             web, "Tôi có thâm niên 6 năm nhưng đang tập sự thì có hưởng phụ cấp thâm niên không?"
         )
         assert sse_prob[-1] == {
@@ -1006,7 +852,7 @@ def test_s1_conditions_clarify_materiality_freetext_and_account_only_unit(
         assert "1.000.000" not in msgs_prob[1]["text"]
 
         # 4. Unencoded free-text condition -> UNKNOWN, never guesses 1.500.000!
-        _, _, sse_ft, msgs_ft, info_ft = ask_and_read(
+        _, _, sse_ft, msgs_ft, info_ft = ask_with_history(
             web, "Mức thưởng hội đồng hiện nay là bao nhiêu?"
         )
         assert sse_ft[-1] == {
@@ -1020,7 +866,7 @@ def test_s1_conditions_clarify_materiality_freetext_and_account_only_unit(
 
         # 5. Account B (Chuyên viên): occupation NOT_SATISFIED -> missing years_of_service CANNOT change conclusion -> NO CLARIFY!
         login_account(web, "officer_kt@example.org")
-        _, _, sse_imm, msgs_imm, info_imm = ask_and_read(
+        _, _, sse_imm, msgs_imm, info_imm = ask_with_history(
             web, "Mức phụ cấp thâm niên hiện nay là bao nhiêu?"
         )
         assert sse_imm[-1] == {
@@ -1035,7 +881,7 @@ def test_s1_conditions_clarify_materiality_freetext_and_account_only_unit(
         # 6. Account C (unverified account-only local unit "Tổ dự án chưa xác minh"):
         #    NEVER treated as legal org_id -> asks to clarify verified unit for CNTT/KT rules!
         login_account(web, "user_local@example.org")
-        _, _, sse_loc, msgs_loc, info_loc = ask_and_read(
+        _, _, sse_loc, msgs_loc, info_loc = ask_with_history(
             web, "Mức hỗ trợ bồi dưỡng hiện nay là bao nhiêu?"
         )
         assert sse_loc[-1] == {
@@ -1170,7 +1016,7 @@ def test_s1_verified_precedence_rule_vs_unresolved_conflict_and_partial_with_bad
         login_account(web, "user_cntt@example.org")
 
         # 1. Resolved conflict with verified PrecedenceRule + Delegation -> H1 blocks 2 bad suggestions, accepts 3rd!
-        _, _, sse_res, msgs_res, info_res = ask_and_read(
+        _, _, sse_res, msgs_res, info_res = ask_with_history(
             web, "Mức hỗ trợ dự hội thảo khoa học hiện nay là bao nhiêu?"
         )
         assert conf_attempts["n"] == 3
@@ -1193,7 +1039,7 @@ def test_s1_verified_precedence_rule_vs_unresolved_conflict_and_partial_with_bad
         } <= cited_vids
 
         # 2. Same conference question on PrecedenceRule effective_to boundary (30/06/2026 TBD) -> ABSTAINED/conflict!
-        _, _, sse_bnd, msgs_bnd, info_bnd = ask_and_read(
+        _, _, sse_bnd, msgs_bnd, info_bnd = ask_with_history(
             web, "Mức hỗ trợ dự hội thảo khoa học tại ngày 30/06/2026 là bao nhiêu?"
         )
         assert sse_bnd[-1] == {
@@ -1211,7 +1057,7 @@ def test_s1_verified_precedence_rule_vs_unresolved_conflict_and_partial_with_bad
 
         # 3. Unresolved conflict (Công bố quốc tế, NO verified rule):
         #    Fake adapter stubbornly suggests newer/unit-specific 3.500.000 -> BLOCKED -> ABSTAINED/conflict!
-        _, _, sse_pub, msgs_pub, info_pub = ask_and_read(
+        _, _, sse_pub, msgs_pub, info_pub = ask_with_history(
             web, "Mức hỗ trợ công bố bài báo quốc tế hiện nay là bao nhiêu?"
         )
         assert pub_attempts["n"] == 3  # Initial + 2 regenerations, all blocked by H1!
@@ -1231,7 +1077,7 @@ def test_s1_verified_precedence_rule_vs_unresolved_conflict_and_partial_with_bad
             ],
         }
         assert msgs_pub[1]["contact_guidance"] == guidance, msgs_pub[1]["contact_guidance"]
-        _, _, direct, saved, _ = ask_and_read(
+        _, _, direct, saved, _ = ask_with_history(
             web, "Đơn vị nào phụ trách tiếp nhận hồ sơ công bố quốc tế?"
         )
         assert direct[-1]["contact_guidance"]["kind"] == "assigned", direct[-1]
@@ -1255,7 +1101,7 @@ def test_s1_verified_precedence_rule_vs_unresolved_conflict_and_partial_with_bad
 
         # 4. Mixed independent (In ấn giáo trình) + unresolved conflict (Công bố quốc tế):
         #    Fake adapter tries asserting both -> H1 drops conflicted claim -> PARTIAL/conflict keeping ONLY print claim!
-        _, _, sse_part, msgs_part, info_part = ask_and_read(
+        _, _, sse_part, msgs_part, info_part = ask_with_history(
             web,
             "Mức hỗ trợ in ấn giáo trình hiện nay về hỗ trợ công bố bài báo quốc tế là bao nhiêu?",
         )
@@ -1317,7 +1163,7 @@ def test_s1_targeted_retrieval_cannot_turn_unchecked_conditions_into_entitlement
         budget_config=BudgetConfig(max_tool_calls=30),
     ) as web:
         login_account(web, "user_cntt@example.org")
-        _, _, events, messages, info = ask_and_read(web, "Mức hỗ trợ in ấn giáo trình chuẩn?")
+        _, _, events, messages, info = ask_with_history(web, "Mức hỗ trợ in ấn giáo trình chuẩn?")
         assert info["trace"]["retrieval_iterations"] >= 1
         assert events[-1]["status"] == "ABSTAINED"
         assert "1.500.000" not in json.dumps([events, messages])
@@ -1360,9 +1206,124 @@ def test_s1_partial_conflict_requires_a_working_verifier(
         budget_config=BudgetConfig(max_regenerations=0),
     ) as web:
         login_account(web, "user_cntt@example.org")
-        _, _, events, messages, _ = ask_and_read(
+        _, _, events, messages, _ = ask_with_history(
             web,
             "Mức hỗ trợ in ấn giáo trình hiện nay về hỗ trợ công bố bài báo quốc tế là bao nhiêu?",
         )
         assert events[-1]["status"] == "UNAVAILABLE", events[-1]
         assert not messages[1]["claims"]
+
+
+def test_agent_keeps_independent_sources_across_searches(
+    infra: tuple[str, dict[str, Driver]],
+    active_release_and_accounts: tuple[str, dict[str, str]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    owner, drivers = infra
+    monkeypatch.setenv("LLM_BASE_URL", "http://localhost:8100/v1")
+    monkeypatch.setenv("LLM_MODEL", "trial")
+    monkeypatch.setenv("LLM_ACCESS", "trusted@http://localhost:8100/v1")
+    units = ["Khoản 1 Điều 12", "Khoản 1 Điều 5"]
+    expected = {CTU_PRINT_TEXT, CTU_GEN_GV, CNTT_SUP_GV}
+
+    def respond(url: str, *, json: dict[str, Any], **kwargs: Any) -> Any:
+        import json as codec
+
+        import httpx
+
+        message: dict[str, Any]
+        args: dict[str, Any]
+        messages = json["messages"]
+        results = [codec.loads(m["content"]) for m in messages if m["role"] == "tool"]
+        if "response_format" in json:
+            claims = codec.loads(messages[-1]["content"])["claims"]
+            message = {
+                "content": codec.dumps(
+                    {
+                        "verdicts": [
+                            {"claim_id": c["claim_id"], "support_status": "SUPPORTED"}
+                            for c in claims
+                            if c["text"] in expected
+                        ]
+                    }
+                )
+            }
+        else:
+            if results and "chỉ hỏi" in messages[1]["content"]:
+                name, args = "abstain", {}
+            elif "bài báo" in messages[1]["content"] and "giảng viên" not in messages[1]["content"]:
+                name = "clarify"
+                args = {"fact": "subject"}
+            elif len(results) < len(units):
+                name = "exact"
+                args = {"document": "01/2026/QĐ-ĐHCT", "unit": units[len(results)]}
+            else:
+                refs = {r["ref"] for rows in results for r in rows if r["text"] in expected}
+                name = "answer"
+                args = {"claims": [{"text": "", "refs": [ref]} for ref in refs], "missing": "none"}
+            message = {
+                "tool_calls": [
+                    {
+                        "id": str(len(results)),
+                        "type": "function",
+                        "function": {"name": name, "arguments": codec.dumps(args)},
+                    }
+                ]
+            }
+        return httpx.Response(200, json={"choices": [{"message": message}]})
+
+    monkeypatch.setattr("httpx.post", respond)
+    with make_client(owner, model=endpoints.chat(), embeddings=None, graphs=drivers) as web:
+        login_account(web, "user_cntt@example.org")
+        for _ in range(2):
+            _, _, events, history, info = ask_with_history(
+                web, "Mức hỗ trợ in giáo trình và tài liệu bồi dưỡng?"
+            )
+            assert events[-1]["status"] == "ANSWERED", (events[-1], info["trace"])
+            assert {c["quote"] for c in history[-1]["citations"]} == expected
+            units.reverse()
+
+        units[1] = "Khoản 1 Điều 11"
+        cid, run_id, events, _, info = ask_with_history(
+            web, "Mức hỗ trợ in giáo trình và công bố bài báo?"
+        )
+        assert events[-1]["status"] == "CLARIFY"
+        resumed = web.post(
+            f"runs/{run_id}/clarification",
+            json={"clarification_id": info["clarification_id"], "answer": "Tôi là giảng viên."},
+        )
+        assert resumed.status_code == 202
+        events = parse_sse(web.get(f"runs/{run_id}/events").text)
+        history = web.get(f"conversations/{cid}/messages").json()
+        assert events[-1]["status"] == "PARTIAL", events[-1]
+        assert events[-1]["abstain_reason"] == "conflict"
+        assert {c["quote"] for c in history[-1]["citations"]} == {
+            CTU_PRINT_TEXT,
+            CTU_PUB_TEXT,
+            CNTT_PUB_TEXT,
+        }
+
+        # Withdrawing a proposed answer must not hide a verified conflict.
+        units.reverse()
+        _, _, events, history, _ = ask_with_history(
+            web,
+            "Tôi là giảng viên, chỉ hỏi mức hỗ trợ công bố bài báo quốc tế hiện nay là bao nhiêu?",
+        )
+        assert events[-1]["abstain_reason"] == "conflict"
+        assert {c["quote"] for c in history[-1]["citations"]} == {CTU_PUB_TEXT, CNTT_PUB_TEXT}
+
+        units.reverse()
+        # A document title is data, not an arbitrary gap between the unit and number.
+        _, _, _, history, info = ask_with_history(
+            web,
+            "Trích Khoản 1 Điều 12 của Quy chế đào tạo và phân tích Quyết định số 01/2026/QĐ-ĐHCT",
+        )
+        assert info["trace"]["route_path"] == "agent"
+        assert info["trace"]["model_calls"] > 0
+        _, _, _, history, info = ask_with_history(
+            web,
+            "Trích Khoản 1 Điều 12 của Quy định chung về chế độ hỗ trợ và phụ cấp tại Trường Đại học Cần Thơ số 01/2026/QĐ-ĐHCT",
+        )
+        assert info["trace"]["route_path"] == "direct_lookup"
+        assert info["trace"]["model_calls"] == 0
+        assert [c["quote"] for c in history[-1]["citations"]] == [CTU_PRINT_TEXT]

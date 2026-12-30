@@ -8,6 +8,8 @@ from typing import Any
 
 import pytest
 from api import test_applicability_conflict as scenario
+from fakes.models import ScriptedChatModel
+from fixtures.builder import ask_with_history, login_account, make_client, put
 from neo4j import Driver
 
 infra = scenario.infra
@@ -27,126 +29,73 @@ def incomplete_snapshot() -> Iterator[None]:
         for unit in ctu["units"]:
             if unit["key"] == "u-tenure":
                 unit["application"]["verified"] = False
-        return scenario.put(root, json.dumps(manifest, ensure_ascii=False))
+        return put(root, json.dumps(manifest, ensure_ascii=False))
 
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(scenario, "build_ticket18_snapshot", snapshot)
         yield
 
 
-def test_missing_authority_or_classification_blocks_precedence(
+def test_incomplete_metadata_prevents_an_unconditional_answer(
     infra: tuple[str, dict[str, Driver]],
     active_release_and_accounts: tuple[str, dict[str, str]],
 ) -> None:
     owner, drivers = infra
     _, versions = active_release_and_accounts
+    conference = "Mức hỗ trợ dự hội thảo khoa học hiện nay là bao nhiêu?"
+    march = date(2026, 3, 15)
 
-    def handle(task: str, payload: dict[str, Any]) -> object:
-        if task == "router":
-            return {"intents": ["amount_limit"], "complexity": "simple", "out_of_scope": False}
-        if task == "answer":
-            return {
-                "claims": [
-                    {
-                        "claim_id": "cap",
-                        "text": scenario.CNTT_CONF_TEXT,
-                        "evidence_refs": [
-                            versions["u-cntt-conf"],
-                            versions["u-ctu-rule"],
-                            versions["u-ctu-deleg"],
-                        ],
-                    }
-                ]
-            }
-        return {"verdicts": [{"claim_id": "cap", "support_status": "SUPPORTED"}]}
+    def check(
+        day: date, question: str, claim_id: str, text: str, *keys: str
+    ) -> tuple[dict[str, Any], dict[str, Any]]:
+        def handle(task: str, payload: dict[str, Any]) -> object:
+            if task == "router":
+                return {"intents": ["amount_limit"], "complexity": "simple", "out_of_scope": False}
+            if task == "answer":
+                return {
+                    "claims": [
+                        {
+                            "claim_id": claim_id,
+                            "text": text,
+                            "evidence_refs": [versions[k] for k in keys],
+                        }
+                    ]
+                }
+            return {"verdicts": [{"claim_id": claim_id, "support_status": "SUPPORTED"}]}
 
-    with scenario.make_client(
-        owner,
-        model=scenario.ScriptedChatModel(handle),
-        embeddings=scenario.ControlledEmbeddings(),
-        graphs=drivers,
-        clock=lambda: date(2026, 3, 15),
-    ) as web:
-        scenario.login_account(web, "user_cntt@example.org")
-        _, _, events, messages, _ = scenario.ask_and_read(
-            web, "Mức hỗ trợ dự hội thảo khoa học hiện nay là bao nhiêu?"
-        )
-    assert events[-1]["abstain_reason"] == "conflict", events[-1]
-    assert "thẩm quyền ban hành" in messages[1]["text"]
+        with make_client(
+            owner,
+            model=ScriptedChatModel(handle),
+            embeddings=scenario.ControlledEmbeddings(),
+            graphs=drivers,
+            clock=lambda: day,
+        ) as web:
+            login_account(web, "user_cntt@example.org")
+            _, _, events, messages, _ = ask_with_history(web, question)
+        assert events[-1]["status"] == "ABSTAINED", events[-1]
+        return events[-1], messages[1]
 
-
-def test_pending_application_cannot_be_used_as_unconditional_entitlement(
-    infra: tuple[str, dict[str, Driver]],
-    active_release_and_accounts: tuple[str, dict[str, str]],
-) -> None:
-    owner, drivers = infra
-    _, versions = active_release_and_accounts
-
-    def handle(task: str, payload: dict[str, Any]) -> object:
-        if task == "router":
-            return {"intents": ["amount_limit"], "complexity": "simple", "out_of_scope": False}
-        if task == "answer":
-            return {
-                "claims": [
-                    {
-                        "claim_id": "tenure",
-                        "text": scenario.TENURE_TEXT,
-                        "evidence_refs": [versions["u-tenure"]],
-                    }
-                ]
-            }
-        return {"verdicts": [{"claim_id": "tenure", "support_status": "SUPPORTED"}]}
-
-    with scenario.make_client(
-        owner,
-        model=scenario.ScriptedChatModel(handle),
-        embeddings=scenario.ControlledEmbeddings(),
-        graphs=drivers,
-        clock=lambda: date(2026, 3, 15),
-    ) as web:
-        scenario.login_account(web, "user_cntt@example.org")
-        _, _, events, messages, _ = scenario.ask_and_read(
-            web, "Mức phụ cấp thâm niên hiện nay là bao nhiêu?"
-        )
-    assert events[-1]["status"] == "ABSTAINED", events[-1]
-    assert "1.000.000" not in messages[1]["text"]
-
-
-def test_temporal_unknown_sibling_cannot_make_general_rule_the_winner(
-    infra: tuple[str, dict[str, Driver]],
-    active_release_and_accounts: tuple[str, dict[str, str]],
-) -> None:
-    owner, drivers = infra
-    _, versions = active_release_and_accounts
-
-    def handle(task: str, payload: dict[str, Any]) -> object:
-        if task == "router":
-            return {"intents": ["amount_limit"], "complexity": "simple", "out_of_scope": False}
-        if task == "answer":
-            return {
-                "claims": [
-                    {
-                        "claim_id": "cap",
-                        "text": scenario.CTU_CONF_TEXT,
-                        "evidence_refs": [versions["u-ctu-conf"]],
-                    }
-                ]
-            }
-        return {"verdicts": [{"claim_id": "cap", "support_status": "SUPPORTED"}]}
-
-    with scenario.make_client(
-        owner,
-        model=scenario.ScriptedChatModel(handle),
-        embeddings=scenario.ControlledEmbeddings(),
-        graphs=drivers,
-        clock=lambda: date(2026, 5, 31),
-    ) as web:
-        scenario.login_account(web, "user_cntt@example.org")
-        _, _, events, messages, _ = scenario.ask_and_read(
-            web, "Mức hỗ trợ dự hội thảo khoa học hiện nay là bao nhiêu?"
-        )
-    assert events[-1]["status"] == "ABSTAINED", events[-1]
-    assert not messages[1]["claims"]
+    event, reply = check(
+        march,
+        conference,
+        "cap",
+        scenario.CNTT_CONF_TEXT,
+        "u-cntt-conf",
+        "u-ctu-rule",
+        "u-ctu-deleg",
+    )
+    assert event["abstain_reason"] == "conflict"
+    assert "thẩm quyền ban hành" in reply["text"]
+    _, reply = check(
+        march,
+        "Mức phụ cấp thâm niên hiện nay là bao nhiêu?",
+        "tenure",
+        scenario.TENURE_TEXT,
+        "u-tenure",
+    )
+    assert "1.000.000" not in reply["text"]
+    _, reply = check(date(2026, 5, 31), conference, "cap", scenario.CTU_CONF_TEXT, "u-ctu-conf")
+    assert not reply["claims"]
 
 
 def test_targeted_retrieval_to_pending_application_fails_closed(
@@ -183,17 +132,15 @@ def test_targeted_retrieval_to_pending_application_fails_closed(
             ]
         }
 
-    with scenario.make_client(
+    with make_client(
         owner,
-        model=scenario.ScriptedChatModel(handle),
+        model=ScriptedChatModel(handle),
         embeddings=scenario.ControlledEmbeddings(),
         graphs=drivers,
         clock=lambda: date(2026, 3, 15),
     ) as web:
-        scenario.login_account(web, "user_cntt@example.org")
-        _, _, events, messages, info = scenario.ask_and_read(
-            web, "Mức hỗ trợ in ấn giáo trình chuẩn?"
-        )
+        login_account(web, "user_cntt@example.org")
+        _, _, events, messages, info = ask_with_history(web, "Mức hỗ trợ in ấn giáo trình chuẩn?")
     assert info["trace"]["retrieval_iterations"] >= 1
     assert events[-1]["status"] == "ABSTAINED", events[-1]
     assert not messages[1]["claims"]

@@ -3,7 +3,7 @@
 from collections.abc import AsyncIterator, Callable
 from dataclasses import dataclass
 from datetime import date, datetime
-from typing import Literal, Protocol, TypedDict
+from typing import Literal, NotRequired, Protocol, TypedDict
 from uuid import UUID
 
 from psycopg import Connection
@@ -140,6 +140,7 @@ class PreviousTurn(TypedDict):
     question: str
     replies: list[tuple[str, str, list[str]]]
     documents: list[str]
+    source_units: NotRequired[list[str]]
 
 
 @dataclass(frozen=True)

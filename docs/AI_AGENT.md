@@ -4,11 +4,12 @@ Mục tiêu là một Agent có thể trả lời từng ý, chỉ ra căn cứ 
 
 ## Hiện trạng
 
-[Runtime LangGraph](../src/ctu_assistant/ai/runtime.py) có các nhánh tra trực tiếp, tìm kết hợp, xét hiệu lực, hỏi làm rõ, tiếp tục lượt và kiểm từng nhận định. [Các ca thử](../.scratch/ctu-ai-assistant-mvp/evidence/21/README.md) dùng nguồn tự tạo và mô hình giả. Chưa xác nhận chất lượng tiếng Việt, độ trễ hay khả năng tự chọn công cụ với Local LLM thật.
+[LangGraph](../src/ctu_assistant/ai/runtime.py) giữ đường mẫu và tra nguyên văn theo định danh. Với endpoint đã cấu hình, nút `agent_loop` đưa câu hỏi và [schema công cụ](../src/ctu_assistant/ai/agent.py) cho LLM. Mỗi lần chỉ nhận một lệnh hợp lệ. Sau khi đọc kết quả, model có thể tra thêm, hỏi lại, dừng hoặc đề xuất tối đa bốn nhận định độc lập với căn cứ riêng cho từng ý. Backend kiểm lại nhận định và tự gắn trích dẫn. Model dùng cho bước kiểm ngữ nghĩa cũng là model đã chọn.
 
-- [Bộ định tuyến](../src/ctu_assistant/ai/planning.py) còn dựa vào mẫu câu và biểu thức chính quy. Khi có nguồn, một số câu so sánh, nhiều ý hoặc còn thiếu dữ kiện có thể kết thúc ở `ABSTAINED` với lý do `needs_planner`. [Kiểm thử hiện tại](../tests/api/test_direct_citation.py) còn yêu cầu kết quả này cho một số ca.
-- [Tìm kết hợp](../src/ctu_assistant/ai/retrieval.py) hiện gọi nhánh vector. Thiếu embedding hoặc sai cấu hình của bản phát hành có thể làm cả lần tìm thất bại. Tra nguyên văn theo định danh có đường riêng.
-- [Bộ quy tắc](../src/ctu_assistant/ai/rules.py) xử lý phiên bản, điều kiện và xung đột. `structured_conditions_enabled` mặc định tắt. Không suy ra rằng mọi điều kiện trong văn bản đã được máy kiểm tự động.
+- Tối đa 4 bước tìm, 16 lần gọi công cụ bên dưới, 8 lần gọi LLM và thời hạn chung theo `MODEL_TIMEOUT_SECONDS`. Dành hai lượt đọc lại cho nhận định và nguồn xung đột, kể cả sau khi chờ bổ sung. Khi lặp truy vấn, kết thúc tìm và chỉ trả phần có căn cứ hoặc dừng. Log công cụ chỉ chứa tên, bước, số kết quả và thời gian.
+- Mỗi lần [truy xuất](../src/ctu_assistant/ai/retrieval.py) dùng kênh đã chọn. Khi có thêm kết quả, xét lại cả các điều đã tìm cùng phạm vi áp dụng và xung đột. Một ý dùng mã nguồn chưa cấp sẽ bị loại. RRF dành cho nhiều danh sách. Khi embedding lỗi hoặc khác cấu hình bản phát hành, bỏ kênh vector. Agent vẫn có thể tra bằng các kênh còn lại.
+- Khi chưa xác định được yêu cầu, model có thể hỏi làm rõ trước khi tìm. Sau khi tra, chỉ hỏi thêm nếu luật hiệu lực hoặc phạm vi áp dụng xác định được dữ kiện còn thiếu. Không yêu cầu bổ sung chỉ vì kho trống. Khi hỏi tiếp, chỉ chuyển số hiệu và vị trí trích dẫn của lượt trước trong cùng hội thoại, cùng bản phát hành. Luôn tra lại.
+- Model đánh dấu phần thiếu bằng loại thông tin. Hệ thống kiểm các ý trong cùng lượt, giữ phần độc lập đạt yêu cầu, dùng nhãn do hệ thống cung cấp để mô tả phần thiếu. Chất lượng tách ý và chọn nguồn còn tùy model. Phân tích phụ thuộc nhiều bước thuộc Cụm 4. `structured_conditions_enabled` vẫn tắt mặc định.
 
 ## Cách điều phối mục tiêu
 
@@ -21,10 +22,10 @@ Mục tiêu là một Agent có thể trả lời từng ý, chỉ ra căn cứ 
 | --- | --- | --- |
 | Exact Search | Biết số hiệu, điều, khoản hoặc mã | Đúng văn bản, vị trí và ngày xét. Hỏi phân biệt khi trùng định danh. |
 | Full-text Search | Có cụm từ đặc trưng, tên đơn vị hoặc thuật ngữ | Đọc ngữ cảnh quanh chỗ khớp, kể cả ngoại lệ. |
-| Vector Search | Người hỏi diễn đạt khác văn bản hoặc tìm từ khóa chưa đủ | Dùng embedding nội bộ khớp bản phát hành. Điểm gần nghĩa chỉ để xếp hạng. |
+| Vector Search | Người hỏi diễn đạt khác văn bản hoặc tìm từ khóa chưa đủ | Dùng embedding tự vận hành khớp bản phát hành. Điểm gần nghĩa chỉ để xếp hạng. |
 | Graph Traversal | Đã biết điểm xuất phát và cần lần theo sửa đổi, dẫn chiếu, chuyển tiếp, phân công hoặc biểu mẫu | Chỉ đi theo quan hệ được phép, giới hạn độ sâu và tránh lặp. |
 
-Không cần chạy cả bốn công cụ cho mọi câu. Chỉ gộp thứ hạng khi có nhiều danh sách. Local LLM đề xuất công cụ và tham số có cấu trúc. Máy chủ kiểm tên công cụ, ID, kiểu dữ liệu và giới hạn trước khi chạy [truy vấn đã định nghĩa](../src/ctu_assistant/graph/queries.py). Coi câu hỏi, OCR, nội dung nguồn và bộ nhớ là dữ liệu có thể chứa chỉ dẫn giả. Không chạy Cypher do model sinh, đọc đường dẫn tùy ý hay cho Agent ghi tri thức.
+Không cần chạy cả bốn công cụ cho mọi câu. Chỉ gộp thứ hạng khi có nhiều danh sách. LLM đề xuất công cụ và tham số có cấu trúc. Máy chủ kiểm tên công cụ, ID, kiểu dữ liệu và giới hạn trước khi chạy [truy vấn đã định nghĩa](../src/ctu_assistant/graph/queries.py). Coi câu hỏi, OCR, nội dung nguồn và bộ nhớ là dữ liệu có thể chứa chỉ dẫn giả. Không chạy Cypher do model sinh, đọc đường dẫn tùy ý hay cho Agent ghi tri thức.
 
 ## Kiểm chứng và trả lời
 
@@ -48,5 +49,6 @@ Trả lời ngắn bằng tiếng Việt, nêu ngày xét và giả định ản
 
 - Ưu tiên dữ kiện vừa được đính chính, tách người hỏi khỏi người được hỏi hộ. Chỉ lấy các lượt liên quan trong cùng hội thoại. Tóm tắt khi cần, không dùng câu trả lời cũ thay cho nguồn. Lượt mới phải kiểm lại trên bản đang phục vụ.
 - Giữ [checkpoint mã hóa](../src/ctu_assistant/ai/memory.py) để tiếp tục lượt chờ. Chỉ lưu trạng thái cần phục hồi. Tận dụng LangGraph khi còn phù hợp, giữ hành vi chờ, hủy và khôi phục khi thay đổi cách điều phối.
-- [Bộ nhớ theo tài khoản](../src/ctu_assistant/ai/long_term.py) đã có đường tự trích và dùng lại giữa các hội thoại với adapter đủ điều kiện. **Hoãn tự ghi và tự dùng xuyên hội thoại** trong thiết kế mới. Giữ quyền xem, xóa và bảo vệ dữ liệu đã lưu. Xem [điểm cần kiểm khi nối model](OPERATIONS.md#model-và-kho-tri-thức).
-- Chỉ dùng Local LLM và embedding tự vận hành. Giữ kiểm định dạng, số và ngày bằng mã. Hạn chế luật đoán nghĩa theo từ khóa, gọi model để lặp lại câu mẫu và lưu nhiều bản của cùng trạng thái. Chưa cần nhiều Agent, planner tổng quát hay Task Registry.
+- [Bộ nhớ theo tài khoản](../src/ctu_assistant/ai/long_term.py) mặc định tắt tự đọc và ghi xuyên hội thoại, kể cả với model cục bộ. Chủ tài khoản vẫn có thể xem, xóa mục đã lưu.
+- Chọn endpoint LLM và phạm vi dữ liệu được duyệt. Chỉ dùng embedding tự vận hành. Xem [phạm vi dữ liệu được phép gửi](OPERATIONS.md#model-và-kho-tri-thức). Không tự chuyển nhà cung cấp khi gặp lỗi.
+- [Adapter Colab](../src/ctu_assistant/ai/colab.py) chỉ dùng trong [phiên terminal công khai](OPERATIONS.md#colab-và-gpu-riêng). [XGrammar trên GPU](../deploy/colab_gpu.py) giới hạn mỗi bước theo cặp tên và schema của các hàm đang được phép, hoặc schema verifier. Model vẫn tự chọn bước. Kiểm lại bằng Pydantic, chính sách và nguồn trên laptop. Đúng cấu trúc chưa bảo đảm đủ căn cứ.

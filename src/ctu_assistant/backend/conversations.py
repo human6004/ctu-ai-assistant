@@ -21,7 +21,7 @@ from psycopg.types.json import Jsonb
 from pydantic import BaseModel, ConfigDict, Field
 from starlette.concurrency import run_in_threadpool
 
-from ctu_assistant import registry
+from ctu_assistant import files, registry
 from ctu_assistant.ai import public
 from ctu_assistant.models import EmbeddingProfile
 
@@ -143,6 +143,15 @@ class RunInfo(Outcome):
 
 def title_context(user_id: UUID, conversation_id: UUID) -> bytes:
     return f"{user_id}/{conversation_id}/title".encode()
+
+
+def next_turn(db: identity.DB, run_id: UUID) -> int:
+    row = db.execute(
+        "SELECT COALESCE(MAX(turn_seq), 0) + 1 AS next_seq FROM app.messages WHERE run_id=%s",
+        (run_id,),
+    ).fetchone()
+    assert row
+    return int(row["next_seq"])
 
 
 def message_context(
@@ -482,6 +491,34 @@ def history(
     return messages
 
 
+@router.get("/runs/{run_id}/sources/{fragment_id}", operation_id="readSource")
+def read_source(request: Request, user: Owner, run_id: UUID, fragment_id: str) -> str:
+    pool: identity.Pool = request.app.state.pool
+    with pool.connection() as db:
+        history_rows = read_messages(db, request.app.state.cipher, user.id, None, only_run=run_id)
+    for messages in history_rows.values():
+        for message in messages:
+            if message.role != "assistant" or not message.release_id:
+                continue
+            for citation in message.citations:
+                source = citation.source
+                if source.fragment_id != fragment_id:
+                    continue
+                try:
+                    root = request.app.state.source_root
+                    if not root or source.page < 1 or source.offset < 0 or source.length <= 0:
+                        raise ValueError
+                    page = files.read(root, source.sha256).split(b"\f")[source.page - 1]
+                    raw = page[source.offset : source.offset + source.length]
+                    if len(raw) != source.length or raw != citation.quote.encode():
+                        raise ValueError
+                except (ValueError, IndexError, OSError) as exc:
+                    raise HTTPException(503, "Không đối chiếu được tệp nguồn.") from exc
+                finish_history_read(request, user)
+                return raw.decode()
+    raise HTTPException(404, "Không tìm thấy trích dẫn.")
+
+
 def read_messages(
     db: identity.DB,
     cipher: AESGCM,
@@ -584,7 +621,12 @@ def export_conversations(
 
 
 def read_turn(
-    pool: identity.Pool, cipher: AESGCM, run: public.Run, previous_id: UUID | None
+    pool: identity.Pool,
+    cipher: AESGCM,
+    run: public.Run,
+    previous_id: UUID | None,
+    *,
+    include_units: bool = False,
 ) -> public.PreviousTurn | None:
     """Read the last completed turn after admission, or a deferred turn of this owner."""
     owner, cid = run.user_context.user_id, run.conversation_id
@@ -601,7 +643,7 @@ def read_turn(
         if not row:
             return None
         messages = read_messages(db, cipher, owner, cid, only_run=row["run_id"])[cid]
-    return public.PreviousTurn(
+    turn = public.PreviousTurn(
         run_id=str(messages[0].run_id),
         message_id=str(messages[0].message_id),
         as_of=messages[0].as_of.isoformat(),
@@ -616,6 +658,16 @@ def read_turn(
             dict.fromkeys(c.document.number or c.document.title for c in messages[-1].citations)
         ),
     )
+    if (
+        include_units
+        and run.release
+        and str(messages[-1].release_id) == str(run.release.release_id)
+    ):
+        turn["source_units"] = [
+            f"{c.document.number or c.document.title} · {c.unit_path}"
+            for c in messages[-1].citations[:4]
+        ]
+    return turn
 
 
 def record_question(
@@ -779,12 +831,7 @@ def record_clarification_reply(
                 message_context(owner.id, conversation_id, run_id, "user"),
                 original_row["content"],
             ).text
-            seq_row = db.execute(
-                "SELECT COALESCE(MAX(turn_seq), 0) + 1 AS next_seq FROM app.messages WHERE run_id=%s",
-                (run_id,),
-            ).fetchone()
-            assert seq_row
-            next_seq = int(seq_row["next_seq"])
+            next_seq = next_turn(db, run_id)
             context = message_context(
                 owner.id,
                 conversation_id,
@@ -891,12 +938,22 @@ class Runs:
         self.expiry_timers[run_id] = loop.call_later(max(0.0, delay), trigger)
 
     async def _expire_waiting(self, run_id: UUID, release_id: UUID | None) -> None:
-        def expire_once() -> list[tuple[UUID, UUID | None]]:
+        def expire_once() -> tuple[bool, float | None]:
             with self.pool.connection() as db:
-                return registry.expire_clarifications(db, run_id=run_id)
+                if registry.expire_clarifications(db, run_id=run_id):
+                    return True, None
+                # The event loop can wake before PostgreSQL's clock reaches the deadline.
+                row = db.execute(
+                    """SELECT EXTRACT(EPOCH FROM clarify_expires_at - clock_timestamp())::float8 AS rem_s
+                       FROM app.runs WHERE run_id=%s AND execution='waiting_clarification'""",
+                    (run_id,),
+                ).fetchone()
+                return False, float(row["rem_s"]) if row else None
 
         try:
-            expired = await run_in_threadpool(expire_once)
+            expired, remaining = await run_in_threadpool(expire_once)
+            if remaining is not None and run_id not in self.expiry_timers:
+                self.schedule_expiry(run_id, release_id, remaining)
             if expired and release_id is not None:
                 await run_in_threadpool(stop_idle, self.pool, str(uuid4()), release_id)
         except Exception:  # noqa: BLE001 - background timer must never break TaskGroup
@@ -1122,6 +1179,34 @@ class Runs:
             identity.guard_write(db, owner.id, owner.login_session_id)
             return (result is not None), (result["release_id"] if result else None), expired
 
+    def _insert_reply(
+        self, db: identity.DB, run: public.Run, content: Content, clarify_id: str | None = None
+    ) -> None:
+        user_id = run.user_context.user_id
+        seq = next_turn(db, run.run_id)
+        kind = "clarify" if clarify_id is not None else "answer"
+        context = message_context(
+            user_id,
+            run.conversation_id,
+            run.run_id,
+            "assistant",
+            turn_seq=seq,
+            message_kind=kind,
+            clarification_id=clarify_id,
+        )
+        inserted = db.execute(
+            """INSERT INTO app.messages
+                   (run_id, role, turn_seq, message_kind, clarification_id, content)
+               SELECT r.run_id, 'assistant', %s, %s, %s, %s FROM app.runs r
+               JOIN app.conversations c USING (conversation_id)
+               WHERE r.run_id=%s AND c.user_id=%s AND r.execution='running'""",
+            (seq, kind, clarify_id, seal(self.cipher, context, content), run.run_id, user_id),
+        )
+        if inserted.rowcount != 1:
+            raise ValueError("Lượt hỏi không còn hiệu lực.")
+        # Include deferred checks in the timing of this transaction.
+        db.execute("SET CONSTRAINTS ALL IMMEDIATE")
+
     def save_clarification(
         self,
         run: public.Run,
@@ -1139,32 +1224,7 @@ class Runs:
         )
         clarify_id = str(clarify_event_id)
         with self.pool.connection() as db:
-            seq_row = db.execute(
-                "SELECT COALESCE(MAX(turn_seq), 0) + 1 AS next_seq FROM app.messages WHERE run_id=%s",
-                (run.run_id,),
-            ).fetchone()
-            assert seq_row
-            next_seq = int(seq_row["next_seq"])
-            context = message_context(
-                user_id,
-                run.conversation_id,
-                run.run_id,
-                "assistant",
-                turn_seq=next_seq,
-                message_kind="clarify",
-                clarification_id=clarify_id,
-            )
-            inserted = db.execute(
-                """INSERT INTO app.messages
-                       (run_id, role, turn_seq, message_kind, clarification_id, content)
-                   SELECT r.run_id, 'assistant', %s, 'clarify', %s, %s FROM app.runs r
-                   JOIN app.conversations c USING (conversation_id)
-                   WHERE r.run_id=%s AND c.user_id=%s AND r.execution='running'""",
-                (next_seq, clarify_id, seal(self.cipher, context, content), run.run_id, user_id),
-            )
-            if inserted.rowcount != 1:
-                raise ValueError("Lượt hỏi không còn hiệu lực.")
-            db.execute("SET CONSTRAINTS ALL IMMEDIATE")
+            self._insert_reply(db, run, content, clarify_id)
             row = db.execute(
                 """UPDATE app.runs r
                    SET execution='waiting_clarification',
@@ -1225,32 +1285,7 @@ class Runs:
         )
         with self.pool.connection() as db:
             content.contact_guidance = contact_guidance(db, run, answer)
-            seq_row = db.execute(
-                "SELECT COALESCE(MAX(turn_seq), 0) + 1 AS next_seq FROM app.messages WHERE run_id=%s",
-                (run.run_id,),
-            ).fetchone()
-            assert seq_row
-            next_seq = int(seq_row["next_seq"])
-            context = message_context(
-                user_id,
-                run.conversation_id,
-                run.run_id,
-                "assistant",
-                turn_seq=next_seq,
-                message_kind="answer",
-            )
-            inserted = db.execute(
-                """INSERT INTO app.messages (run_id, role, turn_seq, message_kind, content)
-                   SELECT r.run_id, 'assistant', %s, 'answer', %s FROM app.runs r
-                   JOIN app.conversations c USING (conversation_id)
-                   WHERE r.run_id=%s AND c.user_id=%s AND r.execution='running'""",
-                (next_seq, seal(self.cipher, context, content), run.run_id, user_id),
-            )
-            if inserted.rowcount != 1:
-                raise ValueError("Lượt hỏi không còn hiệu lực.")
-            # Run deferred constraints inside the same transaction so commit-time checks
-            # are measured without splitting persistence across two commits.
-            db.execute("SET CONSTRAINTS ALL IMMEDIATE")
+            self._insert_reply(db, run, content)
             first_content = (perf_counter() - start) * 1000
             finished = db.execute(
                 """UPDATE app.runs r SET execution='completed', status=%s, abstain_reason=%s,

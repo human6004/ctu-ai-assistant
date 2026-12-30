@@ -12,7 +12,7 @@ from uuid import UUID, uuid4
 import psycopg
 import pytest
 from builder.test_staging import document, put
-from fakes.embedding import Embeddings
+from fakes.models import Embeddings
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from fixtures.builder import login, worker_dsn

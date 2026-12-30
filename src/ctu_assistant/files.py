@@ -29,3 +29,10 @@ def store(root: Path, data: bytes) -> str:
         except FileExistsError:
             read(root, digest)
     return digest
+
+
+def unique_fields(pairs: list[tuple[str, object]]) -> dict[str, object]:
+    fields = dict(pairs)
+    if len(fields) != len(pairs):
+        raise ValueError("Duplicate JSON field")
+    return fields

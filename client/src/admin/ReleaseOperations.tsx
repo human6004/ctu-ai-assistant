@@ -2,7 +2,7 @@ import { useState } from "react";
 import { formatDate } from "../app/date";
 import { SampleDialog } from "../legal/Controls";
 import { active, type Release } from "../legal/legal.sample";
-import { releaseEvents, rollbackReady } from "./releaseEvents.sample";
+import { releaseEvents, rollbackReady } from "./admin.sample";
 
 function conditions(release: Release) {
   switch (release.state) {

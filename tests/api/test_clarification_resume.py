@@ -5,12 +5,10 @@ from __future__ import annotations
 import asyncio
 import json
 import math
-import socket
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Iterator, Sequence
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import ExitStack
 from datetime import date
-from hashlib import sha256
+from functools import partial
 from pathlib import Path
 from secrets import token_bytes, token_urlsafe
 from threading import Event
@@ -21,14 +19,22 @@ from uuid import UUID, uuid4
 import psycopg
 import pytest
 from api.test_contact_guidance import seed_contacts
+from fakes.models import ScriptedChatModel, StructuredHandler
 from fastapi.testclient import TestClient
-from fixtures.builder import API_PASSWORD, BUILDER_PASSWORD, PASSWORD, login, worker_dsn
+from fixtures.builder import (
+    PASSWORD,
+    graph_stack,
+    login,
+    login_account,
+    put,
+    worker_dsn,
+)
+from fixtures.builder import make_client as trial_client
 from fixtures.intake import decode
 from langchain_core.runnables import RunnableConfig
 from langgraph.graph import END, START, StateGraph
 from langgraph.types import Command, interrupt
 from neo4j import Driver
-from psycopg import sql
 from psycopg.conninfo import make_conninfo
 from psycopg.types.json import Jsonb
 from testcontainers.community.neo4j import Neo4jContainer
@@ -37,8 +43,6 @@ from testcontainers.community.postgres import PostgresContainer
 from ctu_assistant import worker
 from ctu_assistant.ai import memory
 from ctu_assistant.ai.retrieval import BudgetConfig, RetrievalConfig
-from ctu_assistant.api import create_app
-from ctu_assistant.backend.limits import Limits
 from ctu_assistant.bootstrap import install
 from ctu_assistant.models import ChatMessage, EmbeddingProfile
 
@@ -98,43 +102,6 @@ class ControlledEmbeddings:
 
     def embed(self, texts: list[str]) -> list[list[float]]:
         return [self._vector(t) for t in texts]
-
-
-type StructuredHandler = Callable[[str, dict[str, Any]], object]
-
-
-class ScriptedChatModel:
-    profile = "trial-chat-19"
-
-    def __init__(self, handler: StructuredHandler | None = None) -> None:
-        self.calls: list[tuple[str, dict[str, Any]]] = []
-        self.handler = handler
-
-    async def generate(self, question: str, *, max_tokens: int) -> str:
-        from ctu_assistant.ai.runtime import INTRO
-
-        return INTRO
-
-    async def structured(
-        self,
-        task: str,
-        messages: Sequence[ChatMessage],
-        schema: dict[str, Any],
-        *,
-        max_tokens: int,
-    ) -> object:
-        payload = json.loads(messages[1].content)
-        self.calls.append((task, payload))
-        if self.handler is None:
-            raise AssertionError(f"Unexpected structured call: {task}")
-        return self.handler(task, payload)
-
-
-def put(root: Path, text: str) -> str:
-    data = text.encode("utf-8")
-    digest = sha256(data).hexdigest()
-    (root / digest).write_bytes(data)
-    return digest
 
 
 def build_ticket19_snapshot(root: Path, *, variant: str = "v1") -> str:
@@ -335,6 +302,9 @@ def build_ticket19_snapshot(root: Path, *, variant: str = "v1") -> str:
     return put(root, json.dumps({"version": "v1", "records": records}, ensure_ascii=False))
 
 
+make_client = partial(trial_client, clarify_timeout=30.0)
+
+
 def parse_sse_with_ids(text: str) -> list[dict[str, Any]]:
     items: list[dict[str, Any]] = []
     for block in text.replace("\r\n", "\n").split("\n\n"):
@@ -349,49 +319,6 @@ def parse_sse_with_ids(text: str) -> list[dict[str, Any]]:
             payload["id"] = int(parsed_lines["id"])
         items.append(payload)
     return items
-
-
-def login_account(web: TestClient, email: str, password: str = PASSWORD) -> dict[str, Any]:
-    resp = web.post("auth/login", json={"email": email, "password": password})
-    assert resp.status_code == 200, resp.text
-    web.headers["Authorization"] = "Bearer " + resp.json()["access_token"]
-    terms = web.post("me/terms", json={"accepted": True})
-    assert terms.status_code == 200, terms.text
-    return dict(terms.json())
-
-
-def make_client(
-    owner: str,
-    *,
-    message_key: bytes,
-    session_key: bytes,
-    model: ScriptedChatModel | None,
-    embeddings: ControlledEmbeddings | None,
-    graphs: dict[str, Driver] | None,
-    clock: Callable[[], date] | None = None,
-    budget_config: BudgetConfig | None = None,
-    retrieval_config: RetrievalConfig | None = None,
-    clarify_timeout: float = 30.0,
-    concurrency: int = 1,
-) -> TestClient:
-    origin = "https://localhost:8443"
-    app = create_app(
-        make_conninfo(owner, user="ctu_api", password=API_PASSWORD),
-        message_key=message_key,
-        session_key=session_key,
-        model=model,
-        embeddings=embeddings,
-        graphs=graphs,
-        clock=clock,
-        budget_config=budget_config,
-        retrieval_config=retrieval_config,
-        clarify_timeout=clarify_timeout,
-        concurrency=concurrency,
-        limits=Limits(ip_limit=1000, account_limit=1000),
-    )
-    return TestClient(
-        app, base_url=origin + "/api/v1/", headers={"Origin": origin, "X-CTU-Client": "web"}
-    )
 
 
 def test_encrypted_postgres_checkpointer_roundtrip_and_zero_plaintext() -> None:
@@ -483,54 +410,12 @@ def test_encrypted_postgres_checkpointer_roundtrip_and_zero_plaintext() -> None:
             assert all(row[2] is None or raw not in bytes(row[2]) for row in writes)
 
 
-def _free_port() -> int:
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
-        sock.bind(("127.0.0.1", 0))
-        return int(sock.getsockname()[1])
-
-
 @pytest.fixture(scope="module")
 def dual_infra() -> Iterator[
     tuple[str, dict[str, Neo4jContainer], dict[str, Driver], bytes, bytes]
 ]:
-    message_key = token_bytes(32)
-    session_key = token_bytes(32)
-    with ExitStack() as stack:
-        env = stack.enter_context(pytest.MonkeyPatch.context())
-        env.setenv("CTU_GRAPH_CONTROL", str(Path("src/ctu_assistant/graph/control.py").resolve()))
-        pg = stack.enter_context(PostgresContainer("postgres:17.11-bookworm", driver=None))
-        owner = pg.get_connection_url()
-        install(owner, API_PASSWORD, "admin@example.org", PASSWORD)
-        with psycopg.connect(owner) as db:
-            verifier = db.pgconn.encrypt_password(BUILDER_PASSWORD.encode(), b"ctu_builder")
-            db.execute(
-                sql.SQL("ALTER ROLE ctu_builder LOGIN PASSWORD {}").format(verifier.decode())
-            )
-            db.execute(
-                """INSERT INTO app.users (email, password_hash, role)
-                   SELECT 'legal_officer@example.org', password_hash, 'LEGAL_OFFICER'
-                   FROM app.users WHERE role='ADMIN'"""
-            )
-        containers: dict[str, Neo4jContainer] = {}
-        drivers: dict[str, Driver] = {}
-        for color in ("blue", "green"):
-            name = f"neo4j-{color}"
-            container = Neo4jContainer("neo4j:5.26-community", password="ctu" + token_urlsafe(24))
-            container.with_bind_ports(7687, _free_port())
-            container.with_env("NEO4J_server_memory_heap_max__size", "512m")
-            container.with_env("NEO4J_server_memory_pagecache_size", "128m")
-            stack.enter_context(container)
-            containers[name] = container
-            env.setenv(f"CTU_{color.upper()}_CONTAINER", container.get_wrapped_container().id)
-            env.setenv(f"CTU_{color.upper()}_PASSWORD", container.password)
-            driver = stack.enter_context(container.get_driver())
-            drivers[name] = driver
-            dbid = driver.execute_query("CALL db.info() YIELD id RETURN id").records[0][0]
-            with psycopg.connect(owner) as db:
-                db.execute(
-                    "INSERT INTO app.graph_targets(target,database_id) VALUES (%s,%s)", (name, dbid)
-                )
-        yield owner, containers, drivers, message_key, session_key
+    with graph_stack(dual=True, user=False, fixed_ports=True) as (owner, containers, drivers):
+        yield owner, containers, drivers, token_bytes(32), token_bytes(32)
 
 
 def build_and_approve_release(
@@ -766,7 +651,7 @@ def test_ac1_ac3_clarify_resume_h1_event_ids_transition_and_limit(
         assert sse_miss[-1]["abstain_reason"] == "missing_data"
 
         # 3. Missing tenure -> emits clarify with missing_facts & options, NO answer.delta, ends CLARIFY.
-        before_run = len(model.calls)
+        before_run = len(model.structured_calls)
         cid = web.post("conversations", json={}, headers={"Idempotency-Key": str(uuid4())}).json()[
             "conversation_id"
         ]
@@ -821,9 +706,11 @@ def test_ac1_ac3_clarify_resume_h1_event_ids_transition_and_limit(
         end_trace = info2["trace"]
         assert end_trace["regenerations"] == 1
         assert end_trace["tool_calls"] > info1["trace"]["tool_calls"]
-        assert end_trace["model_calls"] == len(model.calls) - before_run
+        assert end_trace["model_calls"] == len(model.structured_calls) - before_run
         routed = [
-            payload["question"] for task, payload in model.calls[before_run:] if task == "router"
+            payload["question"]
+            for task, payload in model.structured_calls[before_run:]
+            if task == "router"
         ]
         assert "6 năm" in routed[-1] and "đã hết tập sự" in routed[-1]
 
@@ -948,7 +835,7 @@ def test_cancel_during_admission_skips_model(
                 assert web.post(f"runs/{run}/cancel").json()["execution"] == "cancelled"
             finally:
                 proceed.set()
-    assert not model.calls
+    assert not model.structured_calls
 
 
 def test_queued_question_cannot_replace_the_waiting_checkpoint(
@@ -1247,7 +1134,7 @@ def test_previous_wave_cannot_release_a_cancelled_reader(
             *,
             max_tokens: int,
         ) -> object:
-            if task == "router" and self.calls:
+            if task == "router" and self.structured_calls:
                 resume_started.set()
                 try:
                     await asyncio.sleep(30)
@@ -1356,7 +1243,13 @@ def test_restart_expires_wait_without_a_client_read(
     with client() as restarted:
         login_account(restarted, "user_a@example.org")
         assert restarted.get(f"runs/{run}").json()["execution"] == "waiting_clarification"
-        sleep(3.5)
+        # Simulate the event loop waking before the database deadline.
+        with psycopg.connect(owner) as db:
+            db.execute(
+                "UPDATE app.runs SET clarify_expires_at=clarify_expires_at+interval '1 second' WHERE run_id=%s",
+                (run,),
+            )
+        sleep(4.5)
         # A read must not need to perform lazy expiry (which needs a row lock).
         with psycopg.connect(owner) as db, ThreadPoolExecutor(max_workers=1) as pool:
             db.execute("SELECT 1 FROM app.runs WHERE run_id=%s FOR UPDATE", (run,))

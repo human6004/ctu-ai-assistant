@@ -7,37 +7,31 @@ import math
 import threading
 import time
 from collections.abc import Callable, Iterator, Sequence
-from contextlib import ExitStack
-from hashlib import sha256
 from pathlib import Path
-from secrets import token_bytes, token_urlsafe
 from typing import Any
-from uuid import UUID, uuid4
 
 import psycopg
 import pytest
+from fakes.models import ScriptedChatModel
 from fastapi.testclient import TestClient
-from fixtures.builder import API_PASSWORD, BUILDER_PASSWORD, PASSWORD, login, worker_dsn
-from fixtures.intake import decode
+from fixtures.builder import (
+    ask_with_history,
+    graph_stack,
+    login,
+    make_client,
+    put,
+    stage_and_verify,
+)
 from neo4j import Driver
-from psycopg import sql
-from psycopg.conninfo import make_conninfo
-from psycopg.types.json import Jsonb
-from testcontainers.community.neo4j import Neo4jContainer
-from testcontainers.community.postgres import PostgresContainer
 
-from ctu_assistant import worker
 from ctu_assistant.ai.retrieval import (
     BudgetConfig,
     BudgetExceededError,
     RetrievalConfig,
     build_fulltext_query,
 )
-from ctu_assistant.api import create_app
-from ctu_assistant.backend.limits import Limits
-from ctu_assistant.bootstrap import install
 from ctu_assistant.graph import queries
-from ctu_assistant.models import ChatMessage, EmbeddingProfile
+from ctu_assistant.models import EmbeddingProfile
 
 CHAPTER_TEXT = "Chương II. Chế độ giảng dạy và công tác phí"
 ARTICLE_TEXT = "Điều 5. Chế độ giảng dạy và thanh toán"
@@ -111,48 +105,6 @@ class ControlledEmbeddings:
         if self.fail_with is not None:
             raise self.fail_with
         return [self._vector(t) for t in texts]
-
-
-type StructuredHandler = Callable[[str, dict[str, Any]], object]
-
-
-class ScriptedChatModel:
-    profile = "trial-chat-16"
-
-    def __init__(self, handler: StructuredHandler | None = None) -> None:
-        self.generate_calls: list[str] = []
-        self.structured_calls: list[tuple[str, dict[str, Any]]] = []
-        self.max_tokens_seen: list[tuple[str, int]] = []
-        self.handler = handler
-
-    async def generate(self, question: str, *, max_tokens: int) -> str:
-        self.generate_calls.append(question)
-        from ctu_assistant.ai.runtime import INTRO
-
-        return INTRO
-
-    async def structured(
-        self,
-        task: str,
-        messages: Sequence[ChatMessage],
-        schema: dict[str, Any],
-        *,
-        max_tokens: int,
-    ) -> object:
-        assert messages[0].role == "system" and messages[1].role == "user"
-        payload = json.loads(messages[1].content)
-        self.structured_calls.append((task, payload))
-        self.max_tokens_seen.append((task, max_tokens))
-        if self.handler is None:
-            raise AssertionError(f"Unexpected structured call: {task}")
-        return self.handler(task, payload)
-
-
-def put(root: Path, text: str) -> str:
-    data = text.encode("utf-8")
-    digest = sha256(data).hexdigest()
-    (root / digest).write_bytes(data)
-    return digest
 
 
 def build_hybrid_snapshot(root: Path) -> str:
@@ -402,89 +354,16 @@ def build_hybrid_snapshot(root: Path) -> str:
     return put(root, json.dumps({"version": "v1", "records": records}, ensure_ascii=False))
 
 
-def parse_sse(text: str) -> list[dict[str, Any]]:
-    return [json.loads(line[6:]) for line in text.splitlines() if line.startswith("data: ")]
-
-
 def ask_and_read(
     web: TestClient, question: str
 ) -> tuple[str, list[dict[str, Any]], list[dict[str, Any]], dict[str, Any]]:
-    cid = web.post("conversations", json={}, headers={"Idempotency-Key": str(uuid4())}).json()[
-        "conversation_id"
-    ]
-    sent = web.post(
-        f"conversations/{cid}/messages",
-        headers={"Idempotency-Key": str(uuid4())},
-        json={"question": question},
-    )
-    assert sent.status_code == 202, sent.text
-    run_id = sent.json()["run_id"]
-    stream = web.get(f"runs/{run_id}/events")
-    assert stream.status_code == 200, stream.text
-    messages = web.get(f"conversations/{cid}/messages")
-    assert messages.status_code == 200, messages.text
-    run_info = web.get(f"runs/{run_id}")
-    assert run_info.status_code == 200, run_info.text
-    return run_id, parse_sse(stream.text), messages.json(), run_info.json()
-
-
-def make_client(
-    owner: str,
-    *,
-    model: ScriptedChatModel | None,
-    embeddings: ControlledEmbeddings | None,
-    graphs: dict[str, Driver] | None,
-    **kwargs: Any,
-) -> TestClient:
-    origin = "https://localhost:8443"
-    app = create_app(
-        make_conninfo(owner, user="ctu_api", password=API_PASSWORD),
-        message_key=token_bytes(32),
-        session_key=token_bytes(32),
-        model=model,
-        embeddings=embeddings,
-        graphs=graphs,
-        limits=Limits(ip_limit=1000, account_limit=1000),
-        **kwargs,
-    )
-    return TestClient(
-        app, base_url=origin + "/api/v1/", headers={"Origin": origin, "X-CTU-Client": "web"}
-    )
+    return ask_with_history(web, question)[1:]
 
 
 @pytest.fixture(scope="module")
 def infra() -> Iterator[tuple[str, dict[str, Driver]]]:
-    with ExitStack() as stack:
-        env = stack.enter_context(pytest.MonkeyPatch.context())
-        env.setenv("CTU_GRAPH_CONTROL", str(Path("src/ctu_assistant/graph/control.py").resolve()))
-        pg = stack.enter_context(PostgresContainer("postgres:17.11-bookworm", driver=None))
-        owner = pg.get_connection_url()
-        install(owner, API_PASSWORD, "admin@example.org", PASSWORD)
-        with psycopg.connect(owner) as db:
-            verifier = db.pgconn.encrypt_password(BUILDER_PASSWORD.encode(), b"ctu_builder")
-            db.execute(
-                sql.SQL("ALTER ROLE ctu_builder LOGIN PASSWORD {}").format(verifier.decode())
-            )
-            for role in ("USER", "LEGAL_OFFICER"):
-                db.execute(
-                    """INSERT INTO app.users (email, password_hash, role)
-                       SELECT %s, password_hash, %s FROM app.users WHERE role='ADMIN'""",
-                    (role.lower() + "@example.org", role),
-                )
-        container = Neo4jContainer("neo4j:5.26-community", password="ctu" + token_urlsafe(24))
-        container.with_env("NEO4J_server_memory_heap_max__size", "512m")
-        container.with_env("NEO4J_server_memory_pagecache_size", "128m")
-        stack.enter_context(container)
-        env.setenv("CTU_BLUE_CONTAINER", container.get_wrapped_container().id)
-        env.setenv("CTU_BLUE_PASSWORD", container.password)
-        driver = stack.enter_context(container.get_driver())
-        dbid = driver.execute_query("CALL db.info() YIELD id RETURN id").records[0][0]
-        with psycopg.connect(owner) as db:
-            db.execute(
-                "INSERT INTO app.graph_targets(target,database_id) VALUES (%s,%s)",
-                ("neo4j-blue", dbid),
-            )
-        yield owner, {"neo4j-blue": driver}
+    with graph_stack() as (owner, _, drivers):
+        yield owner, drivers
 
 
 @pytest.fixture(scope="module")
@@ -496,29 +375,8 @@ def active_release(
     root = tmp_path_factory.mktemp("hybrid-release")
     embedder = ControlledEmbeddings()
     manifest_hash = build_hybrid_snapshot(root)
-    snapshot = uuid4()
-    with psycopg.connect(owner) as db:
-        db.execute("INSERT INTO app.data_snapshots VALUES (%s,%s)", (snapshot, manifest_hash))
-        db.execute(
-            """INSERT INTO app.build_settings(version,embedding) VALUES ('v1',%s)
-               ON CONFLICT(singleton) DO UPDATE SET embedding=excluded.embedding""",
-            (Jsonb(embedder.profile.model_dump()),),
-        )
     with make_client(owner, model=None, embeddings=embedder, graphs=drivers) as web:
-        login(web, "LEGAL_OFFICER")
-        created = web.post("releases/jobs", json={"snapshot_id": str(snapshot)})
-        assert created.status_code == 202, created.text
-        job_id = UUID(created.json()["job_id"])
-        dsn = worker_dsn(owner)
-        assert worker.run_once(dsn, root, decode)
-        assert worker.stage(dsn, root, decode, job_id, drivers, embedder)
-        assert worker.verify_release(dsn, root, decode, job_id, drivers)
-        verified = web.get(f"releases/jobs/{job_id}").json()
-        assert verified["state"] == "Verified", verified
-        release_id = str(verified["staging"]["release_id"])
-        assert web.post(f"releases/{release_id}/approve").status_code == 200
-        login(web, "ADMIN")
-        assert web.post(f"releases/{release_id}/activate").status_code == 200
+        release_id = stage_and_verify(owner, web, root, drivers, embedder, manifest_hash)
 
     rows = (
         drivers["neo4j-blue"]
@@ -1118,6 +976,24 @@ class FakeReranker:
         return [float(len(documents) - i) for i in range(len(documents))]
 
 
+def handle_gap(task: str, payload: dict[str, Any]) -> object:
+    if task == "router":
+        return {"intents": ["amount_limit"], "complexity": "simple", "out_of_scope": False}
+    if task == "answer":
+        return {
+            "claims": [],
+            "gaps": [
+                {
+                    "gap_id": "g1",
+                    "description": "Cần tra cứu thêm",
+                    "source_gap": "insufficient_evidence",
+                    "retrieval_target": "Khoản 1 Điều 8 02/2026/QĐ-ĐHCT",
+                }
+            ],
+        }
+    raise AssertionError((task, payload))
+
+
 def test_ac5_shared_budget_all_bounds_and_no_unverified_leak(
     infra: tuple[str, dict[str, Driver]],
     active_release: tuple[str, dict[str, str]],
@@ -1194,22 +1070,6 @@ def test_ac5_shared_budget_all_bounds_and_no_unverified_leak(
     assert "NHAP_CHUA_KIEM" not in saved_mc[1]["text"]
 
     # 4. max_iterations=0 stops targeted RETRIEVE_MORE cleanly with 0 iterations.
-    def handle_gap(task: str, payload: dict[str, Any]) -> object:
-        if task == "router":
-            return {"intents": ["amount_limit"], "complexity": "simple", "out_of_scope": False}
-        if task == "answer":
-            return {
-                "claims": [],
-                "gaps": [
-                    {
-                        "gap_id": "g1",
-                        "description": "Cần tra cứu thêm",
-                        "source_gap": "insufficient_evidence",
-                        "retrieval_target": "Khoản 1 Điều 8 02/2026/QĐ-ĐHCT",
-                    }
-                ],
-            }
-        raise AssertionError((task, payload))
 
     with make_client(
         owner,
@@ -1643,22 +1503,6 @@ def test_regression_budget_validation_deadline_and_exhaustion_trace(
     assert expired_budget.clarifications_remaining() == 0
 
     # 3. max_iterations=0 blocking RETRIEVE_MORE records trace.budget_exhausted == "max_iterations".
-    def handle_gap(task: str, payload: dict[str, Any]) -> object:
-        if task == "router":
-            return {"intents": ["amount_limit"], "complexity": "simple", "out_of_scope": False}
-        if task == "answer":
-            return {
-                "claims": [],
-                "gaps": [
-                    {
-                        "gap_id": "g1",
-                        "description": "Cần tra cứu thêm",
-                        "source_gap": "insufficient_evidence",
-                        "retrieval_target": "Khoản 1 Điều 8 02/2026/QĐ-ĐHCT",
-                    }
-                ],
-            }
-        raise AssertionError((task, payload))
 
     with make_client(
         owner,
