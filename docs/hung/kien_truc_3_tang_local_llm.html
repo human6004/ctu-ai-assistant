@@ -1,0 +1,436 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>CTU AI Assistant · Kiến trúc Multi-Agent 3 Tầng (Local LLM)</title>
+  <link href="https://fonts.googleapis.com/css2?family=Instrument+Serif:ital@0;1&family=Geist:wght@400;500;600&family=Geist+Mono:wght@400;500;600&family=Noto+Serif:ital@0;1&display=swap" rel="stylesheet">
+  <style>
+    *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+    :root {
+      --color-paper:       #f5f5f5;
+      --color-paper-2:     #ececec;
+      --color-ink:         #2d3142;
+      --color-muted:       #4f5d75;
+      --color-soft:        #5a6580;
+      --color-rule:        rgba(45,49,66,0.12);
+      --color-rule-solid:  rgba(79,93,117,0.25);
+      --color-accent:      #bf4520;
+      --color-accent-tint: rgba(191,69,32,0.08);
+      --color-link:        #2e5aa8;
+      --font-sans:   'Geist', system-ui, sans-serif;
+      --font-serif:  'Instrument Serif', 'Noto Serif', 'Times New Roman', serif;
+      --font-mono:   'Geist Mono', ui-monospace, Menlo, monospace;
+    }
+    body {
+      font-family: var(--font-sans);
+      background: var(--color-paper);
+      min-height: 100vh;
+      padding: 3rem 2rem;
+      color: var(--color-ink);
+    }
+    .container { max-width: 1200px; margin: 0 auto; }
+    .header { margin-bottom: 2rem; }
+    .header-eyebrow {
+      font-family: var(--font-mono);
+      font-size: 0.68rem;
+      font-weight: 500;
+      letter-spacing: 0.16em;
+      text-transform: uppercase;
+      color: var(--color-muted);
+      margin-bottom: 0.6rem;
+    }
+    h1 {
+      font-family: var(--font-serif);
+      font-size: clamp(1.75rem, 3vw + 1rem, 2.5rem);
+      font-weight: 400;
+      letter-spacing: -0.02em;
+      line-height: 1.15;
+      color: var(--color-ink);
+      margin-bottom: 0.5rem;
+    }
+    .subtitle {
+      font-family: var(--font-sans);
+      font-size: 0.96rem;
+      line-height: 1.55;
+      color: var(--color-muted);
+      max-width: 70ch;
+    }
+    .diagram-container {
+      background: transparent;
+      border: none;
+      padding: 0;
+      overflow-x: auto;
+    }
+    svg { width: 100%; min-width: 1120px; display: block; }
+    @media print {
+      .diagram-container { overflow-x: visible; }
+      svg { min-width: 0; }
+    }
+    .cards {
+      display: grid;
+      grid-template-columns: 1.15fr 1fr 0.85fr;
+      gap: 1rem;
+      margin-top: 1.75rem;
+    }
+    @media (max-width: 860px) { .cards { grid-template-columns: 1fr; } }
+    .card {
+      background: #ffffff;
+      border-radius: 6px;
+      border: 1px solid var(--color-rule);
+      padding: 1.25rem;
+    }
+    .card-header {
+      display: flex;
+      align-items: center;
+      gap: 0.6rem;
+      margin-bottom: 0.85rem;
+      padding-bottom: 0.75rem;
+      border-bottom: 1px solid rgba(45,49,66,0.08);
+    }
+    .card-dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      flex-shrink: 0;
+    }
+    .card-dot.coral { background: var(--color-accent); }
+    .card-dot.ink   { background: var(--color-ink); }
+    .card-dot.muted { background: var(--color-muted); }
+    .card h3 {
+      font-family: var(--font-sans);
+      font-size: 0.88rem;
+      font-weight: 600;
+      color: var(--color-ink);
+      letter-spacing: -0.005em;
+    }
+    .card p, .card ul {
+      color: var(--color-muted);
+      font-size: 0.8125rem;
+      line-height: 1.55;
+      list-style: none;
+    }
+    .card li {
+      margin-bottom: 0.32rem;
+      padding-left: 0.875rem;
+      position: relative;
+    }
+    .card li::before {
+      content: '—';
+      position: absolute;
+      left: 0;
+      color: rgba(45,49,66,0.28);
+      font-size: 0.75rem;
+    }
+    .card code {
+      font-family: var(--font-mono);
+      font-size: 0.75rem;
+      color: var(--color-ink);
+      background: var(--color-paper-2);
+      padding: 0.08rem 0.32rem;
+      border-radius: 3px;
+    }
+    .footer {
+      margin-top: 2rem;
+      padding-top: 1.25rem;
+      border-top: 1px solid rgba(45,49,66,0.10);
+      font-family: var(--font-mono);
+      font-size: 0.72rem;
+      letter-spacing: 0.05em;
+      color: var(--color-soft);
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 0.5rem;
+    }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <div class="header">
+      <p class="header-eyebrow">CTU AI Assistant · Architecture · 24/12/2026</p>
+      <h1>Kiến trúc Multi-Agent 3 Tầng (Local LLM)</h1>
+      <p class="subtitle">Tối ưu cho 1 GPU vLLM duy nhất kết hợp Laptop Docker Compose: đẩy toàn bộ Tier 3 chạy song song trước Tier 2 để bỏ vòng lặp tool-call qua tunnel, giữ đúng 2 LoRA adapter và cơ chế kiểm chứng H1 trên 971 hồ sơ in-scope.</p>
+    </div>
+
+    <div class="diagram-container">
+      <svg viewBox="0 0 1120 600" xmlns="http://www.w3.org/2000/svg" role="img" aria-labelledby="ctu-local-3tier-title ctu-local-3tier-desc">
+        <title id="ctu-local-3tier-title">CTU AI Assistant Three-Tier Local LLM Architecture</title>
+        <desc id="ctu-local-3tier-desc">Architecture showing user queries passing through Tier 1 Supervisor routing on vLLM, then parallel Tier 3 deterministic workers on the laptop before Tier 2 domain playbook synthesis and two-stage H1 verification.</desc>
+        <defs>
+          <marker id="arrow" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto">
+            <polygon points="0 0, 8 3, 0 6" fill="#4f5d75"/>
+          </marker>
+          <marker id="arrow-accent" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto">
+            <polygon points="0 0, 8 3, 0 6" fill="#bf4520"/>
+          </marker>
+          <marker id="arrow-link" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto">
+            <polygon points="0 0, 8 3, 0 6" fill="#2e5aa8"/>
+          </marker>
+        </defs>
+
+        <!-- Background (clean paper) -->
+        <rect width="100%" height="100%" fill="#f5f5f5"/>
+
+        <!-- ── Zones (drawn before arrows and nodes) ─────────────────── -->
+        <!-- Zone 1: Tier 1 -->
+        <rect x="204" y="36" width="884" height="124" rx="8"
+              fill="rgba(45,49,66,0.02)" stroke="rgba(45,49,66,0.10)" stroke-width="0.8"/>
+        <rect x="220" y="40" width="212" height="12" rx="2" fill="#f5f5f5"/>
+        <text x="326" y="49" fill="#5a6580" font-size="7" font-family="'Geist Mono', monospace"
+              text-anchor="middle" letter-spacing="0.14em">TIER 1 · API, SESSION &amp; ROUTING</text>
+
+        <!-- Zone 2: Tier 3 (runs BEFORE Tier 2) -->
+        <rect x="204" y="208" width="884" height="124" rx="8"
+              fill="rgba(45,49,66,0.02)" stroke="rgba(45,49,66,0.10)" stroke-width="0.8"/>
+        <rect x="220" y="212" width="388" height="12" rx="2" fill="#f5f5f5"/>
+        <text x="414" y="221" fill="#5a6580" font-size="7" font-family="'Geist Mono', monospace"
+              text-anchor="middle" letter-spacing="0.14em">TIER 3 (RUNS FIRST) · LAPTOP PARALLEL WORKERS · 50-150MS · 0 GPU</text>
+
+        <!-- Zone 3: Tier 2 -->
+        <rect x="204" y="380" width="884" height="128" rx="8"
+              fill="rgba(45,49,66,0.02)" stroke="rgba(45,49,66,0.10)" stroke-width="0.8"/>
+        <rect x="220" y="384" width="324" height="12" rx="2" fill="#f5f5f5"/>
+        <text x="382" y="393" fill="#5a6580" font-size="7" font-family="'Geist Mono', monospace"
+              text-anchor="middle" letter-spacing="0.14em">TIER 2 · DOMAIN SYNTHESIS &amp; H1 VERIFICATION · ~2.2-3.3S</text>
+
+        <!-- ── Connectors (drawn BEFORE boxes) ───────────────────────── -->
+        <!-- 1. User -> Chat API -->
+        <line x1="160" y1="104" x2="232" y2="104" stroke="#2e5aa8" stroke-width="1.2" marker-end="url(#arrow-link)"/>
+
+        <!-- 2. Chat API -> Supervisor -->
+        <line x1="456" y1="104" x2="532" y2="104" stroke="#bf4520" stroke-width="1.4" marker-end="url(#arrow-accent)"/>
+
+        <!-- 3. Supervisor -> Fast SSE Reply -->
+        <line x1="792" y1="104" x2="864" y2="104" stroke="#4f5d75" stroke-width="1" stroke-dasharray="4,3" marker-end="url(#arrow)"/>
+
+        <!-- 4. Supervisor (bottom port 1: x=600) -> Unit & Applicability (top: x=356) -->
+        <path d="M 600,140 V 176 Q 600,184 592,184 H 364 Q 356,184 356,192 V 244"
+              fill="none" stroke="#4f5d75" stroke-width="1.2" marker-end="url(#arrow)"/>
+
+        <!-- 5. Supervisor (bottom port 2: x=644) -> Neo4j KG & Audit (top: x=644) -->
+        <line x1="644" y1="140" x2="644" y2="244" stroke="#bf4520" stroke-width="1.4" marker-end="url(#arrow-accent)"/>
+
+        <!-- 6. Supervisor (bottom port 3: x=688) -> Weighted RRF & Calc (top: x=936) -->
+        <path d="M 688,140 V 176 Q 688,184 696,184 H 928 Q 936,184 936,192 V 244"
+              fill="none" stroke="#4f5d75" stroke-width="1.2" marker-end="url(#arrow)"/>
+
+        <!-- 7. Unit & Applicability (bottom: x=356) -> Playbook & Stage 1 (top port 1: x=356) -->
+        <line x1="356" y1="312" x2="356" y2="420" stroke="#4f5d75" stroke-width="1.2" marker-end="url(#arrow)"/>
+
+        <!-- 8. Neo4j KG & Audit (bottom: x=644) -> Playbook & Stage 1 (top port 2: x=400) -->
+        <path d="M 644,312 V 344 Q 644,352 636,352 H 408 Q 400,352 400,360 V 420"
+              fill="none" stroke="#4f5d75" stroke-width="1.2" marker-end="url(#arrow)"/>
+
+        <!-- 9. Weighted RRF & Calc (bottom: x=936) -> Playbook & Stage 1 (top port 3: x=444) -->
+        <path d="M 936,312 V 360 Q 936,368 928,368 H 452 Q 444,368 444,376 V 420"
+              fill="none" stroke="#4f5d75" stroke-width="1.2" marker-end="url(#arrow)"/>
+
+        <!-- 10a. Playbook & Stage 1 -> Generator & Verifier (top lane) -->
+        <line x1="508" y1="444" x2="612" y2="444" stroke="#bf4520" stroke-width="1.4" marker-end="url(#arrow-accent)"/>
+
+        <!-- 10b. Generator & Verifier -> Playbook & Stage 1 (bottom return lane) -->
+        <line x1="612" y1="468" x2="508" y2="468" stroke="#4f5d75" stroke-width="1" stroke-dasharray="4,3" marker-end="url(#arrow)"/>
+
+        <!-- 11. Playbook & Stage 1 -> Cán bộ CTU (SSE verified return) -->
+        <path d="M 232,456 H 104 Q 96,456 96,448 V 140"
+              fill="none" stroke="#2e5aa8" stroke-width="1.1" stroke-dasharray="4,3" marker-end="url(#arrow-link)"/>
+
+        <!-- 12. Generator & Verifier -> Weighted RRF & Calc (RETRIEVE_MORE max 1 loop) -->
+        <path d="M 900,456 H 980 Q 988,456 988,448 V 312"
+              fill="none" stroke="#bf4520" stroke-width="1.1" stroke-dasharray="4,3" marker-end="url(#arrow-accent)"/>
+
+        <!-- ── Arrow labels (opaque paper mask, 6-10px gap from stroke) ─ -->
+        <!-- Label 1: HTTPS -->
+        <rect x="172" y="84" width="44" height="12" rx="2" fill="#f5f5f5"/>
+        <text x="194" y="93" fill="#2e5aa8" font-size="8" font-family="'Geist Mono', monospace"
+              text-anchor="middle" letter-spacing="0.06em">HTTPS</text>
+
+        <!-- Label 2: QUERY -->
+        <rect x="472" y="84" width="44" height="12" rx="2" fill="#f5f5f5"/>
+        <text x="494" y="93" fill="#bf4520" font-size="8" font-family="'Geist Mono', monospace"
+              text-anchor="middle" letter-spacing="0.06em">QUERY</text>
+
+        <!-- Label 3: FAST EXIT -->
+        <rect x="796" y="84" width="64" height="12" rx="2" fill="#f5f5f5"/>
+        <text x="828" y="93" fill="#5a6580" font-size="8" font-family="'Geist Mono', monospace"
+              text-anchor="middle" letter-spacing="0.06em">FAST EXIT</text>
+
+        <!-- Label 4: SLOTS (above y=184 horizontal run) -->
+        <rect x="456" y="164" width="44" height="12" rx="2" fill="#f5f5f5"/>
+        <text x="478" y="173" fill="#5a6580" font-size="8" font-family="'Geist Mono', monospace"
+              text-anchor="middle" letter-spacing="0.06em">SLOTS</text>
+
+        <!-- Label 5: RETRIEVE (beside x=644 vertical run) -->
+        <rect x="652" y="164" width="56" height="12" rx="2" fill="#f5f5f5"/>
+        <text x="680" y="173" fill="#bf4520" font-size="8" font-family="'Geist Mono', monospace"
+              text-anchor="middle" letter-spacing="0.06em">RETRIEVE</text>
+
+        <!-- Label 6: SUB-QUERIES (above y=184 horizontal run) -->
+        <rect x="780" y="164" width="80" height="12" rx="2" fill="#f5f5f5"/>
+        <text x="820" y="173" fill="#5a6580" font-size="8" font-family="'Geist Mono', monospace"
+              text-anchor="middle" letter-spacing="0.06em">SUB-QUERIES</text>
+
+        <!-- Label 8: EVIDENCE (above y=352 horizontal run) -->
+        <rect x="500" y="332" width="60" height="12" rx="2" fill="#f5f5f5"/>
+        <text x="530" y="341" fill="#5a6580" font-size="8" font-family="'Geist Mono', monospace"
+              text-anchor="middle" letter-spacing="0.06em">EVIDENCE</text>
+
+        <!-- Label 10a: PROMPT + PB (above y=444) -->
+        <rect x="520" y="424" width="80" height="12" rx="2" fill="#f5f5f5"/>
+        <text x="560" y="433" fill="#bf4520" font-size="8" font-family="'Geist Mono', monospace"
+              text-anchor="middle" letter-spacing="0.06em">PROMPT + PB</text>
+
+        <!-- Label 10b: DRAFT + JSON (below y=468) -->
+        <rect x="516" y="476" width="88" height="12" rx="2" fill="#f5f5f5"/>
+        <text x="560" y="485" fill="#5a6580" font-size="8" font-family="'Geist Mono', monospace"
+              text-anchor="middle" letter-spacing="0.06em">DRAFT + JSON</text>
+
+        <!-- Label 11: SSE VERIFIED (beside x=96 vertical return) -->
+        <rect x="104" y="292" width="84" height="12" rx="2" fill="#f5f5f5"/>
+        <text x="146" y="301" fill="#2e5aa8" font-size="8" font-family="'Geist Mono', monospace"
+              text-anchor="middle" letter-spacing="0.06em">SSE VERIFIED</text>
+
+        <!-- Label 12: RETRIEVE MORE (beside x=988 vertical feedback loop) -->
+        <rect x="996" y="344" width="88" height="12" rx="2" fill="#f5f5f5"/>
+        <text x="1040" y="353" fill="#bf4520" font-size="8" font-family="'Geist Mono', monospace"
+              text-anchor="middle" letter-spacing="0.06em">RETRIEVE MORE</text>
+
+        <!-- ── Nodes (9 total) ───────────────────────────────────────── -->
+        <!-- Node 1: Cán bộ CTU (input) -->
+        <rect x="28" y="72" width="132" height="68" rx="6" fill="#f5f5f5"/>
+        <rect x="28" y="72" width="132" height="68" rx="6" fill="rgba(79,93,117,0.10)" stroke="#5a6580" stroke-width="1"/>
+        <rect x="36" y="80" width="28" height="12" rx="2" fill="transparent" stroke="rgba(90,101,128,0.45)" stroke-width="0.8"/>
+        <text x="50" y="89" fill="#5a6580" font-size="7" font-family="'Geist Mono', monospace" text-anchor="middle" letter-spacing="0.08em">EXT</text>
+        <text x="94" y="109" fill="#2d3142" font-size="12" font-weight="600" font-family="'Geist', sans-serif" text-anchor="middle">Cán bộ CTU</text>
+        <text x="94" y="126" fill="#4f5d75" font-size="9" font-family="'Geist Mono', monospace" text-anchor="middle">Web / APK · SSE</text>
+
+        <!-- Node 2: Chat API & Session (backend) -->
+        <rect x="232" y="72" width="224" height="68" rx="6" fill="#f5f5f5"/>
+        <rect x="232" y="72" width="224" height="68" rx="6" fill="#ffffff" stroke="#2d3142" stroke-width="1"/>
+        <rect x="240" y="80" width="28" height="12" rx="2" fill="transparent" stroke="rgba(45,49,66,0.40)" stroke-width="0.8"/>
+        <text x="254" y="89" fill="#2d3142" font-size="7" font-family="'Geist Mono', monospace" text-anchor="middle" letter-spacing="0.08em">API</text>
+        <text x="448" y="132" fill="rgba(45,49,66,0.06)" font-size="30" font-weight="600" font-family="'Geist Mono', monospace" text-anchor="end">01</text>
+        <text x="344" y="109" fill="#2d3142" font-size="12" font-weight="600" font-family="'Geist', sans-serif" text-anchor="middle">Chat API &amp; Session</text>
+        <text x="344" y="126" fill="#4f5d75" font-size="9" font-family="'Geist Mono', monospace" text-anchor="middle">FastAPI · Postgres</text>
+
+        <!-- Node 3: Supervisor Node (focal #1) -->
+        <rect x="532" y="72" width="260" height="68" rx="6" fill="#f5f5f5"/>
+        <rect x="532" y="72" width="260" height="68" rx="6" fill="rgba(191,69,32,0.08)" stroke="#bf4520" stroke-width="1"/>
+        <rect x="540" y="80" width="28" height="12" rx="2" fill="transparent" stroke="rgba(191,69,32,0.50)" stroke-width="0.8"/>
+        <text x="554" y="89" fill="#bf4520" font-size="7" font-family="'Geist Mono', monospace" text-anchor="middle" letter-spacing="0.08em">LLM</text>
+        <text x="784" y="132" fill="rgba(191,69,32,0.10)" font-size="30" font-weight="600" font-family="'Geist Mono', monospace" text-anchor="end">02</text>
+        <text x="662" y="109" fill="#2d3142" font-size="12" font-weight="600" font-family="'Geist', sans-serif" text-anchor="middle">Supervisor Node</text>
+        <text x="662" y="126" fill="#4f5d75" font-size="9" font-family="'Geist Mono', monospace" text-anchor="middle">vLLM · lora-supervisor</text>
+
+        <!-- Node 4: Fast SSE Reply (optional dashed) -->
+        <rect x="864" y="72" width="196" height="68" rx="6" fill="#f5f5f5"/>
+        <rect x="864" y="72" width="196" height="68" rx="6" fill="rgba(45,49,66,0.02)" stroke="rgba(45,49,66,0.32)" stroke-width="1" stroke-dasharray="4,3"/>
+        <rect x="872" y="80" width="32" height="12" rx="2" fill="transparent" stroke="rgba(90,101,128,0.40)" stroke-width="0.8"/>
+        <text x="888" y="89" fill="#5a6580" font-size="7" font-family="'Geist Mono', monospace" text-anchor="middle" letter-spacing="0.08em">FAST</text>
+        <text x="962" y="109" fill="#2d3142" font-size="12" font-weight="600" font-family="'Geist', sans-serif" text-anchor="middle">Fast SSE Reply</text>
+        <text x="962" y="126" fill="#4f5d75" font-size="9" font-family="'Geist Mono', monospace" text-anchor="middle">OOS · clarify ~0.5s</text>
+
+        <!-- Node 5: Unit & Applicability (store) -->
+        <rect x="232" y="244" width="248" height="68" rx="6" fill="#f5f5f5"/>
+        <rect x="232" y="244" width="248" height="68" rx="6" fill="rgba(45,49,66,0.05)" stroke="#4f5d75" stroke-width="1"/>
+        <rect x="240" y="252" width="24" height="12" rx="2" fill="transparent" stroke="rgba(79,93,117,0.50)" stroke-width="0.8"/>
+        <text x="252" y="261" fill="#4f5d75" font-size="7" font-family="'Geist Mono', monospace" text-anchor="middle" letter-spacing="0.08em">W1</text>
+        <text x="356" y="281" fill="#2d3142" font-size="12" font-weight="600" font-family="'Geist', sans-serif" text-anchor="middle">Unit &amp; Applicability</text>
+        <text x="356" y="298" fill="#4f5d75" font-size="9" font-family="'Geist Mono', monospace" text-anchor="middle">140 units · Policy</text>
+
+        <!-- Node 6: Neo4j KG & Audit (store) -->
+        <rect x="520" y="244" width="252" height="68" rx="6" fill="#f5f5f5"/>
+        <rect x="520" y="244" width="252" height="68" rx="6" fill="rgba(45,49,66,0.05)" stroke="#4f5d75" stroke-width="1"/>
+        <rect x="528" y="252" width="24" height="12" rx="2" fill="transparent" stroke="rgba(79,93,117,0.50)" stroke-width="0.8"/>
+        <text x="540" y="261" fill="#4f5d75" font-size="7" font-family="'Geist Mono', monospace" text-anchor="middle" letter-spacing="0.08em">W2</text>
+        <text x="646" y="281" fill="#2d3142" font-size="12" font-weight="600" font-family="'Geist', sans-serif" text-anchor="middle">Neo4j KG &amp; Audit</text>
+        <text x="646" y="298" fill="#4f5d75" font-size="9" font-family="'Geist Mono', monospace" text-anchor="middle">1167 edges · 3-axis</text>
+
+        <!-- Node 7: Weighted RRF & Calc (store) -->
+        <rect x="812" y="244" width="248" height="68" rx="6" fill="#f5f5f5"/>
+        <rect x="812" y="244" width="248" height="68" rx="6" fill="rgba(45,49,66,0.05)" stroke="#4f5d75" stroke-width="1"/>
+        <rect x="820" y="252" width="24" height="12" rx="2" fill="transparent" stroke="rgba(79,93,117,0.50)" stroke-width="0.8"/>
+        <text x="832" y="261" fill="#4f5d75" font-size="7" font-family="'Geist Mono', monospace" text-anchor="middle" letter-spacing="0.08em">W3</text>
+        <text x="936" y="281" fill="#2d3142" font-size="12" font-weight="600" font-family="'Geist', sans-serif" text-anchor="middle">Weighted RRF &amp; Calc</text>
+        <text x="936" y="298" fill="#4f5d75" font-size="9" font-family="'Geist Mono', monospace" text-anchor="middle">Top-6..7 · 0 Reranker</text>
+
+        <!-- Node 8: Playbook & Stage 1 (backend) -->
+        <rect x="232" y="420" width="276" height="68" rx="6" fill="#f5f5f5"/>
+        <rect x="232" y="420" width="276" height="68" rx="6" fill="#ffffff" stroke="#2d3142" stroke-width="1"/>
+        <rect x="240" y="428" width="32" height="12" rx="2" fill="transparent" stroke="rgba(45,49,66,0.40)" stroke-width="0.8"/>
+        <text x="256" y="437" fill="#2d3142" font-size="7" font-family="'Geist Mono', monospace" text-anchor="middle" letter-spacing="0.08em">GATE</text>
+        <text x="500" y="480" fill="rgba(45,49,66,0.06)" font-size="30" font-weight="600" font-family="'Geist Mono', monospace" text-anchor="end">04</text>
+        <text x="370" y="457" fill="#2d3142" font-size="12" font-weight="600" font-family="'Geist', sans-serif" text-anchor="middle">Playbook &amp; Stage 1</text>
+        <text x="370" y="474" fill="#4f5d75" font-size="9" font-family="'Geist Mono', monospace" text-anchor="middle">4 Playbooks · &lt;10ms</text>
+
+        <!-- Node 9: Generator & Verifier (focal #2) -->
+        <rect x="612" y="420" width="288" height="68" rx="6" fill="#f5f5f5"/>
+        <rect x="612" y="420" width="288" height="68" rx="6" fill="rgba(191,69,32,0.08)" stroke="#bf4520" stroke-width="1"/>
+        <rect x="620" y="428" width="28" height="12" rx="2" fill="transparent" stroke="rgba(191,69,32,0.50)" stroke-width="0.8"/>
+        <text x="634" y="437" fill="#bf4520" font-size="7" font-family="'Geist Mono', monospace" text-anchor="middle" letter-spacing="0.08em">LLM</text>
+        <text x="892" y="480" fill="rgba(191,69,32,0.10)" font-size="30" font-weight="600" font-family="'Geist Mono', monospace" text-anchor="end">05</text>
+        <text x="756" y="457" fill="#2d3142" font-size="12" font-weight="600" font-family="'Geist', sans-serif" text-anchor="middle">Generator &amp; Verifier</text>
+        <text x="756" y="474" fill="#4f5d75" font-size="9" font-family="'Geist Mono', monospace" text-anchor="middle">lora-legal-raft · KV</text>
+
+        <!-- ── Legend strip at bottom ────────────────────────────────── -->
+        <line x1="28" y1="532" x2="1088" y2="532" stroke="rgba(45,49,66,0.10)" stroke-width="0.8"/>
+        <text x="28" y="552" fill="#4f5d75" font-size="8" font-family="'Geist Mono', monospace" letter-spacing="0.16em">LEGEND</text>
+
+        <rect x="28" y="564" width="14" height="10" rx="2" fill="rgba(191,69,32,0.08)" stroke="#bf4520" stroke-width="1"/>
+        <text x="48" y="572" fill="#4f5d75" font-size="8.5" font-family="'Geist', sans-serif">GPU vLLM (2 LoRA)</text>
+
+        <rect x="180" y="564" width="14" height="10" rx="2" fill="#ffffff" stroke="#2d3142" stroke-width="1"/>
+        <text x="200" y="572" fill="#4f5d75" font-size="8.5" font-family="'Geist', sans-serif">FastAPI / Python gate</text>
+
+        <rect x="348" y="564" width="14" height="10" rx="2" fill="rgba(45,49,66,0.05)" stroke="#4f5d75" stroke-width="1"/>
+        <text x="368" y="572" fill="#4f5d75" font-size="8.5" font-family="'Geist', sans-serif">Laptop worker / store</text>
+
+        <rect x="520" y="564" width="14" height="10" rx="2" fill="rgba(79,93,117,0.10)" stroke="#5a6580" stroke-width="1"/>
+        <text x="540" y="572" fill="#4f5d75" font-size="8.5" font-family="'Geist', sans-serif">Client</text>
+
+        <rect x="612" y="564" width="14" height="10" rx="2" fill="rgba(45,49,66,0.02)" stroke="rgba(45,49,66,0.32)" stroke-width="1" stroke-dasharray="3,2"/>
+        <text x="632" y="572" fill="#4f5d75" font-size="8.5" font-family="'Geist', sans-serif">Fast exit</text>
+
+        <line x1="720" y1="569" x2="748" y2="569" stroke="#2e5aa8" stroke-width="1.2" marker-end="url(#arrow-link)"/>
+        <text x="756" y="572" fill="#4f5d75" font-size="8.5" font-family="'Geist', sans-serif">HTTPS / SSE</text>
+
+        <line x1="856" y1="569" x2="884" y2="569" stroke="#bf4520" stroke-width="1.4" marker-end="url(#arrow-accent)"/>
+        <text x="892" y="572" fill="#4f5d75" font-size="8.5" font-family="'Geist', sans-serif">Primary path</text>
+
+        <line x1="992" y1="569" x2="1020" y2="569" stroke="#4f5d75" stroke-width="1" stroke-dasharray="4,3" marker-end="url(#arrow)"/>
+        <text x="1028" y="572" fill="#4f5d75" font-size="8.5" font-family="'Geist', sans-serif">Return</text>
+      </svg>
+    </div>
+
+    <div class="cards">
+      <div class="card">
+        <div class="card-header"><span class="card-dot coral"></span><h3>1× GPU vLLM · 2 LoRA + KV Cache</h3></div>
+        <p>Bỏ hẳn Regex: 100% câu hỏi vào thẳng <code>lora-supervisor</code> (<code>4 route</code> · <code>6 query_type</code> · JSON &le;100 tok, ~0.4–0.6s). Sinh câu trả lời và Stage 2 Verifier dùng chung <code>lora-legal-raft</code> với <code>--enable-prefix-caching</code>.</p>
+      </div>
+      <div class="card">
+        <div class="card-header"><span class="card-dot ink"></span><h3>Đảo Tier 3 chạy trước (50–150ms)</h3></div>
+        <ul>
+          <li>W1: 3 vai trò đơn vị (140 units) + <code>applicability</code></li>
+          <li>W2: Neo4j 1.167 cạnh + 3 trục audit + <code>formReview</code></li>
+          <li>W3: Weighted RRF Top-6..7 + Calculators (bỏ CPU Reranker)</li>
+        </ul>
+      </div>
+      <div class="card">
+        <div class="card-header"><span class="card-dot muted"></span><h3>Độ trễ H1 &amp; Khóa validity=unknown</h3></div>
+        <ul>
+          <li>Fast exit / clarify: <strong>~0.4–0.9s</strong> (0 Generator)</li>
+          <li>Câu chuẩn: <strong>~2.7–4.0s</strong> · <code>RETRIEVE MORE</code> (max 1)</li>
+          <li>Khóa “hiện hành” cho 694/971 hồ sơ <code>unknown</code></li>
+        </ul>
+      </div>
+    </div>
+
+    <div class="footer">
+      <span>ctu ai assistant · kien_truc_3_tang_local_llm.md</span>
+      <span>skin: default editorial · diagram-design v2.6</span>
+    </div>
+  </div>
+</body>
+</html>

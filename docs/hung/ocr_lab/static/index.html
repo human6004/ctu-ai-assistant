@@ -1,0 +1,941 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>CTU OCR &amp; Table Lab · Kiểm thử bảng biểu &amp; scan PDF</title>
+  <link href="https://fonts.googleapis.com/css2?family=Be+Vietnam+Pro:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+  <style>
+    *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+    :root {
+      --bg: #f4f7f8;
+      --paper: #ffffff;
+      --ink: #142e45;
+      --muted: #506574;
+      --line: #d7e2e7;
+      --accent: #00695e;
+      --accent-soft: #eaf4f1;
+      --blue: #1f5eaa;
+      --blue-soft: #ebf3fc;
+      --warn: #8a4b08;
+      --warn-bg: #fff4df;
+      --err: #a32020;
+      --err-bg: #fdecec;
+      --coral: #bf4520;
+      --radius: 10px;
+      --font-sans: 'Be Vietnam Pro', system-ui, -apple-system, sans-serif;
+      --font-mono: 'JetBrains Mono', ui-monospace, Consolas, monospace;
+    }
+    body {
+      font-family: var(--font-sans);
+      background: var(--bg);
+      color: var(--ink);
+      min-height: 100vh;
+      font-size: 14px;
+      line-height: 1.5;
+    }
+    header {
+      background: #122d46;
+      color: #fff;
+      padding: 14px 24px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 16px;
+      flex-wrap: wrap;
+    }
+    header h1 { font-size: 17px; font-weight: 700; letter-spacing: -0.01em; }
+    header p { font-size: 12px; color: #c7dde6; }
+    .container { max-width: 1480px; margin: 0 auto; padding: 18px 20px 40px; }
+
+    .panel {
+      background: var(--paper);
+      border: 1px solid var(--line);
+      border-radius: var(--radius);
+      padding: 16px;
+      margin-bottom: 14px;
+    }
+    .panel-title {
+      font-size: 12px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+      color: var(--muted);
+      margin-bottom: 10px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+
+    /* Top controls grid */
+    .top-grid {
+      display: grid;
+      grid-template-columns: 1.15fr 1.2fr;
+      gap: 14px;
+      margin-bottom: 14px;
+    }
+    @media (max-width: 980px) { .top-grid { grid-template-columns: 1fr; } }
+
+    .dropzone {
+      border: 2px dashed #93b5c4;
+      border-radius: var(--radius);
+      background: #f9fcfd;
+      padding: 20px;
+      text-align: center;
+      cursor: pointer;
+      transition: border-color .15s, background .15s;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      min-height: 156px;
+    }
+    .dropzone.drag { border-color: var(--accent); background: var(--accent-soft); }
+    .dropzone strong { font-size: 15px; color: var(--ink); }
+    .dropzone span { font-size: 12.5px; color: var(--muted); }
+    .file-pill {
+      margin-top: 6px;
+      background: var(--blue-soft);
+      color: var(--blue);
+      font-weight: 600;
+      font-size: 12px;
+      padding: 4px 10px;
+      border-radius: 999px;
+      max-width: 100%;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .form-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 10px 12px;
+    }
+    @media (max-width: 560px) { .form-grid { grid-template-columns: 1fr; } }
+    label { display: block; font-size: 12px; font-weight: 600; color: var(--muted); margin-bottom: 4px; }
+    input[type="text"], input[type="password"], select, textarea {
+      width: 100%;
+      border: 1px solid var(--line);
+      border-radius: 7px;
+      padding: 7px 10px;
+      font: inherit;
+      font-size: 13px;
+      color: var(--ink);
+      background: #fff;
+    }
+    input:focus, select:focus, textarea:focus { outline: 2px solid #83b7cf; border-color: var(--blue); }
+    .checkbox-row {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding-top: 20px;
+      font-size: 13px;
+      font-weight: 600;
+      color: var(--ink);
+      cursor: pointer;
+    }
+    .checkbox-row input { width: 16px; height: 16px; accent-color: var(--accent); cursor: pointer; }
+
+    .btn-row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-top: 12px; }
+    button {
+      font: inherit;
+      font-size: 13px;
+      font-weight: 600;
+      border-radius: 7px;
+      border: 1px solid var(--line);
+      background: #fff;
+      color: var(--ink);
+      padding: 8px 14px;
+      cursor: pointer;
+      transition: background .15s, border-color .15s;
+    }
+    button:hover:not(:disabled) { background: var(--accent-soft); border-color: #7ab8ad; }
+    button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+    button.primary:hover:not(:disabled) { background: #00544b; }
+    button.chip { padding: 4px 10px; font-size: 11.5px; border-radius: 999px; }
+    button.chip.active { background: var(--blue-soft); border-color: var(--blue); color: var(--blue); }
+    button:disabled { opacity: .55; cursor: not-allowed; }
+
+    /* VLM collapsible box */
+    details.vlm-box { background: var(--paper); border: 1px solid var(--line); border-radius: var(--radius); margin-bottom: 14px; }
+    details.vlm-box summary {
+      padding: 12px 16px;
+      font-weight: 700;
+      font-size: 13px;
+      cursor: pointer;
+      list-style: none;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 12px;
+    }
+    details.vlm-box summary::-webkit-details-marker { display: none; }
+    .vlm-inner { padding: 0 16px 16px; border-top: 1px solid var(--line); padding-top: 12px; }
+    .vlm-row {
+      display: grid;
+      grid-template-columns: 1.6fr 1fr 1fr auto;
+      gap: 10px;
+      align-items: end;
+    }
+    .vlm-extra {
+      display: grid;
+      grid-template-columns: 1fr 1.6fr;
+      gap: 10px;
+      margin-top: 10px;
+    }
+    @media (max-width: 900px) {
+      .vlm-row { grid-template-columns: 1fr; }
+      .vlm-extra { grid-template-columns: 1fr; }
+    }
+
+    .status-badge {
+      font-size: 11.5px;
+      font-weight: 600;
+      padding: 3px 9px;
+      border-radius: 999px;
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+    }
+    .badge-ok { background: var(--accent-soft); color: var(--accent); }
+    .badge-warn { background: var(--warn-bg); color: var(--warn); }
+    .badge-err { background: var(--err-bg); color: var(--err); }
+    .badge-blue { background: var(--blue-soft); color: var(--blue); }
+    .badge-neutral { background: #edf1f4; color: var(--muted); }
+
+    /* Summary bar */
+    .summary-bar {
+      display: grid;
+      grid-template-columns: repeat(5, minmax(0, 1fr)) auto;
+      gap: 10px;
+      align-items: center;
+    }
+    @media (max-width: 980px) { .summary-bar { grid-template-columns: repeat(2, 1fr); } }
+    .stat-card {
+      border: 1px solid var(--line);
+      border-radius: 8px;
+      padding: 8px 12px;
+      background: #fafcfd;
+    }
+    .stat-card b { display: block; font-size: 19px; color: var(--ink); line-height: 1.2; }
+    .stat-card span { font-size: 11.5px; color: var(--muted); }
+
+    /* Page navigation strip */
+    .page-nav { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; margin-bottom: 12px; }
+    .page-pill {
+      padding: 6px 11px;
+      font-size: 12px;
+      border-radius: 7px;
+      border: 1px solid var(--line);
+      background: #fff;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+    }
+    .page-pill.active { background: var(--ink); border-color: var(--ink); color: #fff; }
+    .dot { width: 7px; height: 7px; border-radius: 50%; display: inline-block; }
+    .dot-green { background: #0f766e; }
+    .dot-blue { background: #2563eb; }
+    .dot-orange { background: #d97706; }
+    .dot-red { background: #dc2626; }
+
+    /* Split viewer */
+    .split-view {
+      display: grid;
+      grid-template-columns: 1fr 1.15fr;
+      gap: 14px;
+      align-items: start;
+    }
+    @media (max-width: 1040px) { .split-view { grid-template-columns: 1fr; } }
+    .pane {
+      background: var(--paper);
+      border: 1px solid var(--line);
+      border-radius: var(--radius);
+      overflow: hidden;
+    }
+    .pane-head {
+      padding: 10px 14px;
+      border-bottom: 1px solid var(--line);
+      background: #f8fbfc;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+    .img-stage {
+      background: #e9eff2;
+      padding: 12px;
+      max-height: 78vh;
+      overflow: auto;
+      text-align: center;
+    }
+    .img-stage img {
+      max-width: 100%;
+      height: auto;
+      background: #fff;
+      box-shadow: 0 2px 10px rgba(18,45,70,0.12);
+      border-radius: 4px;
+      transition: width .15s;
+    }
+
+    .tabs { display: flex; gap: 4px; }
+    .tab-btn { padding: 5px 10px; font-size: 12px; border-radius: 6px; border: 1px solid transparent; background: transparent; color: var(--muted); }
+    .tab-btn.active { background: #fff; border-color: var(--line); color: var(--ink); }
+    .pane-body { padding: 14px; max-height: 78vh; overflow: auto; }
+
+    .warn-list { display: grid; gap: 6px; margin-bottom: 12px; }
+    .warn-item { padding: 8px 10px; border-radius: 7px; font-size: 12.5px; border: 1px solid transparent; }
+    .warn-item.warn { background: var(--warn-bg); color: var(--warn); border-color: #f0d399; }
+    .warn-item.error { background: var(--err-bg); color: var(--err); border-color: #f1b5b5; }
+    .warn-item.info { background: var(--blue-soft); color: var(--blue); border-color: #c2dbf8; }
+
+    /* Rendered Markdown & Tables — crisp gridlines for side-by-side table verification */
+    .rendered { font-size: 13.5px; line-height: 1.55; color: var(--ink); }
+    .rendered p { margin-bottom: 10px; }
+    .rendered h1, .rendered h2, .rendered h3, .rendered h4 { margin: 12px 0 6px; font-weight: 700; }
+    .rendered ul, .rendered ol { margin: 6px 0 10px 20px; }
+    .rendered blockquote {
+      border-left: 3px solid var(--coral);
+      background: #fdf4f1;
+      padding: 8px 12px;
+      border-radius: 4px;
+      margin: 8px 0;
+      font-size: 13px;
+    }
+    .rendered table, table.ocr-table {
+      width: 100%;
+      border-collapse: collapse;
+      margin: 10px 0 14px;
+      font-size: 12.5px;
+      display: block;
+      overflow-x: auto;
+    }
+    .rendered th, .rendered td, table.ocr-table th, table.ocr-table td {
+      border: 1px solid #9db4c0;
+      padding: 6px 8px;
+      text-align: left;
+      vertical-align: top;
+      min-width: 60px;
+    }
+    .rendered th, table.ocr-table th {
+      background: #edf4f7;
+      font-weight: 700;
+      color: var(--ink);
+    }
+    .rendered tr:nth-child(even) td { background: #fafcfd; }
+
+    textarea.code-edit {
+      font-family: var(--font-mono);
+      font-size: 12px;
+      line-height: 1.5;
+      min-height: 520px;
+      resize: vertical;
+      background: #f9fbfc;
+    }
+    pre.json-view {
+      font-family: var(--font-mono);
+      font-size: 11.8px;
+      background: #f6f9fa;
+      border: 1px solid var(--line);
+      border-radius: 7px;
+      padding: 12px;
+      overflow: auto;
+      white-space: pre-wrap;
+      word-break: break-word;
+    }
+    .empty-hint { color: var(--muted); font-style: italic; padding: 12px 0; }
+    .spinner {
+      display: inline-block;
+      width: 14px; height: 14px;
+      border: 2px solid rgba(255,255,255,.4);
+      border-top-color: #fff;
+      border-radius: 50%;
+      animation: spin .7s linear infinite;
+      vertical-align: middle;
+      margin-right: 6px;
+    }
+    @keyframes spin { to { transform: rotate(360deg); } }
+    [hidden] { display: none !important; }
+  </style>
+</head>
+<body>
+  <header>
+    <div>
+      <h1>CTU OCR &amp; Table Lab</h1>
+      <p>Kéo-thả PDF text / PDF scan / DOCX / ảnh để kiểm tra bóc tách bảng biểu &amp; đối chiếu 1–1 theo từng trang</p>
+    </div>
+    <span class="status-badge badge-neutral" id="serverBadge">Local · 127.0.0.1</span>
+  </header>
+
+  <div class="container">
+    <!-- Top input + options -->
+    <div class="top-grid">
+      <div class="panel" style="margin-bottom:0">
+        <div class="panel-title">
+          <span>1. Thả tài liệu cần test</span>
+          <span style="font-weight:500;text-transform:none">PDF · DOCX · PNG · JPG · WEBP</span>
+        </div>
+        <div class="dropzone" id="dropzone" tabindex="0">
+          <input type="file" id="fileInput" accept=".pdf,.docx,.png,.jpg,.jpeg,.webp,.tif,.tiff,.bmp" hidden>
+          <strong>Kéo thả tệp vào đây hoặc bấm để chọn</strong>
+          <span>Gợi ý: thử trước các file có phụ lục bảng biểu hoặc trang 1–2 scan bản ký đóng dấu đỏ</span>
+          <div class="file-pill" id="filePill" hidden></div>
+        </div>
+      </div>
+
+      <div class="panel" style="margin-bottom:0">
+        <div class="panel-title"><span>2. Tùy chọn bóc tách &amp; chuyên trị bảng biểu</span></div>
+        <div class="form-grid">
+          <div>
+            <label for="pageRange">Khoảng trang (để trống = tất cả)</label>
+            <input type="text" id="pageRange" placeholder="vd: 1-5 hoặc 50-53">
+          </div>
+          <div>
+            <label for="mode">Chế độ xử lý</label>
+            <select id="mode">
+              <option value="auto">Tự động (PDF text / Scan tự dò bảng kẻ ô + VLM) — Khuyên dùng</option>
+              <option value="hybrid_grid_vlm">Ép chế độ Lai: Dò lưới ô kẻ (CV) + VLM đọc từng ô</option>
+              <option value="force_vlm">Ép VLM nguyên trang 1-shot (bỏ qua dò lưới)</option>
+            </select>
+          </div>
+          <div>
+            <label for="tableStrategy">Chiến lược dò bảng (PDF text)</label>
+            <select id="tableStrategy">
+              <option value="lines">Bảng có đường kẻ ô (lines)</option>
+              <option value="text">Bảng không kẻ ô / căn cột (text)</option>
+            </select>
+          </div>
+          <div>
+            <label for="vlmTableFormat">Định dạng bảng khi gọi VLM</label>
+            <select id="vlmTableFormat">
+              <option value="html_table">HTML &lt;table&gt; (giữ ô gộp rowspan/colspan)</option>
+              <option value="markdown">Markdown phẳng (| cột 1 | cột 2 |)</option>
+            </select>
+          </div>
+          <div>
+            <label for="dpi">Độ phân giải render / OCR (DPI)</label>
+            <select id="dpi">
+              <option value="150">150 DPI (nhanh)</option>
+              <option value="180" selected>180 DPI (cân bằng)</option>
+              <option value="240">240 DPI (bảng chữ nhỏ)</option>
+            </select>
+          </div>
+          <label class="checkbox-row" for="removeRedStamp">
+            <input type="checkbox" id="removeRedStamp" checked>
+            <span>Khử dấu mộc đỏ trước khi OCR</span>
+          </label>
+        </div>
+
+        <div class="btn-row">
+          <button class="primary" id="runBtn" disabled>Chạy kiểm thử OCR</button>
+          <span id="runStatus" style="font-size:12.5px;color:var(--muted)"></span>
+        </div>
+      </div>
+    </div>
+
+    <!-- VLM Endpoint Settings -->
+    <details class="vlm-box" id="vlmDetails">
+      <summary>
+        <span>3. Kết nối VLM OCR (dành cho trang Scan / lỗi font TCVN3-VNI hoặc ép chạy VLM)</span>
+        <span class="status-badge badge-neutral" id="vlmStatusBadge">Chưa cấu hình (chỉ bóc PDF text / DOCX)</span>
+      </summary>
+      <div class="vlm-inner">
+        <div class="btn-row" style="margin-top:0;margin-bottom:10px">
+          <span style="font-size:12px;color:var(--muted)">Preset nhanh:</span>
+          <button class="chip" type="button" data-preset="colab-qwen-awq">Colab vLLM (Qwen2.5-VL-7B-AWQ)</button>
+          <button class="chip" type="button" data-preset="colab-qwen-fp16">Colab vLLM (Qwen2.5-VL-7B gốc)</button>
+          <button class="chip" type="button" data-preset="colab-qwen-3b">Colab vLLM (Qwen2.5-VL-3B)</button>
+          <button class="chip" type="button" data-preset="colab-qwen3-2b">Colab vLLM (Qwen3-VL-2B)</button>
+          <button class="chip" type="button" data-preset="colab-paddle">Colab vLLM (PaddleOCR-VL-1.5 · 0.9B)</button>
+          <button class="chip" type="button" data-preset="ollama">Ollama Local</button>
+          <button class="chip" type="button" data-preset="clear">Xóa cấu hình</button>
+        </div>
+        <div class="vlm-row">
+          <div>
+            <label for="vlmBaseUrl">Base URL (OpenAI-compatible)</label>
+            <input type="text" id="vlmBaseUrl" placeholder="vd: https://xxxx.trycloudflare.com/v1">
+          </div>
+          <div>
+            <label for="vlmModel">Model ID</label>
+            <input type="text" id="vlmModel" placeholder="vd: PaddlePaddle/PaddleOCR-VL-1.5">
+          </div>
+          <div>
+            <label for="vlmApiKey">API Key (tùy chọn)</label>
+            <input type="password" id="vlmApiKey" placeholder="Để trống nếu local/Colab">
+          </div>
+          <button type="button" id="checkVlmBtn">Kiểm tra kết nối</button>
+        </div>
+        <div class="vlm-extra">
+          <div id="paddleTaskWrap" hidden>
+            <label for="paddleTask">Tác vụ PaddleOCR-VL (tự dùng khi Model là PaddleOCR-VL)</label>
+            <select id="paddleTask">
+              <option value="ocr">OCR: (Đọc văn bản &amp; bố cục chung)</option>
+              <option value="table">Table Recognition: (Chuyên bóc bảng biểu)</option>
+              <option value="formula">Formula Recognition: (Công thức toán)</option>
+              <option value="chart">Chart Recognition: (Biểu đồ)</option>
+              <option value="seal">Seal Recognition: (Đọc chữ trên con dấu · v1.5)</option>
+              <option value="spotting">Spotting: (Định vị + đọc chữ · v1.5)</option>
+            </select>
+          </div>
+          <div>
+            <label for="customPrompt">Prompt tùy chỉnh (để trống = tự chọn theo model)</label>
+            <input type="text" id="customPrompt" placeholder="vd: OCR: hoặc Table Recognition: hoặc lệnh tiếng Việt...">
+          </div>
+        </div>
+        <p id="vlmMsg" style="font-size:12px;color:var(--muted);margin-top:8px"></p>
+      </div>
+    </details>
+
+    <!-- Results area -->
+    <div id="resultsArea" hidden>
+      <div class="panel summary-bar">
+        <div class="stat-card"><b id="sTotal">0</b><span>Trang đã xử lý</span></div>
+        <div class="stat-card"><b id="sNative" style="color:var(--accent)">0</b><span>Text / Bảng gốc</span></div>
+        <div class="stat-card"><b id="sScan" style="color:var(--blue)">0</b><span>Scan / Lỗi font</span></div>
+        <div class="stat-card"><b id="sTables" style="color:var(--coral)">0</b><span>Bảng biểu bóc được</span></div>
+        <div class="stat-card"><b id="sWarns" style="color:var(--warn)">0</b><span>Cảnh báo QC</span></div>
+        <div class="btn-row" style="margin-top:0;justify-content:flex-end">
+          <button id="dlMdBtn">Tải .md</button>
+          <button id="dlJsonBtn">Tải .json</button>
+        </div>
+      </div>
+
+      <div class="page-nav" id="pageNav"></div>
+
+      <div class="split-view">
+        <!-- Left pane: Original / Overlay / Cleaned Image -->
+        <div class="pane">
+          <div class="pane-head">
+            <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
+              <strong id="leftTitle">Trang 1</strong>
+              <span class="status-badge badge-neutral" id="pageTypeBadge"></span>
+            </div>
+            <div style="display:flex;gap:5px;flex-wrap:wrap" id="imgToggles">
+              <button class="chip active" data-img="original">Gốc</button>
+              <button class="chip" data-img="overlay" id="btnOverlay">Khung dò bảng</button>
+              <button class="chip" data-img="cleaned" id="btnCleaned">Khử dấu đỏ</button>
+              <button class="chip" id="btnZoom">Phóng 150%</button>
+            </div>
+          </div>
+          <div class="img-stage">
+            <img id="pageImg" alt="Ảnh trang tài liệu">
+            <p id="noImgMsg" class="empty-hint" hidden>Tệp DOCX không có ảnh trang gốc — xem bảng trực tiếp ở khung bên phải.</p>
+          </div>
+        </div>
+
+        <!-- Right pane: Rendered Table / Raw Markdown-HTML / QC JSON -->
+        <div class="pane">
+          <div class="pane-head">
+            <div class="tabs">
+              <button class="tab-btn active" data-tab="rendered">Bảng &amp; Nội dung</button>
+              <button class="tab-btn" data-tab="raw">Mã Markdown / HTML</button>
+              <button class="tab-btn" data-tab="qc">Provenance &amp; QC</button>
+            </div>
+            <span id="metaTiming" style="font-size:11.5px;color:var(--muted);font-family:var(--font-mono)"></span>
+          </div>
+          <div class="pane-body">
+            <div class="warn-list" id="warnList"></div>
+            <div id="tabRendered" class="rendered"></div>
+            <div id="tabRaw" hidden>
+              <textarea id="rawEditor" class="code-edit" spellcheck="false"></textarea>
+            </div>
+            <div id="tabQc" hidden>
+              <pre id="qcJson" class="json-view"></pre>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    const $ = id => document.getElementById(id);
+    const STORAGE_KEY = "ctu_ocr_lab_vlm_v1";
+
+    let selectedFile = null;
+    let lastResult = null;
+    let currentPageIdx = 0;
+    let currentImgView = "original";
+    let zoomed = false;
+
+    function isPaddleModel(model) {
+      return (model || "").toLowerCase().includes("paddleocr-vl");
+    }
+    function syncPaddleUi() {
+      const wrap = $("paddleTaskWrap");
+      if (wrap) wrap.hidden = !isPaddleModel($("vlmModel").value.trim());
+    }
+    function syncPresetChips() {
+      const model = $("vlmModel").value.trim();
+      const url = $("vlmBaseUrl").value.trim();
+      document.querySelectorAll("[data-preset]").forEach(btn => {
+        const p = btn.dataset.preset;
+        const active =
+          (p === "colab-qwen-awq" && model === "Qwen/Qwen2.5-VL-7B-Instruct-AWQ") ||
+          (p === "colab-qwen-fp16" && model === "Qwen/Qwen2.5-VL-7B-Instruct") ||
+          (p === "colab-qwen-3b" && model === "Qwen/Qwen2.5-VL-3B-Instruct") ||
+          (p === "colab-qwen3-2b" && model === "Qwen/Qwen3-VL-2B-Instruct") ||
+          (p === "colab-paddle" && model === "PaddlePaddle/PaddleOCR-VL-1.5") ||
+          (p === "ollama" && url.includes("127.0.0.1:11434"));
+        btn.classList.toggle("active", active);
+      });
+    }
+
+    // Load saved VLM config
+    function loadVlmConfig() {
+      try {
+        const cfg = JSON.parse(localStorage.getItem(STORAGE_KEY) || "{}");
+        $("vlmBaseUrl").value = cfg.base_url || "";
+        $("vlmModel").value = cfg.model || "";
+        $("vlmApiKey").value = cfg.api_key || "";
+        $("paddleTask").value = cfg.paddle_task || "ocr";
+        $("customPrompt").value = cfg.custom_prompt || "";
+        syncPaddleUi();
+        syncPresetChips();
+        updateVlmBadge();
+      } catch {}
+    }
+    function saveVlmConfig() {
+      const cfg = {
+        base_url: $("vlmBaseUrl").value.trim(),
+        model: $("vlmModel").value.trim(),
+        api_key: $("vlmApiKey").value.trim(),
+        paddle_task: $("paddleTask").value,
+        custom_prompt: $("customPrompt").value.trim(),
+      };
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(cfg));
+      syncPaddleUi();
+      syncPresetChips();
+      updateVlmBadge();
+    }
+    function updateVlmBadge() {
+      const url = $("vlmBaseUrl").value.trim();
+      const model = $("vlmModel").value.trim();
+      const b = $("vlmStatusBadge");
+      if (!url) {
+        b.className = "status-badge badge-neutral";
+        b.textContent = "Chưa cấu hình (chỉ bóc PDF text / DOCX)";
+      } else {
+        const shortUrl = url.replace(/^https?:\/\//, "").slice(0, 28);
+        const shortModel = model ? model.split("/").pop().slice(0, 22) : "";
+        b.className = "status-badge badge-blue";
+        b.textContent = shortModel ? `${shortModel} · ${shortUrl}` : `Đã nhập: ${shortUrl}`;
+      }
+    }
+    ["vlmBaseUrl", "vlmModel", "vlmApiKey", "paddleTask", "customPrompt"].forEach(id =>
+      $(id).addEventListener("change", saveVlmConfig)
+    );
+    $("vlmModel").addEventListener("input", () => {
+      syncPaddleUi();
+      syncPresetChips();
+    });
+
+    const COLAB_PRESET_MODELS = {
+      "colab-qwen-awq": "Qwen/Qwen2.5-VL-7B-Instruct-AWQ",
+      "colab-qwen-fp16": "Qwen/Qwen2.5-VL-7B-Instruct",
+      "colab-qwen-3b": "Qwen/Qwen2.5-VL-3B-Instruct",
+      "colab-qwen3-2b": "Qwen/Qwen3-VL-2B-Instruct",
+      "colab-paddle": "PaddlePaddle/PaddleOCR-VL-1.5",
+    };
+
+    document.querySelectorAll("[data-preset]").forEach(btn => {
+      btn.addEventListener("click", () => {
+        const p = btn.dataset.preset;
+        if (p in COLAB_PRESET_MODELS) {
+          const curUrl = $("vlmBaseUrl").value.trim();
+          if (!curUrl || curUrl.includes("127.0.0.1:11434")) {
+            $("vlmBaseUrl").value = "https://YOUR-TUNNEL.trycloudflare.com/v1";
+          }
+          $("vlmModel").value = COLAB_PRESET_MODELS[p];
+          $("vlmApiKey").value = "";
+        } else if (p === "ollama") {
+          $("vlmBaseUrl").value = "http://127.0.0.1:11434/v1";
+          $("vlmModel").value = "qwen2.5vl:7b";
+          $("vlmApiKey").value = "";
+        } else {
+          $("vlmBaseUrl").value = "";
+          $("vlmModel").value = "";
+          $("vlmApiKey").value = "";
+          $("paddleTask").value = "ocr";
+          $("customPrompt").value = "";
+        }
+        saveVlmConfig();
+      });
+    });
+
+    $("checkVlmBtn").addEventListener("click", async () => {
+      saveVlmConfig();
+      const msg = $("vlmMsg");
+      msg.textContent = "Đang kiểm tra kết nối...";
+      try {
+        const resp = await fetch("/api/health-vlm", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            base_url: $("vlmBaseUrl").value.trim(),
+            api_key: $("vlmApiKey").value.trim(),
+          }),
+        });
+        const data = await resp.json();
+        const b = $("vlmStatusBadge");
+        if (data.ok) {
+          const curModel = $("vlmModel").value.trim();
+          if (data.models?.length && (!curModel || !data.models.includes(curModel))) {
+            $("vlmModel").value = data.models[0];
+          }
+          saveVlmConfig();
+          b.className = "status-badge badge-ok";
+          b.textContent = `Kết nối OK · ${data.latency_ms}ms`;
+          msg.textContent = `Sẵn sàng (${data.models?.join(", ") || "không rõ model list"}).`;
+        } else {
+          b.className = "status-badge badge-err";
+          b.textContent = "Lỗi kết nối";
+          msg.textContent = data.error || "Không kết nối được endpoint.";
+        }
+      } catch (err) {
+        msg.textContent = `Lỗi: ${err.message}`;
+      }
+    });
+
+    // Dropzone handling
+    const dz = $("dropzone");
+    const fi = $("fileInput");
+    dz.addEventListener("click", () => fi.click());
+    dz.addEventListener("keydown", e => { if (e.key === "Enter" || e.key === " ") fi.click(); });
+    ["dragenter", "dragover"].forEach(ev => dz.addEventListener(ev, e => { e.preventDefault(); dz.classList.add("drag"); }));
+    ["dragleave", "drop"].forEach(ev => dz.addEventListener(ev, e => { e.preventDefault(); dz.classList.remove("drag"); }));
+    dz.addEventListener("drop", e => {
+      const f = e.dataTransfer?.files?.[0];
+      if (f) setFile(f);
+    });
+    fi.addEventListener("change", () => { if (fi.files?.[0]) setFile(fi.files[0]); });
+
+    function setFile(f) {
+      selectedFile = f;
+      const pill = $("filePill");
+      pill.textContent = `${f.name} · ${(f.size / 1024 / 1024).toFixed(2)} MB`;
+      pill.hidden = false;
+      $("runBtn").disabled = false;
+      $("runStatus").textContent = "Sẵn sàng chạy kiểm thử.";
+    }
+
+    function fileToBase64(file) {
+      return new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result));
+        reader.onerror = reject;
+        reader.readAsDataURL(file);
+      });
+    }
+
+    $("runBtn").addEventListener("click", async () => {
+      if (!selectedFile) return;
+      const btn = $("runBtn");
+      btn.disabled = true;
+      btn.innerHTML = '<span class="spinner"></span>Đang xử lý...';
+      $("runStatus").textContent = "Đang phân loại trang & bóc tách bảng biểu...";
+      try {
+        const b64 = await fileToBase64(selectedFile);
+        const resp = await fetch("/api/process", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            filename: selectedFile.name,
+            data_base64: b64,
+            options: {
+              page_range: $("pageRange").value.trim(),
+              mode: $("mode").value,
+              table_strategy: $("tableStrategy").value,
+              dpi: Number($("dpi").value),
+              remove_red_stamp: $("removeRedStamp").checked,
+              vlm_table_format: $("vlmTableFormat").value,
+              vlm_base_url: $("vlmBaseUrl").value.trim(),
+              vlm_model: $("vlmModel").value.trim(),
+              vlm_api_key: $("vlmApiKey").value.trim(),
+              paddle_task: $("paddleTask").value,
+              custom_prompt: $("customPrompt").value.trim(),
+            },
+          }),
+        });
+        const data = await resp.json();
+        if (!resp.ok) throw new Error(data.error || `HTTP ${resp.status}`);
+        lastResult = data;
+        currentPageIdx = 0;
+        renderResults();
+        $("runStatus").textContent = `Xong ${data.processed_pages}/${data.total_pages_in_file} trang · ${data.summary.total_tables} bảng biểu.`;
+      } catch (err) {
+        $("runStatus").textContent = `Lỗi: ${err.message}`;
+      } finally {
+        btn.disabled = false;
+        btn.textContent = "Chạy kiểm thử OCR";
+      }
+    });
+
+    function pageTypeInfo(type) {
+      if (type === "NATIVE_TABLE") return { label: "TEXT + BẢNG", cls: "badge-ok", dot: "dot-green" };
+      if (type === "NATIVE_TEXT") return { label: "TEXT GỐC", cls: "badge-ok", dot: "dot-green" };
+      if (type === "LEGACY_FONT_OCR") return { label: "LỖI FONT CŨ", cls: "badge-warn", dot: "dot-orange" };
+      return { label: "SCAN / ẢNH", cls: "badge-blue", dot: "dot-blue" };
+    }
+
+    function renderResults() {
+      if (!lastResult) return;
+      $("resultsArea").hidden = false;
+      const s = lastResult.summary;
+      $("sTotal").textContent = lastResult.processed_pages;
+      $("sNative").textContent = s.native_text + s.native_table;
+      $("sScan").textContent = s.scanned_ocr + s.legacy_font_ocr;
+      $("sTables").textContent = s.total_tables;
+      $("sWarns").textContent = s.total_warnings;
+
+      const nav = $("pageNav");
+      nav.innerHTML = "";
+      lastResult.pages.forEach((p, idx) => {
+        const info = pageTypeInfo(p.page_type);
+        const btn = document.createElement("button");
+        btn.className = "page-pill" + (idx === currentPageIdx ? " active" : "");
+        const dotCls = p.warnings.some(w => w.level === "error") ? "dot-red" : info.dot;
+        btn.innerHTML = `<span class="dot ${dotCls}"></span>Trang ${p.page_number}${p.table_count ? ` · ${p.table_count} bảng` : ""}`;
+        btn.addEventListener("click", () => { currentPageIdx = idx; renderResults(); });
+        nav.appendChild(btn);
+      });
+
+      renderCurrentPage();
+    }
+
+    function renderCurrentPage() {
+      const p = lastResult.pages[currentPageIdx];
+      if (!p) return;
+      const info = pageTypeInfo(p.page_type);
+      $("leftTitle").textContent = `Trang ${p.page_number} / ${lastResult.total_pages_in_file}`;
+      const badge = $("pageTypeBadge");
+      badge.className = `status-badge ${info.cls}`;
+      badge.textContent = info.label;
+      $("metaTiming").textContent = `${p.ocr_method} · ${p.elapsed_ms}ms`;
+
+      $("btnOverlay").disabled = !p.overlay_image;
+      $("btnCleaned").disabled = !p.cleaned_image;
+      if (currentImgView === "overlay" && !p.overlay_image) currentImgView = "original";
+      if (currentImgView === "cleaned" && !p.cleaned_image) currentImgView = "original";
+
+      // Default to overlay if page has detected tables when switching pages? Keep user choice except fallback.
+      updateImageDisplay(p);
+
+      // Warnings
+      const wl = $("warnList");
+      wl.innerHTML = "";
+      p.warnings.forEach(w => {
+        const div = document.createElement("div");
+        div.className = `warn-item ${w.level}`;
+        div.textContent = w.message;
+        wl.appendChild(div);
+      });
+
+      $("tabRendered").innerHTML = p.rendered_html || '<p class="empty-hint">Chưa có nội dung.</p>';
+      $("rawEditor").value = p.markdown || "";
+      const qcCopy = {
+        provenance: p.provenance,
+        sha256: lastResult.sha256,
+        page_number: p.page_number,
+        page_type: p.page_type,
+        ocr_method: p.ocr_method,
+        ink_density: p.ink_density,
+        font_health: p.font_health,
+        table_count: p.table_count,
+        tables: p.tables,
+        vlm_meta: p.vlm_meta,
+        warnings: p.warnings,
+      };
+      $("qcJson").textContent = JSON.stringify(qcCopy, null, 2);
+    }
+
+    function updateImageDisplay(p) {
+      document.querySelectorAll("[data-img]").forEach(b => b.classList.toggle("active", b.dataset.img === currentImgView));
+      const img = $("pageImg");
+      const noMsg = $("noImgMsg");
+      let src = p.original_image;
+      if (currentImgView === "overlay" && p.overlay_image) src = p.overlay_image;
+      if (currentImgView === "cleaned" && p.cleaned_image) src = p.cleaned_image;
+      if (!src) {
+        img.hidden = true;
+        noMsg.hidden = false;
+      } else {
+        img.src = src;
+        img.hidden = false;
+        noMsg.hidden = true;
+        img.style.width = zoomed ? "150%" : "auto";
+        img.style.maxWidth = zoomed ? "none" : "100%";
+      }
+    }
+
+    document.querySelectorAll("[data-img]").forEach(btn => {
+      btn.addEventListener("click", () => {
+        if (!lastResult) return;
+        currentImgView = btn.dataset.img;
+        updateImageDisplay(lastResult.pages[currentPageIdx]);
+      });
+    });
+
+    $("btnZoom").addEventListener("click", () => {
+      zoomed = !zoomed;
+      $("btnZoom").classList.toggle("active", zoomed);
+      $("btnZoom").textContent = zoomed ? "Thu vừa khung" : "Phóng 150%";
+      if (lastResult) updateImageDisplay(lastResult.pages[currentPageIdx]);
+    });
+
+    document.querySelectorAll(".tab-btn").forEach(btn => {
+      btn.addEventListener("click", () => {
+        const t = btn.dataset.tab;
+        document.querySelectorAll(".tab-btn").forEach(b => b.classList.toggle("active", b === btn));
+        $("tabRendered").hidden = t !== "rendered";
+        $("tabRaw").hidden = t !== "raw";
+        $("tabQc").hidden = t !== "qc";
+      });
+    });
+
+    $("rawEditor").addEventListener("input", () => {
+      if (!lastResult) return;
+      lastResult.pages[currentPageIdx].markdown = $("rawEditor").value;
+    });
+
+    function downloadText(filename, content, mime) {
+      const blob = new Blob([content], { type: mime });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = filename;
+      a.click();
+      URL.revokeObjectURL(url);
+    }
+
+    $("dlMdBtn").addEventListener("click", () => {
+      if (!lastResult) return;
+      const md = lastResult.pages
+        .map(p => `<!-- page:${p.page_number} provenance:${p.provenance} method:${p.ocr_method} -->\n\n${p.markdown}`)
+        .join("\n\n---\n\n");
+      const base = lastResult.filename.replace(/\.[^.]+$/, "");
+      downloadText(`${base}.ocr.md`, md, "text/markdown;charset=utf-8");
+    });
+
+    $("dlJsonBtn").addEventListener("click", () => {
+      if (!lastResult) return;
+      const slim = {
+        filename: lastResult.filename,
+        sha256: lastResult.sha256,
+        total_pages_in_file: lastResult.total_pages_in_file,
+        summary: lastResult.summary,
+        pages: lastResult.pages.map(({ original_image, overlay_image, cleaned_image, rendered_html, ...rest }) => rest),
+      };
+      const base = lastResult.filename.replace(/\.[^.]+$/, "");
+      downloadText(`${base}.ocr.json`, JSON.stringify(slim, null, 2), "application/json;charset=utf-8");
+    });
+
+    loadVlmConfig();
+  </script>
+</body>
+</html>
