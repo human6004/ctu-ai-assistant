@@ -1,6 +1,7 @@
 import asyncio
 import json
 import logging
+import subprocess
 from collections.abc import AsyncIterator
 from dataclasses import replace
 from datetime import date, datetime
@@ -508,7 +509,10 @@ def source_image(request: Request, user: Owner, run_id: UUID, fragment_id: str) 
         data = files.read(request.app.state.source_root, row["pdf_hash"])
     except (ValueError, OSError) as exc:
         raise HTTPException(503, "Không đối chiếu được bản gốc.") from exc
-    image = pdf.parse(data, citation.source.page, row["bounds"])
+    try:
+        image = pdf.parse(data, citation.source.page, row["bounds"])
+    except (ValueError, OSError, subprocess.SubprocessError) as exc:
+        raise HTTPException(503, "Không mở được bản gốc.") from exc
     finish_history_read(request, user)
     return str(image)
 
@@ -517,16 +521,22 @@ def pdf_source(db: identity.DB, release: UUID, citation: public.Citation) -> Dic
     source = citation.source
     rows = db.execute(
         """
-            SELECT d.pdf_hash,d.boxes->(u.pos::int-1) AS bounds,
-                   first.content->'units'->(u.pos::int-1) AS original
+            SELECT d.pdf_hash,d.method,coalesce(r.layout->'boxes',d.boxes)->((u.item->>'key')::int) AS bounds,
+                   CASE WHEN coalesce(r.layout->'boxes',d.boxes) = d.boxes
+                        THEN first.content->'units'->((u.item->>'key')::int) END AS original
             FROM app.build_jobs j JOIN app.snapshot_revisions sr USING(snapshot_id)
             JOIN app.approvals a ON a.revision=sr.revision
             JOIN app.revisions r ON r.id=a.revision JOIN app.documents d ON d.id=r.document_id
             JOIN app.revisions first ON first.document_id=d.id AND first.sequence=1
-            CROSS JOIN LATERAL jsonb_array_elements(a.record->'units') WITH ORDINALITY u(item,pos)
+            CROSS JOIN LATERAL jsonb_array_elements(a.record->'units') u(item)
             WHERE j.release_id=%s AND a.record->>'source_hash'=%s
               AND (u.item->>'page')::int=%s AND (u.item->>'offset')::int=%s
-              AND u.item->>'text'=%s AND a.record->>'number'=%s""",
+              AND u.item->>'text'=%s AND coalesce((
+                  SELECT owner.record->>'number' FROM app.snapshot_revisions other
+                  JOIN app.approvals owner ON owner.revision=other.revision
+                  WHERE other.snapshot_id=j.snapshot_id
+                    AND owner.record->>'key'=u.item->'amends'->>'document'
+              ), a.record->>'number')=%s""",
         (
             release,
             source.sha256,
@@ -554,6 +564,7 @@ def read_originals(
                 row = pdf_source(db, release, citation)
                 if (
                     not row
+                    or row["method"] != "pdf"
                     or not row["original"]
                     or row["original"]["page"] != citation.source.page
                 ):

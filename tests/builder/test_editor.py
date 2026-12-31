@@ -1,9 +1,11 @@
+import base64
 import json
 from hashlib import sha256
 from pathlib import Path
-from uuid import UUID
+from uuid import UUID, uuid4
 
 import psycopg
+import pytest
 from fakes.models import Embeddings
 from fastapi.testclient import TestClient
 from fixtures.builder import ask_with_history, graph_stack, login, make_client, worker_dsn
@@ -11,15 +13,6 @@ from psycopg.types.json import Jsonb
 
 from ctu_assistant import files, worker
 from ctu_assistant.builder import plan, verify, writer
-
-
-def test_manifest_and_schema(tmp_path: Path) -> None:
-    graph = plan.GraphPlan()
-    doc = graph.node("LegalDocument", "1", 1, title="Cũ")
-    baseline = {"active_release": "old", "manifest_hash": graph.manifest(tmp_path)}
-    graph.nodes[doc]["props"]["title"] = "Mới"
-    assert verify.diff(tmp_path, graph, baseline)["changed_nodes"] == [doc]
-    assert "HAS_CONDITION" not in writer.SCHEMA["relationships"]
 
 
 def test_editor(owner: str, web: TestClient, tmp_path: Path) -> None:
@@ -43,8 +36,9 @@ def test_editor(owner: str, web: TestClient, tmp_path: Path) -> None:
     )
     pdf = Path("tests/fixtures/text.pdf").read_bytes()
     result = web.post("knowledge/upload", content=pdf, headers={"content-type": "application/pdf"})
-    assert result.status_code == 200, result.text
-    doc = result.json()
+    assert result.status_code == 202, result.text
+    assert worker.import_once(worker_dsn(owner), tmp_path)
+    doc = web.get("knowledge/documents/" + result.json()["id"]).json()
     url = "knowledge/documents/" + doc["id"]
     assert (
         web.post(
@@ -52,6 +46,58 @@ def test_editor(owner: str, web: TestClient, tmp_path: Path) -> None:
         ).status_code
         == 409
     )
+    package = web.get(url + "/export", params={"revision": doc["revision"]}).json()
+    assert package["sha256"] == sha256(pdf).hexdigest()
+    package["sha256"] = "0" * 64
+    assert (
+        web.post(
+            "knowledge/upload",
+            content=json.dumps(package).encode(),
+            headers={"content-type": "application/octet-stream"},
+        ).status_code
+        == 422
+    )
+    source = pdf + b"\n"
+    package.update(source=base64.b64encode(source).decode(), sha256=sha256(source).hexdigest())
+    headers = {"content-type": "application/octet-stream"}
+    bad = web.post("knowledge/upload", content=b"%PDF-bad", headers=headers).json()["id"]
+    package["content"]["units"][0]["page"] = 2
+    wrong = web.post("knowledge/upload", content=json.dumps(package).encode(), headers=headers)
+    assert wrong.status_code == 202
+    assert worker.import_once(worker_dsn(owner), tmp_path)
+    assert worker.import_once(worker_dsn(owner), tmp_path)
+    failed = web.get("knowledge").json()["imports"]
+    assert len(failed) == 2 and all(f["state"] == "failed" for f in failed)
+    package["content"]["units"][0]["page"] = 1
+    second = web.post("knowledge/upload", content=json.dumps(package).encode(), headers=headers)
+    assert second.status_code == 202 and second.json()["id"] == wrong.json()["id"]
+    assert worker.import_once(worker_dsn(owner), tmp_path)
+    assert web.get("knowledge").json()["imports"][0]["state"] == "failed"
+    assert web.post(f"knowledge/imports/{bad}/retry").status_code == 200
+    assert web.post(f"knowledge/imports/{bad}/retry").status_code == 409
+    assert worker.import_once(worker_dsn(owner), tmp_path)
+    url2 = "knowledge/documents/" + second.json()["id"]
+    imported = web.get(url2).json()
+    assert imported["content"] == package["content"] and not imported["approved"]
+    package["content"]["title"] = "Nhập lại"
+    package["content"]["units"][0]["text"] = "Thời hạn mới là 15 ngày."
+    reimport = web.post(
+        "knowledge/upload",
+        params={"revision": imported["revision"]},
+        content=json.dumps(package).encode(),
+        headers=headers,
+    )
+    assert reimport.status_code == 202 and reimport.json()["sequence"] == 2
+    assert (
+        web.post(
+            "knowledge/upload",
+            params={"revision": imported["revision"]},
+            content=json.dumps(package).encode(),
+            headers=headers,
+        ).status_code
+        == 409
+    )
+    imported = reimport.json()
     assert web.post("knowledge/prepare", json={}).status_code == 409
     body = doc["content"]
     assert body["units"][0]["text"].startswith("Article")
@@ -80,16 +126,80 @@ def test_editor(owner: str, web: TestClient, tmp_path: Path) -> None:
     body["title"] = "Nháp chưa đối chiếu"
     draft = web.post(url, json={"revision": revision, "content": body}).json()
     assert not draft["approved"] and draft["sequence"] == 3
+    amended = imported["content"]
+    amended.update(
+        number="2/CTU",
+        issuer="CTU",
+        title="Sửa đổi",
+        issued="2022-01-01",
+        effective_from="2022-01-01",
+        relations=[
+            {
+                "source": 0,
+                "target": doc["id"],
+                "target_revision": revision,
+                "target_unit": 0,
+                "label": "Sửa đổi",
+                "replaces_text": True,
+            }
+        ],
+    )
+    for confirmed in (False, True):
+        amended["relations"][0]["confirmed"] = confirmed
+        imported = web.post(
+            url2, json={"revision": imported["revision"], "content": amended}
+        ).json()
+        review = web.post(
+            url2 + "/approve", json={"revision": imported["revision"], "public": True}
+        )
+        assert review.status_code == (200 if confirmed else 422), review.text
     assert web.post("knowledge/prepare", json={}).status_code == 202
     with psycopg.connect(owner) as db:
         row = db.execute("SELECT snapshot_hash FROM app.build_jobs").fetchone()
         assert row
         data = files.read(tmp_path, row[0])
-        assert json.loads(data)[0]["title"] == "Quy định"
-        assert worker.manual(data, "manual-v1")
+        from ctu_assistant.builder.intake import Document
+
+        snapshot = worker.manual(data, "manual-v1")
+        documents = {n: Document.model_validate(d) for n, d in enumerate(snapshot)}
+        assert {d.title for d in documents.values()} == {"Quy định", "Sửa đổi"}
+        graph = plan.build(tmp_path, documents)
+        assert not graph.pending
+        assert graph.nodes[graph.versions[doc["id"], "0"]]["props"]["effective_to"] == "2022-01-01"
+        assert (
+            graph.nodes[graph.versions[imported["id"], "0"]]["props"]["text"]
+            == "Thời hạn mới là 15 ngày."
+        )
     assert web.post("knowledge/prepare", json={}).status_code == 409
     assert len(web.get(url).json()["history"]) == 3
     assert web.get(url, params={"revision": revision}).json()["content"]["title"] == "Quy định"
+
+    # A later correction must not silently retarget an already reviewed amendment.
+    body["units"][0]["text"] = "Nội dung đích đã đổi."
+    assert web.post(url, json={"revision": draft["revision"], "content": body}).status_code == 422
+    assert web.post(
+        url,
+        json={"revision": draft["revision"], "pages": [body["units"][0]["text"]], "analyze": True},
+    ).is_success
+    assert worker.import_once(worker_dsn(owner), tmp_path)
+    changed = web.post(
+        url, json={"revision": web.get(url).json()["revision"], "content": body}
+    ).json()
+    assert (
+        web.post(
+            url + "/approve", json={"revision": changed["revision"], "public": True}
+        ).status_code
+        == 200
+    )
+    conflict = web.post("knowledge/prepare", json={})
+    assert conflict.status_code == 409 and "2/CTU" in conflict.text, conflict.text
+    assert web.post(
+        url, json={"revision": changed["revision"], "pages": ["## Sửa tiếp"]}
+    ).is_success
+    release = web.get("knowledge").json()["jobs"][0]["release_id"]
+    for path in ("knowledge/prepare", f"releases/{release}/approve"):
+        blocked = web.post(path, json={})
+        assert blocked.status_code == 409 and "Markdown" in blocked.text, blocked.text
 
 
 def test_exact_pdf_and_old_source_after_update(tmp_path: Path) -> None:
@@ -113,6 +223,8 @@ def test_exact_pdf_and_old_source_after_update(tmp_path: Path) -> None:
             "knowledge/upload", content=pdf, headers={"content-type": "application/pdf"}
         ).json()
         url = "knowledge/documents/" + doc["id"]
+        assert worker.import_once(worker_dsn(owner), tmp_path)
+        doc = web.get(url).json()
         body = doc["content"]
         body.update(
             number="01/2026/QĐ-ĐHCT",
@@ -123,6 +235,11 @@ def test_exact_pdf_and_old_source_after_update(tmp_path: Path) -> None:
         )
         dsn = worker_dsn(owner)
         for text in (edited, original):
+            assert web.post(
+                url, json={"revision": doc["revision"], "pages": [text], "analyze": True}
+            ).is_success
+            assert worker.import_once(dsn, tmp_path)
+            doc = web.get(url).json()
             body["units"][0].update(location="Điều 1", text=text)
             doc = web.post(url, json={"revision": doc["revision"], "content": body}).json()
             assert (
@@ -168,29 +285,59 @@ def test_exact_pdf_and_old_source_after_update(tmp_path: Path) -> None:
         assert "Nguyên văn PDF" not in fallback[-1]["text"]
 
 
-def test_printed_metadata_is_a_suggestion_not_an_effective_date() -> None:
-    from ctu_assistant.backend.knowledge import extracted_content
+def test_document_draft_preserves_blocks_and_checks_model_references() -> None:
+    from ctu_assistant.ingestion import Suggestion, assemble
 
-    content = extracted_content(
-        [
-            {
-                "text": "Số: 12/QĐ-CTU   Cần Thơ, ngày 05 tháng 02 năm 2025\nQUYẾT ĐỊNH\nVề việc tổ chức hội nghị",
-                "page": 1,
-                "location": "Trang 1",
-            }
-        ]
+    target = uuid4()
+    text = [
+        "Số: 12/QĐ-CTU   Cần Thơ, ngày 05 tháng 02 năm 2025",
+        "QUYẾT ĐỊNH",
+        "Về việc tổ chức hội nghị",
+        "Điều 1. Sửa đổi Điều 5 của 1/QĐ-CTU",
+        "Giữ nguyên hàng này.",
+        "Phụ lục I. Lịch",
+    ]
+    blocks = [
+        {"page": 1 if i < 5 else 2, "text": t, "bounds": [0, i / 10, 1, (i + 1) / 10]}
+        for i, t in enumerate(text)
+    ]
+    proposal = Suggestion.model_validate(
+        {
+            "number": "12/QĐ-CTU",
+            "category": text[1],
+            "title": text[2],
+            "issuer": "Bịa",
+            "issued": "2025-02-05",
+            "effective_from": "2027-02-05",
+            "headings": [{"source": 3, "location": "Điều 1"}, {"source": -1, "location": "Điều 9"}],
+            "relations": [
+                {"source": 3, "label": "Sửa đổi", "location": "Điều 5", "number": "1/QĐ-CTU"},
+                {"source": 0, "label": "Căn cứ", "location": "", "number": "99"},
+            ],
+        }
     )
-    assert content.number == "12/QĐ-CTU"
-    assert str(content.issued) == "2025-02-05"
-    assert content.title == "Về việc tổ chức hội nghị"
-    assert content.effective_from is None
+    targets = [
+        {"document_id": target, "number": "1/QĐ-CTU", "units": [{"key": "2", "location": "Điều 5"}]}
+    ]
+    draft, boxes, check = assemble(blocks, [(0, 5, proposal)], targets)
+    assert check and not draft.issuer and draft.effective_from is None
+    assert draft.number == "12/QĐ-CTU" and str(draft.issued) == "2025-02-05"
+    assert draft.title == text[2] and draft.category == text[1]
+    assert "\n".join(u.text for u in draft.units) == "\n".join(text)
+    assert [u.location for u in draft.units] == ["Trang 1", "Điều 1", "Trang 2"]
+    assert boxes[1] == [0, 0.3, 1, 0.5] and draft.units[-1].page == 2
+    (link,) = draft.relations
+    assert (link.source, link.target, link.target_unit) == (1, target, 2)
+    assert not link.confirmed and not link.replaces_text
+    raw, regions, _ = assemble(blocks, [], [])
+    assert not raw.number and not raw.relations
+    assert [u.text for u in raw.units] == text and regions == [b["bounds"] for b in blocks]
 
 
 def test_reviewed_document_links_keep_source_and_explicit_period(tmp_path: Path) -> None:
-    from uuid import uuid4
-
-    from ctu_assistant.backend.knowledge import Content, record
+    from ctu_assistant.backend.knowledge import record
     from ctu_assistant.builder.intake import Document
+    from ctu_assistant.ingestion import Content
 
     ids = [uuid4() for _ in range(3)]
     records = []
@@ -202,16 +349,27 @@ def test_reviewed_document_links_keep_source_and_explicit_period(tmp_path: Path)
                 "issuer": "CTU",
                 "issued": "2024-01-01",
                 "effective_from": f"202{4 + i}-01-01",
-                "units": [{"location": "Điều 1", "page": 1, "text": f"Nội dung {i}"}],
+                "units": [
+                    {"location": "Điều 1", "page": 1, "text": f"Nội dung {i}"},
+                    {"location": "Điều 2", "page": 1, "text": "Chưa đủ căn cứ", "held": True},
+                    {"location": "Khoản 1", "page": 1, "text": "Mục phụ thuộc"},
+                ],
                 "relations": []
                 if i != 1
                 else [
-                    {"source": 0, "label": "Thay thế", "target": ids[0]},
-                    {"source": 0, "label": "Ban hành kèm theo", "target": ids[2]},
+                    {"confirmed": True, "source": 0, "label": "Thay thế", "target": ids[0]},
+                    {
+                        "confirmed": True,
+                        "source": 0,
+                        "label": "Ban hành kèm theo",
+                        "target": ids[2],
+                    },
                 ],
             }
         )
         records.append(record(tmp_path, key, content))
+        assert len(records[-1]["units"]) == 1
+        assert files.read(tmp_path, records[-1]["source_hash"]).decode().strip() == f"Nội dung {i}"
     raw = worker.manual(json.dumps(records).encode(), "manual-v1")
     graph = plan.build(tmp_path, {i: Document.model_validate(r) for i, r in enumerate(raw)})
     assert not graph.pending
@@ -223,4 +381,106 @@ def test_reviewed_document_links_keep_source_and_explicit_period(tmp_path: Path)
         "REPLACE",
         "DOCUMENT",
         "2025-01-01",
+    )
+
+    assert "HAS_CONDITION" not in writer.SCHEMA["relationships"]
+    baseline = {"active_release": "old", "manifest_hash": graph.manifest(tmp_path)}
+    doc = next(key for key, n in graph.nodes.items() if n["label"] == "LegalDocument")
+    graph.nodes[doc]["props"]["title"] = "Mới"
+    assert verify.diff(tmp_path, graph, baseline)["changed_nodes"] == [doc]
+
+
+def test_markdown_round_trip_and_reanalysis(
+    owner: str, web: TestClient, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from ctu_assistant import ingestion, pdf
+
+    web.app.state.source_root = tmp_path  # type: ignore[attr-defined]
+    with psycopg.connect(owner) as db:
+        db.execute(
+            "INSERT INTO app.build_settings(version) VALUES ('manual-v1') ON CONFLICT DO NOTHING"
+        )
+    login(web, "ADMIN")
+    data = Path("tests/fixtures/text.pdf").read_bytes() + b"\n% markdown"
+    snippet = "<script>bad()</script> ![x](https://example.org) [x](javascript:bad)"
+    html = web.post("knowledge/documents/preview", json=snippet).json()
+    assert "&lt;script&gt;" in html and "<img" not in html and "href=" not in html
+    assert ingestion.plain("1. **Một**\n2. [Hai](https://example.org)") == "1. Một\n2. Hai"
+    word = "Đối tượng\tSố ngày\nCán bộ\t15"
+    assert ingestion.plain(ingestion.literal(word)) == word
+    with pytest.raises(ValueError):
+        ingestion.plain("| A | B |\n|---|---|\n| 1 | 2 | 3 |")
+    headers = {"content-type": "application/octet-stream"}
+    job = web.post("knowledge/upload?auto=false", content=data, headers=headers).json()
+    dsn = worker_dsn(owner)
+    assert worker.import_once(dsn, tmp_path)
+    url = "knowledge/documents/" + job["id"]
+    first = web.get(url).json()
+    assert first["blocks"][0]["markdown"].startswith("Article")
+    raw = data + b"\n% external"
+    package = {
+        "source": base64.b64encode(raw).decode(),
+        "sha256": sha256(raw).hexdigest(),
+        "markdown": "# Bản ngoài\n\n**Nội dung**",
+    }
+    outside = web.post(
+        "knowledge/upload?auto=false", content=json.dumps(package).encode(), headers=headers
+    )
+    assert worker.import_once(dsn, tmp_path)
+    external = web.get("knowledge/documents/" + outside.json()["id"]).json()
+    assert external["method"] == "markdown" and external["stale"]
+    assert external["content"]["units"][1]["text"] == "Nội dung"
+    md = "## Điều 5. **Đúng**\n\n| Mục | Ngày |\n|---|---|\n| A | 10 |"
+    draft = web.post(url, json={"revision": first["revision"], "pages": [md]}).json()
+    assert draft["stale"] and draft["boxes"][0] == [0, 0, 1, 1]
+    assert (
+        web.post(url + "/approve", json={"revision": draft["revision"], "public": True}).status_code
+        == 409
+    )
+    assert (
+        web.post(
+            url, json={"revision": first["revision"], "pages": [md], "analyze": True}
+        ).status_code
+        == 409
+    )
+    queued = web.post(url, json={"revision": draft["revision"], "pages": [md], "analyze": True})
+    assert queued.is_success and queued.json()["revision"] == draft["revision"]
+    assert web.post(url, json={"revision": draft["revision"], "pages": [md]}).status_code == 409
+
+    async def suggest(model: object, pairs: list[tuple[int, str]]) -> ingestion.Suggestion:
+        assert pairs == [(b["id"], b["markdown"]) for b in draft["blocks"]]
+        return ingestion.Suggestion.model_validate(
+            {"headings": [{"source": pairs[0][0], "location": "Điều 5"}], "relations": []}
+        )
+
+    monkeypatch.setattr(ingestion, "suggest", suggest)
+    monkeypatch.setenv("DOCUMENT_LLM_BASE_URL", "http://localhost:11434/v1")
+    monkeypatch.setenv("DOCUMENT_LLM_MODEL", "local")
+    monkeypatch.setenv("DOCUMENT_LLM_ACCESS", "trusted@http://localhost:11434/v1")
+    monkeypatch.setattr(pdf, "parse", lambda *a, **kw: (_ for _ in ()).throw(AssertionError()))
+    assert worker.import_once(dsn, tmp_path)
+    result = web.get(url).json()
+    assert not result["stale"] and result["revision"] != draft["revision"]
+    (unit,) = result["content"]["units"]
+    assert unit["location"] == "Điều 5" and unit["text"] == "Điều 5. Đúng\nMục\tNgày\nA\t10"
+    assert web.get(url, params={"revision": first["revision"]}).json()["boxes"] == first["boxes"]
+    assert result["blocks"][0]["id"] != first["blocks"][0]["id"]
+    assert (
+        web.post(url, json={"revision": result["revision"], "pages": ["invalid\x00"]}).status_code
+        == 422
+    )
+
+    async def timeout(*args: object) -> None:
+        raise TimeoutError
+
+    monkeypatch.setattr(ingestion, "suggest", timeout)
+    assert web.post(
+        url, json={"revision": result["revision"], "pages": [md], "analyze": True}
+    ).is_success
+    assert worker.import_once(dsn, tmp_path)
+    failed = web.get(url).json()
+    assert failed["note"] and failed["blocks"] == result["blocks"]
+    assert (
+        not failed["content"]["relations"]
+        and failed["content"]["units"][0]["location"] == "Trang 1"
     )

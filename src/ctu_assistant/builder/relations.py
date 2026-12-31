@@ -248,6 +248,9 @@ def map_relations(
                         ):
                             props["effective_to"] = day
                             plan.link(event, "TERMINATES", vid)
+                elif version and effect in ("AMEND", "SUPPLEMENT") and rel.content_verified:
+                    # Both source clauses were reviewed separately. No consolidated text.
+                    continue
                 elif version and effect in ("AMEND", "SUPPLEMENT", "REPLACE", "REPEAL", "CORRECT"):
                     plan.pending.append(
                         {

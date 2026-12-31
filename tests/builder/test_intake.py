@@ -15,6 +15,7 @@ import psycopg
 import pytest
 from fastapi.testclient import TestClient
 from fixtures.builder import SOURCE, login, prepare, record, worker_dsn
+from fixtures.intake import decode
 
 from ctu_assistant.worker import run_once
 
@@ -117,6 +118,7 @@ def run_snapshot(
     records: Sequence[object] | bytes,
     *,
     corrupt: bool = False,
+    separate_process: bool = False,
 ) -> dict[str, Any]:
     login(web, "LEGAL_OFFICER")
     with TemporaryDirectory(dir=tmp_path) as directory:
@@ -135,14 +137,17 @@ def run_snapshot(
         assert job["state"] == "Draft"
         with psycopg.connect(owner) as db:
             db.execute("UPDATE app.build_settings SET version='v2'")
-        subprocess.run(
-            [sys.executable, "tests/fixtures/intake.py", directory],
-            input=worker_dsn(owner),
-            env={"PYTHONPATH": "src", "SYSTEMROOT": os.environ.get("SYSTEMROOT", "")},
-            text=True,
-            check=True,
-            timeout=20,
-        )
+        if separate_process:
+            subprocess.run(
+                [sys.executable, "tests/fixtures/intake.py", directory],
+                input=worker_dsn(owner),
+                env={"PYTHONPATH": "src", "SYSTEMROOT": os.environ.get("SYSTEMROOT", "")},
+                text=True,
+                check=True,
+                timeout=20,
+            )
+        else:
+            assert run_once(worker_dsn(owner), root, decode)
         assert {p.name: p.read_bytes() for p in root.iterdir()} == files
         with psycopg.connect(owner) as db:
             assert db.execute(
@@ -154,7 +159,9 @@ def run_snapshot(
 
 
 def test_worker_validates_immutable_input(owner: str, web: TestClient, tmp_path: Path) -> None:
-    job = run_snapshot(owner, web, tmp_path, [record(), {**record(2), "references": ["D1"]}])
+    job = run_snapshot(
+        owner, web, tmp_path, [record(), {**record(2), "references": ["D1"]}], separate_process=True
+    )
     assert job["state"] == "Validated"
     assert job["report"] == {
         "accepted": [1, 2],
@@ -169,29 +176,21 @@ def test_report_locates_errors_without_changing_source_or_active(
 ) -> None:
     missing = record()
     del missing["issuer"]
-    broken = {**record(2), "references": ["D4"]}
+    broken = {**record(2), "references": ["D5"]}
     reverse = {**record(3), "effective_to": "2026-01-01"}
-    job = run_snapshot(owner, web, tmp_path, [missing, broken, reverse])
+    numeric = {**record(4), "issued": "0", "effective_from": 0, "effective_to": 86400}
+    job = run_snapshot(owner, web, tmp_path, [record(6), None, missing, broken, reverse, numeric])
     assert job["state"] == "Failed"
     assert job["report"]["errors"] == [
-        {"record": 1, "code": "missing", "field": "issuer"},
-        {"record": 2, "code": "broken_reference", "field": "references"},
-        {"record": 3, "code": "reversed_period", "field": "effective_to"},
+        {"record": 2, "field": "record", "code": "invalid"},
+        {"record": 3, "code": "missing", "field": "issuer"},
+        {"record": 4, "code": "broken_reference", "field": "references"},
+        {"record": 5, "code": "reversed_period", "field": "effective_to"},
+        {"record": 6, "field": "issued", "code": "invalid"},
+        {"record": 6, "field": "effective_from", "code": "invalid"},
+        {"record": 6, "field": "effective_to", "code": "invalid"},
     ]
     assert not job["report"]["accepted"]
-
-
-def test_numeric_dates_cannot_silently_become_legal_dates(
-    owner: str, web: TestClient, tmp_path: Path
-) -> None:
-    document = {**record(), "issued": "0", "effective_from": 0, "effective_to": 86400}
-    job = run_snapshot(owner, web, tmp_path, [document])
-    assert job["state"] == "Failed"
-    assert job["report"]["errors"] == [
-        {"record": 1, "field": "issued", "code": "invalid"},
-        {"record": 1, "field": "effective_from", "code": "invalid"},
-        {"record": 1, "field": "effective_to", "code": "invalid"},
-    ]
 
 
 def test_corrupt_source_is_not_accepted(owner: str, web: TestClient, tmp_path: Path) -> None:
@@ -211,7 +210,8 @@ def test_rights_are_checked_before_content_and_only_public_metadata_survives(
     del undeclared["distribution"]
     # The reference exists in the source. Only admitted positions may be used downstream.
     allowed = {**record(), "references": ["D3"]}
-    job = run_snapshot(owner, web, tmp_path, [allowed, restricted, hidden, undeclared])
+    malformed = {**record(5), "distribution": "restricted", "title": "invalid\0title"}
+    job = run_snapshot(owner, web, tmp_path, [allowed, restricted, hidden, undeclared, malformed])
     assert job["state"] == "Validated"
     assert job["report"] == {
         "accepted": [1],
@@ -225,6 +225,7 @@ def test_rights_are_checked_before_content_and_only_public_metadata_survives(
             },
             {"record": 3, "reason": "unknown", "metadata": None},
             {"record": 4, "reason": "unknown", "metadata": None},
+            {"record": 5, "reason": "restricted", "metadata": None},
         ],
     }
     with psycopg.connect(owner) as db:
@@ -290,28 +291,6 @@ def test_failed_audit_does_not_leave_a_job(owner: str, web: TestClient) -> None:
         finally:
             db.execute("ALTER TABLE app.audit_log DROP CONSTRAINT reject_build")
     assert web.post(JOBS, json=body).status_code == 202
-
-
-def test_malformed_public_metadata_cannot_block_the_job(
-    owner: str, web: TestClient, tmp_path: Path
-) -> None:
-    restricted = {**record(2), "distribution": "restricted", "title": "invalid\u0000title"}
-    job = run_snapshot(owner, web, tmp_path, [record(), restricted])
-    assert job["state"] == "Validated"
-    assert job["report"]["excluded"] == [{"record": 2, "reason": "restricted", "metadata": None}]
-
-
-def test_invalid_record_does_not_hide_other_errors(
-    owner: str, web: TestClient, tmp_path: Path
-) -> None:
-    missing = record(3)
-    del missing["issuer"]
-    job = run_snapshot(owner, web, tmp_path, [record(), None, missing])
-    assert job["state"] == "Failed"
-    assert job["report"]["errors"] == [
-        {"record": 2, "field": "record", "code": "invalid"},
-        {"record": 3, "field": "issuer", "code": "missing"},
-    ]
 
 
 def test_first_job_needs_no_fictitious_release(owner: str, web: TestClient) -> None:

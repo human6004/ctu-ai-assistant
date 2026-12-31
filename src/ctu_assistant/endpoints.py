@@ -113,7 +113,7 @@ class Chat(Endpoint):
     async def structured(
         self, task: str, messages: Sequence[ChatMessage], schema: dict[str, Any], *, max_tokens: int
     ) -> object:
-        if task != "verifier":
+        if task not in ("verifier", "document"):
             raise ValueError("Unsupported task")
         result = await self.complete(
             [m.model_dump() for m in messages],

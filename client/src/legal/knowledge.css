@@ -25,7 +25,7 @@
 .kg-row {border-top:1px solid var(--divider);padding:16px 6px;line-height:1.5}
 .kg-row:hover {background:var(--canvas)}
 .kg-row b {font-size:var(--text-small);font-weight:500;border-radius:8px;padding:6px 9px;background:var(--blue-soft)}
-.kg-columns {display:grid;grid-template-columns:1.1fr 1fr;gap:18px;align-items:start}
+.kg-columns {display:grid;grid-template-columns:1fr 1fr;gap:18px;align-items:start}
 .kg-columns .shell-card {width:100%;min-width:0;padding:18px}
 .kg-page {position:sticky;top:0}
 .kg-scroll {margin-top:15px;overflow:auto;max-height:67vh;border:1px solid var(--divider)}
@@ -38,7 +38,7 @@
 .kg-edit fieldset {border:0;padding:0;margin:16px 0 0;gap:18px}
 .kg-edit label {font-size:var(--text-small);gap:6px;line-height:1.55}
 .kg-fields,.kg-link {grid-template-columns:repeat(2,minmax(0,1fr))}
-.kg-fields label:nth-child(3) {grid-column:1/-1}
+.kg-link > :is(p,small,label,select[aria-label="Văn bản đích"]),.kg-fields label:nth-child(4) {grid-column:1/-1}
 .kg-check input {width:20px;height:20px;flex:none}
 .kg-changes {background:var(--surface);padding:16px;overflow-wrap:anywhere}
 .kg-changes del {color:var(--error)}
@@ -47,7 +47,38 @@
 .kg summary {cursor:pointer;color:var(--blue-strong);padding:8px 0}
 .kg-job .kg-tools {margin-bottom:14px}
 .kg-job button {margin-top:12px}
-@media(max-width:1050px) {
+.kg-package {position:relative}
+.kg-package .kg-tools {position:absolute;background:var(--surface);z-index:3;border:1px solid var(--line);padding:12px;border-radius:12px;width:max-content;right:0}
+.kg-tabs {display:flex;gap:4px;padding:4px;border-radius:12px;background:var(--canvas);margin-bottom:16px}
+.kg-tabs button {flex:1;white-space:nowrap;color:var(--secondary);font:inherit;font-weight:500;font-size:var(--text-small);padding:10px 6px;border-radius:9px;border:0;background:transparent;cursor:pointer}
+.kg-tabs button[aria-pressed=true] {background:var(--blue-soft);color:var(--blue-strong)}
+.kg-tabs button:disabled {opacity:.55;cursor:not-allowed}
+.kg .kg-markdown,.kg-preview {height:clamp(285px,48vh,650px);padding:16px;line-height:1.7;overflow:auto;font-size:15px}
+.kg .kg-markdown {display:block;resize:vertical}
+.kg-preview,.kg-quote {overflow-wrap:anywhere}
+.kg-preview :first-child {margin-top:0}
+.kg-preview :is(h1,h2,h3) {font-size:1.16em;line-height:1.5;margin-bottom:8px}
+.kg-preview table {border-collapse:collapse;width:100%}
+.kg-preview th,.kg-preview td {border:1px solid var(--line);padding:8px;text-align:left}
+.kg-preview th,.kg-quote {background:var(--canvas)}
+.kg .kg-quote {white-space:pre-wrap;margin:0;padding:12px;border-radius:10px;color:var(--ink);max-height:28vh;overflow:auto}
+.kg-edit > small {margin:10px 0;line-height:1.5}
+.kg-edit > small.kg-warning {padding:8px 10px;color:var(--warning-ink)}
+.kg .kg-queue {margin:20px 0 10px}
+.kg .kg-markdown:focus-visible {outline:2px solid var(--ctu-blue);outline-offset:1px}
+.kg-preview p {margin:0 0 8px;white-space:pre-wrap}
+.kg .kg-fields label:nth-child(3) {grid-column:1/-1}
+.kg .kg-fields label:nth-child(1),.kg .kg-fields label:nth-child(2) {grid-column:span 1}
+.kg .kg-markdown {line-height:1.5}
+.kg-edit > .kg-tools button {padding-inline:12px}
+@media(max-width:1300px) {
+  .kg-columns {gap:12px}
+  .kg-columns .shell-card {padding:14px}
+  .kg-edit > .kg-tools button {font-size:14px;padding-inline:10px}
+}
+.kg-edit .kg-tools {gap:8px}
+.kg-row b {flex-shrink:0}
+@media(max-width:940px) {
   .kg-columns {grid-template-columns:1fr}
   .kg-page {position:static}
   .kg-scroll {max-height:42vh}

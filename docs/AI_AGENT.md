@@ -11,6 +11,8 @@ Mục tiêu là một Agent có thể trả lời từng ý, chỉ ra căn cứ 
 - Khi chưa xác định được yêu cầu, model có thể hỏi làm rõ trước khi tìm. Sau khi tra, chỉ hỏi thêm nếu luật hiệu lực hoặc phạm vi áp dụng xác định được dữ kiện còn thiếu. Không yêu cầu bổ sung chỉ vì kho trống. Khi hỏi tiếp, chỉ chuyển số hiệu và vị trí trích dẫn của lượt trước trong cùng hội thoại, cùng bản phát hành. Luôn tra lại.
 - Model đánh dấu phần thiếu bằng loại thông tin. Hệ thống kiểm các ý trong cùng lượt, giữ phần độc lập đạt yêu cầu, dùng nhãn do hệ thống cung cấp để mô tả phần thiếu. Chất lượng tách ý và chọn nguồn còn tùy model. Phân tích phụ thuộc nhiều bước thuộc Cụm 4. Agent đọc điều kiện và ngoại lệ nguyên văn sau khi kiểm nguồn, thời điểm và đối tượng. Thiếu biểu thức không loại căn cứ, cũng không xác nhận quyền hưởng. Verifier đối chiếu từng diễn giải với nguồn. Chỉ luồng cũ ngoài Agent mới có thể bật `structured_conditions_enabled` để đọc phép so sánh đơn và ngoại lệ đúng/sai từ dữ liệu cũ. Đã bỏ bộ đánh giá biểu thức lồng nhau.
 
+Khi truy vấn phiên bản điều khoản do văn bản khác sửa, trích dẫn ghi số văn bản gốc và căn cứ cập nhật. Vị trí gắn với văn bản chứa nội dung mới. Đề xuất từ [worker nhập liệu](KNOWLEDGE_GRAPH.md) chỉ phục vụ biên tập. Agent chỉ đọc bản phát hành đã kích hoạt.
+
 ## Cách điều phối mục tiêu
 
 1. Xác định ý cần trả lời, người được hỏi tới, mốc xét và quan hệ phụ thuộc giữa các ý. Dùng mẫu cho lời giới thiệu. Với yêu cầu trích rõ số văn bản và điều khoản, tra trực tiếp và kiểm nguồn. Nếu người hỏi muốn biết điều khoản đó có áp dụng cho mình hay không, kiểm thêm điều kiện.

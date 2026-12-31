@@ -11,8 +11,8 @@ Có thể dùng [Colab T4 và XGrammar qua terminal](docs/OPERATIONS.md#colab-v�
 | Thành phần | Đã có | Giới hạn |
 | --- | --- | --- |
 | Web và API | Đăng nhập, đồng ý xử lý dữ liệu, hồ sơ, hỏi đáp theo mẫu, xem tiến trình, dừng và nối lại. Có thể tìm, đổi tên và xuất hội thoại. ADMIN quản lý tài khoản và xem nhật ký. | Chưa có chức năng xóa toàn bộ hội thoại cùng checkpoint của các lượt hỏi. |
-| Tri thức và AI | Agent chọn công cụ, kiểm hiệu lực và trích dẫn. Web mở lại đoạn đã duyệt sau khi tải lại. | Mở vùng PDF gốc cho tài liệu nhập từ Web, mở bản trích cho nguồn nhập thủ công. Câu nhiều ý có thể chỉ trả phần đã kiểm. |
-| Quản lý tài liệu | Web chạy với `-AI` có **Quản trị → Quản lý tài liệu** trên máy tính để tải PDF có chữ, đối chiếu, sửa, duyệt và chuẩn bị phát hành. ADMIN áp dụng cập nhật và khôi phục. Điện thoại chỉ phục vụ hỏi đáp, xem lại hội thoại, nguồn và thiết lập cá nhân. | Chưa có OCR, Word, nhập lô, hợp nhất sửa đổi hay tra cứu toàn kho cho người đọc. |
+| Tri thức và AI | Agent chọn công cụ, kiểm hiệu lực và trích dẫn. Web mở lại đoạn đã duyệt sau khi tải lại. | Mở vùng trang cho PDF, ảnh và bản đọc Word nhập từ Web, mở bản trích cho nguồn nhập thủ công. Câu nhiều ý có thể chỉ trả phần đã kiểm. |
+| Quản lý tài liệu | Web chạy với `-AI` có **Quản trị → Quản lý tài liệu** trên máy tính để [nhập lô PDF, DOCX, ảnh, Markdown kèm nguồn hoặc bản trích JSON](docs/KNOWLEDGE_GRAPH.md#từ-tệp-gốc-đến-nội-dung-đã-duyệt), đối chiếu, xác nhận sửa đổi, duyệt từng tài liệu và phát hành theo đợt. ADMIN áp dụng cập nhật và khôi phục. Điện thoại chỉ phục vụ hỏi đáp, xem lại hội thoại, nguồn và thiết lập cá nhân. | Cần kiểm chữ, bảng và phạm vi sửa đổi. Word hiển thị theo đoạn và hàng. Không tự ghép các sửa đổi phức tạp. |
 | Android | Đã thử đăng nhập và hỏi đáp trên giả lập với APK dùng chung giao diện React qua Capacitor. | Chưa kiểm trên máy thật hoặc xác nhận đồng bộ đầy đủ giữa Web và Android. |
 
 ## Chạy Web trên Windows

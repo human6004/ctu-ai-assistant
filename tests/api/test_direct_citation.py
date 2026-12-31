@@ -1588,19 +1588,20 @@ def test_no_active_release_never_uses_staging(
             )
 
 
-def test_prepare_exact_only_explains_registered_queries() -> None:
+def test_prepare_reads_only_explains_registered_queries() -> None:
     from unittest.mock import MagicMock
 
-    from ctu_assistant.graph.queries import RETRIEVAL_QUERIES, prepare_exact
+    from ctu_assistant.graph.queries import RETRIEVAL_QUERIES, prepare_reads
 
     driver = MagicMock(spec=Driver)
-    prepare_exact(driver, str(uuid4()), "2026-01-01")
+    prepare_reads(driver, str(uuid4()), "2026-01-01")
     session = driver.session.return_value.__enter__.return_value
     assert driver.session.call_args.kwargs["default_access_mode"] == "READ"
     assert [c.args[0] for c in session.run.call_args_list] == [
         "EXPLAIN " + RETRIEVAL_QUERIES[key]
         for key in (
             "release",
+            "traverse_one_hop",
             "exact_unit_candidates",
             "read_unit_temporal",
             "read_version_evidence",

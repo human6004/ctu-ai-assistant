@@ -73,7 +73,7 @@ def setup(tok, llm):
     def infer(req):
         if req["task"] == "agent":
             grammar = compile_tools(tool_key(req))
-        elif req["task"] == "verifier":
+        elif req["task"] in ("verifier","document"):
             grammar = compile_schema(json.dumps(req["schema"], ensure_ascii=False))
         else:
             raise ValueError("Unsupported task")

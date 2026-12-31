@@ -111,14 +111,16 @@ def _free_port() -> int:
 
 @contextmanager
 def graph_stack(
-    *, dual: bool = False, user: bool = True, fixed_ports: bool = False
+    *, dual: bool = False, user: bool = True, fixed_ports: bool = False, existing: str | None = None
 ) -> Iterator[tuple[str, dict[str, Neo4jContainer], dict[str, Driver]]]:
     with ExitStack() as stack:
         env = stack.enter_context(pytest.MonkeyPatch.context())
         env.setenv("CTU_GRAPH_CONTROL", str(Path("src/ctu_assistant/graph/control.py").resolve()))
-        pg = stack.enter_context(PostgresContainer("postgres:17.11-bookworm", driver=None))
-        owner = pg.get_connection_url()
-        install_trial(owner, ("USER", "LEGAL_OFFICER") if user else ("LEGAL_OFFICER",))
+        owner = existing
+        if owner is None:
+            pg = stack.enter_context(PostgresContainer("postgres:17.11-bookworm", driver=None))
+            owner = pg.get_connection_url()
+            install_trial(owner, ("USER", "LEGAL_OFFICER") if user else ("LEGAL_OFFICER",))
         containers: dict[str, Neo4jContainer] = {}
         drivers: dict[str, Driver] = {}
         for color in ("blue", "green") if dual else ("blue",):
@@ -247,3 +249,11 @@ def ask_with_history(
     run_info = web.get(f"runs/{run_id}")
     assert run_info.status_code == 200, run_info.text
     return cid, run_id, parse_sse(stream.text), messages.json(), run_info.json()
+
+
+def document(root: Path, number: int, text: str) -> dict[str, Any]:
+    return {
+        **record(number),
+        "source_hash": put(root, text),
+        "units": [{"text": text, "page": 1, "location": "Điều 1", "key": "a", "number": "1"}],
+    }

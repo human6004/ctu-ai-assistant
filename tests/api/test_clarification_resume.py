@@ -1591,12 +1591,10 @@ def test_ac2_ac5_slot_release_target_pin_restart_recovery_cancel_expire_and_race
             json={"question": "Mức hỗ trợ in ấn giáo trình chuẩn hiện nay là bao nhiêu?"},
         )
         assert run_after_exp.status_code == 202
-        assert (
-            parse_sse_with_ids(app_short.get(f"runs/{run_after_exp.json()['run_id']}/events").text)[
-                -1
-            ]["status"]
-            == "ANSWERED"
-        )
+        completed = parse_sse_with_ids(
+            app_short.get(f"runs/{run_after_exp.json()['run_id']}/events").text
+        )[-1]
+        assert completed["status"] == "ANSWERED", completed
         assert "200.000" in app_short.get(f"conversations/{cid_e}/messages").json()[-1]["text"]
 
         # Once run_e expires on retired neo4j-green, stop_idle stops neo4j-green and frees it for Builder!

@@ -1,5 +1,6 @@
 FROM python:3.12-slim AS api
 COPY --from=ghcr.io/astral-sh/uv:0.13.0 /uv /bin/uv
+RUN apt-get update && apt-get install -y --no-install-recommends tesseract-ocr tesseract-ocr-vie fonts-dejavu-core && rm -rf /var/lib/apt/lists/*
 WORKDIR /app
 COPY pyproject.toml uv.lock ./
 RUN uv sync --frozen --no-dev --no-install-project

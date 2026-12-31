@@ -16,7 +16,7 @@ from zoneinfo import ZoneInfo
 import psycopg
 from psycopg.rows import dict_row
 
-from ctu_assistant import endpoints, files, registry
+from ctu_assistant import endpoints, files, ingestion, registry
 from ctu_assistant.graph.control import graph_driver
 from ctu_assistant.models import ChatMessage, EmbeddingProfile
 
@@ -90,7 +90,14 @@ class Colab:
     async def structured(
         self, task: str, messages: Sequence[ChatMessage], schema: dict[str, Any], *, max_tokens: int
     ) -> object:
-        if task != "verifier" or schema != VerificationReport.model_json_schema():
+        output: type[VerificationReport | ingestion.Suggestion]
+        if task == "document":
+            output = ingestion.Suggestion
+        elif task == "verifier":
+            output = VerificationReport
+        else:
+            raise ValueError("Unsupported task")
+        if schema != (ingestion.schema() if task == "document" else output.model_json_schema()):
             raise ValueError("Unsupported task")
         raw = await asyncio.to_thread(
             self.exchange,
@@ -98,10 +105,10 @@ class Colab:
                 "task": task,
                 "messages": [m.model_dump() for m in messages],
                 "schema": schema,
-                "limit": max_tokens,
+                "limit": min(max_tokens, 512),
             },
         )
-        VerificationReport.model_validate(json.loads(raw, object_pairs_hook=files.unique_fields))
+        output.model_validate(json.loads(raw, object_pairs_hook=files.unique_fields))
         return raw
 
 
@@ -184,6 +191,17 @@ async def terminal(profile: str) -> None:
             release = GraphRelease(
                 row["release_id"], row["target"], EmbeddingProfile.model_validate(row["embedding"])
             )
+            if question.startswith("/document "):
+                proposal = await ingestion.suggest(
+                    model, list(enumerate(question.removeprefix("/document ").split("\n")))
+                )
+                print(
+                    json.dumps(
+                        {"status": "DRAFT", "result": proposal.model_dump_json(), "sources": []}
+                    ),
+                    flush=True,
+                )
+                continue
             color = release.target.removeprefix("neo4j-")
             with graph_driver(color) as driver:
                 runtime = Runtime(

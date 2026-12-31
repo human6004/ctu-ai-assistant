@@ -36,7 +36,7 @@ from ctu_assistant.backend import accounts, conversations, identity, knowledge, 
 from ctu_assistant.backend.events import DEFAULT_HEARTBEAT_SECONDS, Problem
 from ctu_assistant.backend.limits import Limits
 from ctu_assistant.graph.control import credentials
-from ctu_assistant.graph.queries import prepare_exact
+from ctu_assistant.graph.queries import prepare_reads
 from ctu_assistant.models import ChatModelPort, EmbeddingPort, RerankerPort, ToolModel
 
 logger = logging.getLogger("ctu.requests")
@@ -149,14 +149,23 @@ def create_app(
         raise ValueError("Thời gian chờ làm rõ không hợp lệ.")
     tz = ZoneInfo(timezone)
 
-    def warm_active(pool: identity.Pool, drivers: Mapping[str, Driver]) -> None:
+    def warm_reads(
+        pool: identity.Pool,
+        drivers: Mapping[str, Driver],
+        target: str = "",
+        release: str = "",
+    ) -> None:
         try:
-            with pool.connection() as db:
-                row = registry.pin(db)
-            if row and (driver := drivers.get(row["target"])):
-                prepare_exact(driver, str(row["release_id"]), date.today().isoformat())
+            if not target:
+                with pool.connection() as db:
+                    row = registry.pin(db)
+                if not row:
+                    return
+                target, release = row["target"], str(row["release_id"])
+            if driver := drivers.get(target):
+                prepare_reads(driver, release, date.today().isoformat())
         except Exception:  # noqa: BLE001 - optional planning must never take down the API.
-            logger.warning("Could not prepare direct citation queries")
+            logger.warning("Could not prepare graph queries")
 
     async def reconcile_graphs(pool: identity.Pool) -> None:
         # Covers worker failures and readers interrupted by an API restart.
@@ -192,6 +201,7 @@ def create_app(
                                 )
                             )
                     resolved_graphs = configured
+                app.state.warm_reads = partial(warm_reads, pool, resolved_graphs)
                 async with (
                     memory.open_checkpointer(dsn, message_key=message_key) as checkpointer,
                     asyncio.TaskGroup() as tasks,
@@ -236,7 +246,7 @@ def create_app(
                     # Recover unexpired waiting clarifications BEFORE background cleanup or requests.
                     await app.state.runs.recover_waiting()
                     if resolved_graphs and os.getenv("CTU_GRAPH_ALWAYS_ON") == "1":
-                        tasks.create_task(asyncio.to_thread(warm_active, pool, resolved_graphs))
+                        tasks.create_task(asyncio.to_thread(app.state.warm_reads))
                     cleanup = (
                         tasks.create_task(reconcile_graphs(pool))
                         if os.getenv("CTU_GRAPH_CONTROL")

@@ -5,10 +5,67 @@ import { StateView } from "../app/StateView";
 import "./knowledge.css";
 
 const when = (time: string) => new Date(time).toLocaleString("vi-VN");
-const fields = { number: "Số hiệu", issuer: "Cơ quan ban hành", title: "Tên văn bản", issued: "Ngày ban hành", effective_from: "Hiệu lực từ", effective_to: "Hết hiệu lực" };
+const fields = { category: "Loại văn bản", number: "Số hiệu", issuer: "Cơ quan ban hành", title: "Tên văn bản", issued: "Ngày ban hành", effective_from: "Hiệu lực từ", effective_to: "Hết hiệu lực" };
 const states = { Draft: "Đang kiểm tra", Validated: "Đang chuẩn bị", Planned: "Đang chuẩn bị", Writing: "Đang cập nhật", Readback: "Đang đối chiếu", Verified: "Chờ xác nhận", Approved: "Chờ áp dụng", Active: "Đang sử dụng", Retired: "Bản trước", Failed: "Không thể chuẩn bị" };
 const working = (j: Job) => ["Draft", "Validated", "Planned", "Writing", "Readback"].includes(j.state);
 const docPath = (id: string) => "#/legal/documents/" + id;
+
+const partial = (l: Link) => ["Sửa đổi","Bổ sung","Bãi bỏ một phần"].includes(l.label);
+const progress = { queued: "Đang chờ", reading: "Đang đọc tài liệu", suggesting: "AI đang phân tích", failed: "Cần xử lý" };
+
+function markdownPages(doc: Edition) {
+  const pages: string[][] = [];
+  for (const block of doc.blocks) (pages[block.page-1] ??= []).push(block.markdown);
+  return Array.from(pages, parts => parts?.join("\n\n") ?? "");
+}
+
+function download(name: string, text: string, type: string) {
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(new Blob([text], {type}));
+  a.download = name;
+  a.click();
+  URL.revokeObjectURL(a.href);
+}
+
+async function withMarkdown(source: File, md: File) {
+  if (source.size > 10_000_000 || md.size > 1_600_000) throw new Error("Tệp quá lớn.");
+  const data = await source.arrayBuffer();
+  const sha256 = Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",data)), b => b.toString(16).padStart(2,"0")).join("");
+  const encoded = await new Promise<string>((resolve,reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result).split(",")[1]);
+    reader.onerror = reject;
+    reader.readAsDataURL(source);
+  });
+  const markdown = new TextDecoder("utf-8",{fatal:true}).decode(await md.arrayBuffer());
+  return new File([JSON.stringify({source:encoded,sha256,markdown})],source.name);
+}
+
+function TargetUnit({ api, link, revision, modify }: {
+  api: ReturnType<typeof knowledge>; link: Link; revision?: string | null; modify: (patch:Partial<Link>) => void;
+}) {
+  const [target,setTarget] = useState<Edition>();
+  const [failed,setFailed] = useState(false);
+  useEffect(() => {
+    if (!revision) return;
+    let live=true;
+    api.document(link.target,revision).then(d => {if (live) setTarget(d);}).catch(() => {if (live) setFailed(true);});
+    return () => {live=false;};
+  }, [api,link.target,revision]);
+  if (!revision) return <p>Hãy duyệt văn bản gốc trước.</p>;
+  if (!target || target.revision !== revision) return <p>{failed ? "Không mở được văn bản gốc." : "Đang mở văn bản gốc…"}</p>;
+  const selected=link.target_unit == null ? undefined : target.content.units[link.target_unit];
+  return <>
+    <label>Điều khoản bị tác động<select value={link.target_unit ?? ""} onChange={e => modify({target_unit:e.target.value==="" ? null : Number(e.target.value),target_revision:revision})}>
+      <option value="">Chọn mục trong bản đã duyệt</option>
+      {target.content.units.map((u,n) => <option key={n} value={n} disabled={!!u.held}>{n+1}. {u.location} · tr. {u.page}{u.held?" · Tạm giữ":""}</option>)}
+    </select></label>
+    {selected && <><p>{selected.text}</p>
+      {link.label!=="Bãi bỏ một phần" && <label className="kg-check"><input type="checkbox" checked={!!link.replaces_text} onChange={e=>modify({replaces_text:e.target.checked})}/>Mục nguồn ghi đầy đủ nội dung mới. Nếu bỏ chọn, giữ hai căn cứ riêng và không tự ghép.</label>}
+      <label className="kg-check"><input type="checkbox" checked={!!link.confirmed && link.target_revision===revision}
+        onChange={e => modify({target_revision:revision,confirmed:e.target.checked})}/>Đã đối chiếu nội dung và phạm vi thay đổi</label></>}
+  </>;
+}
 
 export function Knowledge({ sid, path, admin }: {sid: string; path: string; admin: boolean}) {
   const api = useMemo(() => knowledge(sid), [sid]);
@@ -22,6 +79,11 @@ export function Knowledge({ sid, path, admin }: {sid: string; path: string; admi
   const [draft, setDraft] = useState<Content>();
   const [index, setIndex] = useState(0);
   const [image, setImage] = useState<{page: number; data: string}>();
+  const [auto, setAuto] = useState(false);
+  const [mode,setMode] = useState<"edit"|"preview"|"review">("edit");
+  const [preview,setPreview] = useState("");
+  const [edited,setEdited] = useState<string[]>();
+  const [cursor,setCursor] = useState(0);
   const [zoom, setZoom] = useState(false);
   const [checked, setChecked] = useState(false);
   const [comparison, setComparison] = useState<{revision: string; before: Content; after: Content}>();
@@ -30,28 +92,47 @@ export function Knowledge({ sid, path, admin }: {sid: string; path: string; admi
   const page = unit?.page;
   const jobs = library?.jobs ?? [];
   const pending = jobs.some(working);
+  const imports=library?.imports ?? [];
+  const polling=!id && (pending || imports.some(f=>f.state!=="failed"));
+  const [uploading,setUploading]=useState("");
   const docs = library?.documents ?? [];
   const backup = jobs.find(j => j.state === "Retired" && j.available);
   const historical = doc && doc.revision !== doc.history[0].revision;
-  const dirty = !!doc && doc.content !== draft;
+  const dirty = !!doc && (doc.content !== draft || !!edited);
+  const analyzing = doc && !historical && ["queued","reading","suggesting"].includes(doc.state);
   const fail = (e: unknown) => setError(e instanceof Error ? e.message : "Không thể thực hiện. Hãy thử lại.");
 
   useEffect(() => {
     let live = true;
     const refresh = () => api.library().then(data => { if (live) setLibrary(data); }).catch(e => { if (live) fail(e); });
     void refresh();
-    const timer = pending ? window.setInterval(refresh, 3500) : undefined;
+    const timer = polling ? window.setInterval(refresh, 3500) : undefined;
     return () => { live = false; clearInterval(timer); };
-  }, [api, pending]);
+  }, [api, polling]);
 
   useEffect(() => {
     if (!id) return;
     let live = true;
     api.document(id, rev).then(data => {
-      if (live) { setDoc(data); setDraft(data.content); }
+      if (live) { setDoc(data); setDraft(data.content); setMode(data.stale ? "edit" : "review"); }
     }).catch(e => { if (live) fail(e); });
     return () => { live = false; };
   }, [api, id, rev]);
+
+  useEffect(() => {
+    if (!analyzing) return;
+    let live = true;
+    const timer = window.setInterval(() => {
+      api.document(id).then(next => {
+        if (!live || !["ready","failed"].includes(next.state)) return;
+        setDoc(next);
+        setDraft(next.content);
+        setMode(next.stale ? "edit" : "review");
+        setIndex(0);
+      }).catch(e=>{ if (live) fail(e); });
+    },2500);
+    return () => { live=false; clearInterval(timer); };
+  },[api,id,analyzing]);
 
   useEffect(() => {
     if (!doc) return;
@@ -84,123 +165,203 @@ export function Knowledge({ sid, path, admin }: {sid: string; path: string; admi
       " sẽ cần thêm thời gian để khôi phục vì hệ thống phải tạo lại từ bản đã lưu. Tiếp tục?");
   }
 
-  async function prepare(restore?: string) {
-    await api.prepare({ restore, replace_backup: backup?.release_id });
-    if (id) location.hash = "/legal";
-  }
+  const prepare = (restore?: string) => api.prepare({ restore, replace_backup: backup?.release_id });
 
   function changes(before: Content, after: Content) {
-    const links = (c: Content) => c.relations?.map(l => [c.units[l.source].location, l.label,
+    const links = (c: Content) => c.relations?.map(l => [c.units[l.source].location, l.label, l.target_unit!=null ? "Mục "+(l.target_unit+1) : "", l.replaces_text ? "Thay nội dung" : "",
       docs.find(d => d.id === l.target)?.number].join(" · ")).join(", ");
     const pairs = (Object.keys(fields) as (keyof typeof fields)[]).map(k => [fields[k],before[k],after[k]]);
     pairs.push(["Liên kết",links(before),links(after)]);
-    after.units.forEach((u,i) => {
-      const prior = before.units[i];
-      if (prior.location !== u.location) pairs.push(["Tên mục", prior.location, u.location]);
-      pairs.push([u.location + " · Trang " + u.page, prior.text, u.text]);
-    });
+    for (let i=0;i<Math.max(before.units.length,after.units.length);i++) {
+      const prior=before.units[i], u=after.units[i];
+      if (!!prior?.held!==!!u?.held) pairs.push([u?.location ?? prior.location,prior?.held?"Tạm giữ":"Cho phép dùng",u?.held?"Tạm giữ":"Cho phép dùng"]);
+      if (prior?.location !== u?.location) pairs.push(["Tên mục",prior?.location,u?.location]);
+      pairs.push([(u ?? prior).location + " · Trang " + (u ?? prior).page,prior?.text,u?.text]);
+    }
     return <div className="kg-changes">{pairs.filter(([,a,b]) => a!==b).map(([title,a,b],i) =>
       <div key={i}><strong>{title}</strong><p><del>{a || "Chưa có"}</del></p><p><ins>{b || "Để trống"}</ins></p></div>)}</div>;
   }
 
   function editor(data: Edition, content: Content, selected: Content["units"][number]) {
-    const [x,y,r,b] = data.boxes[index];
+    const original = markdownPages(data);
+    const pages = edited ?? original;
+    const current = selected.page - 1;
+    const markdown = pages[current];
+    const review = mode === "review";
+    const locked = busy || !!analyzing || !!historical;
+    const region = data.blocks.filter(b=>b.page===page)[cursor]?.bounds;
+    const [x,y,r,b] = review ? data.boxes[index] : edited || !region ? [0,0,1,1] : region;
+    const go = (n: number) => {
+      const selectPage = () => {
+        setIndex(content.units.findIndex(u => u.page === n));
+        setCursor(0);
+      };
+      if (mode!=="preview") selectPage();
+      else void run(async()=>{ setPreview(await api.preview(pages[n-1])); selectPage(); });
+    };
     const links = content.relations ?? [];
     const old = previous?.sequence === data.sequence-1 ? previous.content : undefined;
     const update = (changes: Partial<Content>) => { setDraft({ ...content, ...changes }); setChecked(false); };
-    const change = (changes: Partial<typeof selected>) => update({units: content.units.map((u,i) => i === index ? {...u,...changes} : u)});
-    const others = docs.filter(d => d.id !== id);
+    const change = (changes: Partial<typeof selected>) => update({relations:links.map(l=>l.source===index ? {...l,confirmed:false}:l),units: content.units.map((u,i) => i === index ? {...u,...changes} : u)});
+    const others = docs.filter(d => d.id !== id && d.accepted);
+    const unconfirmed = links.some(l => !content.units[l.source].held && (!others.some(d=>d.id===l.target) || !l.confirmed || (partial(l) && (l.target_unit==null || !l.target_revision || l.target_revision!==others.find(d=>d.id===l.target)?.accepted))));
+    const approve = async () => {
+      const saved = dirty ? await api.edit(data.id,{revision:data.revision,content}) : data;
+      store(saved);
+      store(await api.approve(data.id,saved.revision));
+    };
     const store = (next: Edition) => {
       if (rev && rev !== next.revision) history.replaceState(history.state, "", docPath(data.id));
       setDoc(next);
       setDraft(next.content);
+      setEdited(undefined);
+      setIndex(Math.max(0,next.content.units.findIndex(u=>u.page===page)));
+      setCursor(0);
+      if (next.stale) setMode("edit");
       setChecked(false);
+    };
+    const save = async (analyze=false) => {
+      const body = edited || analyze ? {revision:data.revision,pages,analyze} : {revision:data.revision,content};
+      store(await api.edit(data.id,body));
     };
     return <>
       <div className="kg-tools">
         <a href="#/legal" onClick={e => { if (dirty && !window.confirm("Bỏ thay đổi chưa lưu?")) e.preventDefault(); }}><ArrowLeft/> Danh sách tài liệu</a>
-        <select aria-label="Lịch sử chỉnh sửa" value={data.revision} onChange={e => {
+        <details className="kg-package">
+          <summary>Bản trích kèm nguồn</summary>
+          <div className="kg-tools">
+        <button className="btn-secondary" disabled={busy || dirty || data.stale} onClick={() => void run(async () => {
+          const pack=await api.export(data.id,data.revision);
+          download("ban-trich-"+data.sequence+".json",JSON.stringify(pack),"application/json");
+        })}>Xuất bản trích kèm tệp gốc</button>
+        {!historical && <label className="btn-secondary kg-upload">Nhập lại bản trích<input type="file" aria-label="Nhập lại bản trích" accept=".json" disabled={busy || dirty || data.stale}
+          onChange={e=>{
+            const file=e.target.files?.[0]; e.target.value="";
+            if (file) void run(async()=>{
+              await api.upload(file,data.revision);
+              store(await api.document(data.id));
+            });
+          }}/></label>}
+          </div>
+        </details>
+        <select disabled={busy || !!analyzing} aria-label="Lịch sử chỉnh sửa" value={data.revision} onChange={e => {
           if (!dirty || window.confirm("Bỏ thay đổi chưa lưu để mở bản khác?")) location.hash = docPath(data.id) + "/" + e.target.value;
         }}>{data.history.map(h => <option value={h.revision} key={h.revision}>Bản {h.sequence} · {when(h.created_at)} {h.reviewed_at ? "· Đã duyệt" : ""}</option>)}</select>
       </div>
       {historical && <div className="kg-tools"><strong>Đang xem bản {data.sequence}</strong>
         <button className="btn-secondary" disabled={busy} onClick={() => {
           if (window.confirm("Tạo bản nháp từ nội dung này? Các bản đã lưu vẫn được giữ.")) void run(async () => {
-            await api.edit(data.id, {revision:data.history[0].revision, content});
+            await api.edit(data.id, {revision:data.history[0].revision, restore:data.revision});
             location.hash = docPath(data.id);
           });
         }}>Khôi phục thành bản nháp</button></div>}
-      {old && <details><summary>Đối chiếu với bản {previous?.sequence}</summary>{changes(old,content)}</details>}
+      {review && !data.approved && data.note && <p className="kg-warning">{data.note}</p>}
       <div className="kg-columns">
         <section className="shell-card kg-page">
-          <div className="kg-tools"><h3>Bản gốc · Trang {page}</h3><button className="btn-secondary" onClick={() => setZoom(!zoom)}>{zoom ? "Vừa trang" : "Phóng to"}</button></div>
+          <div className="kg-tools"><h3>{data.method==="docx" ? "Bản đọc từ Word" : "Bản gốc"}</h3>
+            <select disabled={busy} aria-label="Chọn trang" value={page} onChange={e=>go(Number(e.target.value))}>
+              {pages.map((p,i)=><option key={i} disabled={!p} value={i+1}>Trang {i+1} / {pages.length}</option>)}
+            </select>
+            <button className="btn-secondary" onClick={() => setZoom(!zoom)}>{zoom ? "Vừa trang" : "Phóng to"}</button></div>
           <div className="kg-scroll">
             {image && image.page === page ? <div className={zoom ? "kg-paper zoom" : "kg-paper"}>
               <img src={"data:image/png;base64," + image.data} alt={"Trang gốc " + page} />
-              <svg aria-hidden="true" viewBox="0 0 100 100" preserveAspectRatio="none">
+              {(r-x<1 || b-y<1) && <svg aria-hidden="true" viewBox="0 0 100 100" preserveAspectRatio="none">
                 <rect x={x*100} y={y*100} width={(r-x)*100} height={(b-y)*100} />
-              </svg>
+              </svg>}
             </div> : "Đang mở trang…"}
           </div>
         </section>
         <section className="shell-card kg-edit">
+          <div className="kg-tabs">
+            <button aria-pressed={mode==="edit"} disabled={busy} onClick={()=>setMode("edit")}>Markdown</button>
+            <button aria-pressed={mode==="preview"} disabled={busy} onClick={()=>void run(async()=>{
+              setPreview(await api.preview(markdown)); setMode("preview");
+            })}>Xem trước</button>
+            <button aria-pressed={review} disabled={busy || data.stale || !!edited} onClick={()=>setMode("review")}>Kiểm duyệt</button>
+          </div>
+          {!review ? <>
+            {mode==="edit" ? <textarea key={page} aria-label="Markdown" className="kg-markdown" spellCheck={false}
+              readOnly={locked || data.content!==draft} value={markdown}
+              onSelect={e=>setCursor(markdown.slice(0,e.currentTarget.selectionStart).split("\n\n").length-1)}
+              onClick={e=>setCursor(markdown.slice(0,e.currentTarget.selectionStart).split("\n\n").length-1)}
+              onChange={e=>{
+                const next = pages.map((s,i)=>i===current ? e.target.value : s);
+                setEdited(next.every((s,i)=>s===original[i]) ? undefined : next);
+                setChecked(false);
+              }}/> : <div className="kg-preview" dangerouslySetInnerHTML={{__html:preview}}/>}
+            <small role="status" className={edited || data.state==="failed" ? "kg-warning" : ""}>
+              {analyzing ? "AI đang phân tích Markdown đã lưu. Bạn có thể quay lại sau." :
+              data.state==="failed" ? data.note :
+              data.content!==draft ? "Lưu thông tin ở mục Kiểm duyệt trước khi sửa Markdown." :
+              edited ? "Chưa lưu. Cần phân tích lại trước khi duyệt." :
+              data.stale && data.sequence>1 ? "Đã lưu Markdown. Cần phân tích lại trước khi duyệt." :
+              "Cách đoạn bằng một dòng trống. Kiểm tra lại trang nếu tách hoặc gộp đoạn."}
+            </small>
+            <div className="kg-tools">
+              <button className="btn-secondary" onClick={()=>download((docs.find(d=>d.id===id)?.filename?.replace(/\.[^.]+$/,"") || "tai-lieu")+".md",pages.join("\n\n<!-- page -->\n\n"),"text/markdown;charset=utf-8")}>Tải Markdown</button>
+              {!historical && <>
+                <button className="btn-secondary" disabled={locked || !dirty} onClick={()=>void run(()=>save())}>Lưu nháp</button>
+                <button className="btn-primary" disabled={locked || data.content!==draft} onClick={()=>{
+                  if (data.stale || window.confirm("Phân tích lại và tạo nháp mới? Thông tin và liên kết cũ vẫn còn trong lịch sử.")) void run(()=>save(true));
+                }}>{data.stale ? "Phân tích bằng AI" : "Phân tích lại"}</button>
+              </>}
+            </div>
+          </> : <>
           <div className="kg-tools">
             <button className="btn-secondary" aria-label="Mục trước" disabled={!index} onClick={() => setIndex(index-1)}><ArrowLeft/></button>
             <select aria-label="Chọn mục" value={index} onChange={e => setIndex(Number(e.target.value))}>
-              {content.units.map((u,i) => <option value={i} key={i}>{i+1}. {u.location} · tr. {u.page}</option>)}
+              {content.units.map((u,i) => <option value={i} key={i}>{i+1}. {u.location} · tr. {u.page}{u.held?" · Tạm giữ":""}</option>)}
             </select>
             <button className="btn-secondary" aria-label="Mục tiếp" disabled={index+1 === content.units.length} onClick={() => setIndex(index+1)}><ArrowRight/></button>
           </div>
           <fieldset disabled={historical || busy}>
+            <label className="kg-check"><input type="checkbox" checked={!!selected.held} onChange={e=>change({held:e.target.checked})}/>Tạm giữ mục này, mục con và các liên kết</label>
             <label>Tên mục<input value={selected.location} onChange={e => change({location:e.target.value})}/></label>
-            <label>Nội dung trích xuất<textarea aria-label="Nội dung trích xuất" rows={7} value={selected.text} onChange={e => change({text:e.target.value})}/></label>
-            {old && old.units[index].text !== selected.text && <details open><summary>Nội dung bản trước</summary><p>{old.units[index].text}</p></details>}
+            <p className="kg-quote">{selected.text}</p>
             <h3>Thông tin văn bản</h3>
             <div className="kg-fields">{(Object.keys(fields) as (keyof typeof fields)[]).map(k => {
               const date = k === "issued" || k.startsWith("effective");
-              return <label key={k}>{fields[k]}<input type={date ? "date" : "text"} value={content[k] ?? ""} onChange={e => update({[k]:date && !e.target.value ? null : e.target.value})}/>
+              return <label key={k}>{fields[k]}<input type={date ? "date" : "text"} value={content[k] ?? ""} onChange={e => update({[k]:date && !e.target.value ? null : e.target.value, ...(k.startsWith("effective") ? {relations:links.map(l=>({...l,confirmed:false}))} : {})})}/>
                 {old && old[k] && old[k] !== content[k] && <small>Trước đây · {old[k]}</small>}</label>;
             })}</div>
             <details open={links.length > 0}><summary>Văn bản liên quan ({links.length})</summary>
             {links.map((link,i) => {
-              const modify = (patch: Partial<Link>) => update({relations:links.map((l,n) => i===n ? {...l,...patch} : l)});
+              const modify = (patch: Partial<Link>) => update({relations:links.map((l,n) => i===n ? {...l,confirmed:false,...patch} : l)});
               return <div key={i} className="kg-link">
-                <select aria-label="Mục dẫn nguồn" value={link.source} onChange={e => modify({source:Number(e.target.value)})}>{content.units.map((u,n) => <option key={n} value={n}>{u.location} · tr. {u.page}</option>)}</select>
-                <select aria-label="Quan hệ" value={link.label} onChange={e => modify({label:e.target.value as Link["label"]})}>{["Dẫn chiếu","Căn cứ","Sửa đổi","Thay thế","Ban hành kèm theo"].map(l => <option key={l}>{l}</option>)}</select>
-                <select aria-label="Văn bản đích" value={link.target} onChange={e => modify({target:e.target.value})}>{others.map(d => <option key={d.id} value={d.id}>{d.number} · {d.title || "Chưa đặt tên"}</option>)}</select>
+                <select aria-label="Mục dẫn nguồn" value={link.source} onChange={e => modify({source:Number(e.target.value)})}>{content.units.map((u,n) => <option key={n} value={n}>{n+1}. {u.location} · tr. {u.page}{u.held?" · Tạm giữ":""}</option>)}</select>
+                <select aria-label="Quan hệ" value={link.label} onChange={e => modify({label:e.target.value as Link["label"],target_unit:null,target_revision:null,replaces_text:false})}>{["Dẫn chiếu","Căn cứ","Sửa đổi","Bổ sung","Thay thế","Bãi bỏ","Bãi bỏ một phần","Ban hành kèm theo"].map(l => <option key={l}>{l}</option>)}</select>
+                <select aria-label="Văn bản đích" value={link.target} onChange={e => modify({target:e.target.value,target_unit:null,target_revision:null,replaces_text:false})}>{!others.some(d=>d.id===link.target) && <option value={link.target} disabled>Chọn lại văn bản đích</option>}{others.map(d => <option key={d.id} value={d.id}>{d.number} · {d.title || "Chưa đặt tên"}</option>)}</select>
+                {partial(link) ? <TargetUnit key={link.target} api={api} link={link} revision={others.find(d=>d.id===link.target)?.accepted} modify={modify}/> :
+                  <label className="kg-check"><input type="checkbox" checked={!!link.confirmed} onChange={e=>modify({confirmed:e.target.checked})}/>Xác nhận liên kết và phạm vi áp dụng</label>}
                 <button className="btn-secondary" onClick={() => update({relations: links.filter((_,n) => i!==n)})}>Bỏ liên kết</button>
               </div>;
             })}
-            {others.length ? <button className="btn-secondary" onClick={() => update({relations:[...links,{label:"Dẫn chiếu",source:index,target:others[0].id}]})}>Thêm liên kết từ mục này</button> : <small>Chưa có văn bản khác trong kho.</small>}
+            {others.length ? <button className="btn-secondary" onClick={() => update({relations:[...links,{label:"Dẫn chiếu",source:index,target:others[0].id}]})}>Thêm liên kết từ mục này</button> : <small>Chưa có văn bản khác đã duyệt để liên kết.</small>}
             {links.some(l => l.label === "Thay thế") && <p>Thay thế toàn bộ văn bản được chọn kể từ ngày văn bản này có hiệu lực. Chỉ duyệt khi đã kiểm tra đúng phạm vi và ngày áp dụng.</p>}
             {links.some(l => l.label === "Ban hành kèm theo") && <p>Chọn văn bản kèm theo có ngày hiệu lực riêng đã được đối chiếu.</p>}
-            {links.some(l => l.label === "Sửa đổi") && <p role="alert">Phần sửa đổi điều khoản chỉ lưu được dưới dạng nháp.</p>}
+
             </details>
             {!historical && <>
               {(!data.approved || dirty) && <label className="kg-check"><input type="checkbox" checked={checked} onChange={e => setChecked(e.target.checked)}/>Tôi đã đối chiếu với bản gốc và xác nhận có thể chia sẻ nội dung này với mọi tài khoản.</label>}
               <div className="kg-tools">
-                <button className="btn-secondary" disabled={!dirty} onClick={() => void run(async () => store(await api.edit(data.id,{revision:data.revision,content})))}>Lưu nháp</button>
+                <button className="btn-secondary" disabled={!dirty} onClick={() => void run(()=>save())}>Lưu nháp</button>
                 {data.approved && !dirty ? <strong>Đã duyệt</strong> :
-                  <button className="btn-primary" disabled={!checked || pending || !library || image?.page !== page || links.some(l => l.label === "Sửa đổi")} onClick={() => {
-                    if (!confirmBackup()) return;
-                    void run(async () => {
-                      const saved = dirty ? await api.edit(data.id,{revision:data.revision,content}) : data;
-                      store(saved);
-                      store(await api.approve(data.id,saved.revision));
-                      await prepare();
-                    });
-                  }}>Duyệt và chuẩn bị cập nhật</button>}
+                <button className="btn-primary" disabled={!checked || !library || image?.page!==page || unconfirmed}
+                  onClick={() => void run(async () => {await approve(); location.hash="/legal";})}>Duyệt và về danh sách</button>}
               </div>
               {pending && <small>Đang chuẩn bị bản cập nhật khác. Bạn có thể lưu nháp và quay lại sau.</small>}
             </>}
           </fieldset>
+          </>}
         </section>
       </div>
+      {old && <details><summary>Đối chiếu với bản {previous?.sequence}</summary>{changes(old,content)}</details>}
     </>;
   }
 
-  const status = (d: Library["documents"][number]) => d.published === d.revision ? "Đã phát hành" : d.reviewed_at ? "Đã duyệt" : "Cần kiểm tra";
-  const filtered = docs.filter(d => (!filter || status(d) === filter) && [d.title,d.number,d.issuer].join(" ").toLowerCase().includes(query.toLowerCase().trim()));
+  const status = (d: Library["documents"][number]) => d.stale ? "Chờ phân tích" : d.held ? "Còn mục tạm giữ" : d.published === d.revision ? "Đã phát hành" : d.reviewed_at ? "Đã duyệt" : "Cần kiểm tra";
+  const filtered = docs.filter(d => (!filter || status(d) === filter) && [d.title,d.number,d.issuer,d.filename].join(" ").toLowerCase().includes(query.toLowerCase().trim())).sort((a,b)=>Number(!!a.reviewed_at && !a.held)-Number(!!b.reviewed_at && !b.held) || b.created_at.localeCompare(a.created_at));
   return <div className="shell-page kg"><div className="shell-stack">
     {error && (library ? <p role="alert">{error}</p> :
       <section className="shell-card"><StateView kind="error" title="Chưa mở được kho tài liệu" description={error}
@@ -213,23 +374,53 @@ export function Knowledge({ sid, path, admin }: {sid: string; path: string; admi
         {jobs.length > 0 && <button className="btn-secondary" onClick={() => document.getElementById("updates")?.scrollIntoView()}>
           {pending ? "Đang chuẩn bị…" : jobs.some(j => j.available && ["Verified","Approved"].includes(j.state)) ? "Xem bản chờ áp dụng" : "Lịch sử cập nhật"}
         </button>}
-        <label className="btn-primary kg-upload"><Upload/>Tải tài liệu<input type="file" aria-label="Tải tài liệu" accept="application/pdf" disabled={busy} onChange={e => {
-          const file = e.target.files?.[0]; e.target.value="";
-          if (file) void run(async () => { const result = await api.upload(file); location.hash = docPath(result.id); });
+        <select aria-label="Cách nhập tài liệu" disabled={busy} value={auto?"auto":"review"} onChange={e=>setAuto(e.target.value==="auto")}>
+          <option value="review">Kiểm tra Markdown trước</option><option value="auto">Tự động phân tích bằng AI</option>
+        </select>
+        <label className="btn-primary kg-upload"><Upload/>Tải tài liệu<input type="file" aria-label="Tải tài liệu" multiple accept=".pdf,.docx,.png,.jpg,.jpeg,.md,.json" disabled={busy} onChange={e => {
+          const files = Array.from(e.target.files ?? []); e.target.value="";
+          if (files.length) void run(async () => {
+            const errors:string[]=[];
+            const stem = (file: File) => file.name.replace(/\.[^.]+$/,"").toLowerCase();
+            const originals = files.filter(f=>!(/\.md$/i.test(f.name)));
+            const sidecars = files.filter(f=>/\.md$/i.test(f.name));
+            const sources = originals.filter(f=>!/\.json$/i.test(f.name));
+            const ambiguous = new Set<string>();
+            for (const md of sidecars) {
+              if (sources.filter(f=>stem(f)===stem(md)).length!==1 || sidecars.filter(f=>stem(f)===stem(md)).length!==1) {
+                errors.push(md.name+" · Chọn đúng một bản gốc cùng tên với tệp Markdown.");
+                ambiguous.add(stem(md));
+              }
+            }
+            for (const [n,file] of originals.entries()) {
+              if (ambiguous.has(stem(file))) continue;
+              const md = sources.includes(file) && sidecars.find(f=>stem(f)===stem(file));
+              setUploading("Đang gửi "+(n+1)+"/"+originals.length+" · "+file.name);
+              try {await api.upload(md ? await withMarkdown(file,md) : file,undefined,auto);}
+              catch(err) {errors.push(file.name+" · "+(err instanceof Error ? err.message : "Không gửi được tệp."));}
+            }
+            setUploading("");
+            setError(errors.join("\n"));
+          });
         }}/></label>
       </div>
-      <small>PDF có lớp chữ · Tối đa 10 MB, 100 trang</small>
+      <small>PDF, DOCX, PNG, JPEG hoặc bản trích kèm nguồn · Tối đa 10 MB và 100 trang mỗi bản gốc. Chọn thêm tệp .md cùng tên để bỏ qua nhận dạng chữ.</small>
+      {uploading && <p role="status">{uploading}</p>}
+      {imports.length>0 && <h3 className="kg-queue">Hàng đợi nhập liệu ({imports.length})</h3>}
+      {imports.map(f=><div className="kg-row" key={f.id}><FileText/><span>{f.name}<small>{f.note}</small></span>
+        <b>{progress[f.state]}</b>{f.state==="failed" && <button className="btn-secondary" disabled={busy} onClick={()=>void run(()=>api.retry(f.id))}>Thử lại</button>}</div>)}
       <div className="kg-tools kg-search"><Search/><input type="search" aria-label="Tìm tài liệu" placeholder="Tên, số hiệu hoặc cơ quan ban hành" value={query} onChange={e => setQuery(e.target.value)}/>
-        <select aria-label="Lọc trạng thái" value={filter} onChange={e => setFilter(e.target.value)}><option value="">Mọi trạng thái</option>{["Cần kiểm tra","Đã duyệt","Đã phát hành"].map(s => <option key={s}>{s}</option>)}</select>
+        <select aria-label="Lọc trạng thái" value={filter} onChange={e => setFilter(e.target.value)}><option value="">Mọi trạng thái</option>{["Chờ phân tích","Cần kiểm tra","Còn mục tạm giữ","Đã duyệt","Đã phát hành"].map(s => <option key={s}>{s}</option>)}</select>
       </div>
-      {!filtered.length && <p>{docs.length ? "Không có tài liệu phù hợp." : "Kho đang trống. Tải một văn bản để bắt đầu đối chiếu."}</p>}
-      {filtered.map(d => <a className="kg-row" href={docPath(d.id)} key={d.id}><FileText/><span><strong>{d.title || "Văn bản chưa đặt tên"}</strong>
-        <small>{d.number} · Bản {d.sequence} · {when(d.created_at)}{d.published && !d.reviewed_at && " · Có bản đang sử dụng"}</small></span><b>{status(d)}</b><ChevronRight/></a>)}
+      {!filtered.length && !imports.length && <p>{docs.length ? "Không có tài liệu phù hợp." : "Kho đang trống. Tải một văn bản để bắt đầu đối chiếu."}</p>}
+      {filtered.map(d => <a className="kg-row" href={docPath(d.id)} key={d.id}><FileText/><span><strong>{d.title || d.filename || "Văn bản chưa đặt tên"}</strong>
+        <small>{d.filename && d.title ? d.filename+" · " : ""}{d.number && d.number+" · "}Bản {d.sequence} · {when(d.created_at)}{d.published && !d.reviewed_at && " · Có bản đang sử dụng"}</small></span><b>{status(d)}</b><ChevronRight/></a>)}
     </section>}
     {library && !id && docs.length > 0 && <>
       <div className="kg-tools"><h2 id="updates">Cập nhật và khôi phục</h2>
-        {!pending && (jobs[0]?.state === "Failed" || docs.some(d => d.reviewed_at && d.published !== d.revision)) &&
-          <button className="btn-secondary" disabled={busy} onClick={() => {if (confirmBackup()) void run(() => prepare());}}>Chuẩn bị lại từ bản đã duyệt</button>}
+        {!pending && (jobs[0]?.state === "Failed" || docs.some(d => d.reviewed_at && d.published !== d.revision &&
+          !jobs.some(j=>j.available && ["Verified","Approved"].includes(j.state) && j.revisions?.[d.id]?.id===d.revision))) &&
+          <button className="btn-secondary" disabled={busy} onClick={() => {if (confirmBackup()) void run(() => prepare());}}>Chuẩn bị cập nhật</button>}
       </div>
       {!jobs.length && <small>Chỉ nội dung đã duyệt và được áp dụng mới dùng cho câu trả lời.</small>}
       {jobs.map(j => {

@@ -585,6 +585,7 @@ def _dossier_version_to_evidence(
         "offset": ver.get("offset"),
         "length": ver.get("length"),
         "source_sha256": ver.get("source_sha256"),
+        "changed_by": ver.get("changed_by"),
         "parent_kind": dossier.get("parent_kind"),
         "parent_label": dossier.get("parent_label"),
         "parent_text": dossier.get("parent_text"),
@@ -872,7 +873,7 @@ def _resolve_dossier(
         ev = _dossier_version_to_evidence(dossier, ver_raw, release_id)
         old_note = _old_match_note(ev)
         if old_note:
-            ev = replace(ev, note=old_note)
+            ev = replace(ev, note=_append_note(ev.note, old_note))
         return ResolvedUnitEvidence(
             resolution=res,
             doc_label=doc_label,
@@ -1180,6 +1181,7 @@ def _row_to_evidence(row: dict[str, Any], release_id: str) -> EvidenceItem:
     return EvidenceItem(
         doc_id=doc_id,
         doc_number=row.get("doc_number"),
+        note=f"Căn cứ cập nhật: {row['changed_by']}." if row.get("changed_by") else None,
         doc_title=doc_title,
         doc_issuer=doc_issuer,
         unit_id=unit_id,

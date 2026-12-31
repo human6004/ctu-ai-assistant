@@ -3,12 +3,14 @@ import { authorized } from "./session";
 
 export type { Content, Link } from "./generated";
 export type DocumentRow = {
-  id: string; title: string; number: string; issuer: string; revision: string;
+  stale?: boolean; held: boolean; filename?: string; accepted: string | null; id: string; title: string; number: string; issuer: string; revision: string;
   sequence: number; created_at: string; reviewed_at: string | null; published: string | null;
 };
 export type Edition = {
   id: string; revision: string; sequence: number; approved: boolean;
-  content: api.Content; boxes: number[][];
+  blocks: {page: number; markdown: string; bounds: number[]}[];
+  stale: boolean; state: string;
+  note?: string; method: string; content: api.Content; boxes: number[][];
   history: { revision: string; sequence: number; created_at: string; reviewed_at: string | null }[];
 };
 export type Job = {
@@ -17,7 +19,7 @@ export type Job = {
   base: string | null;
   errors: {code: string; record: number | null}[] | null;
 };
-export type Library = { documents: DocumentRow[]; jobs: Job[] };
+export type Library = { imports: {id: string; name: string; state: "queued" | "reading" | "suggesting" | "failed"; note?: string}[]; documents: DocumentRow[]; jobs: Job[] };
 
 export function knowledge(sid: string) {
   function send<T>(action: (opts: { auth: string; throwOnError: true; signal: AbortSignal }) => Promise<{data: unknown}>) {
@@ -25,10 +27,13 @@ export function knowledge(sid: string) {
   }
   return {
     library: () => send<Library>(o => api.knowledgeLibrary(o)),
-    upload: (body: File) => send<Edition>(o => api.uploadDocument({ ...o, body })),
+    preview: (body: string) => send<string>(o => api.previewMarkdown({...o, body})),
+    upload: (body: File, revision?: string, auto = true) => send<{id:string}>(o => api.uploadDocument({ ...o, body, query:{name:body.name,revision,auto} })),
+    retry: (job:string) => send(o => api.retryImport({...o,path:{job}})),
+    export: (document_id:string,revision:string) => send<api.Package>(o => api.exportDocument({...o,path:{document_id},query:{revision}})),
     document: (document_id: string, revision?: string) => send<Edition>(o => api.getDocument({ ...o, path: { document_id }, query: { revision } })),
     page: (document_id: string, page: number) => send<string>(o => api.documentPage({ ...o, path: { document_id, page } })),
-    edit: (document_id: string, body: api.Edit) => send<Edition>(o => api.editDocument({ ...o, path: { document_id }, body })),
+    edit: (document_id: string, body: api.EditDocumentData["body"]) => send<Edition>(o => api.editDocument({ ...o, path: { document_id }, body })),
     approve: (document_id: string, revision: string) => send<Edition>(o => api.approveDocument({ ...o, path: { document_id }, body: { revision, public: true } })),
     prepare: (body: api.Prepare) => send(o => api.prepareKnowledge({ ...o, body })),
     release: (release_id: string, action: "approveRelease" | "activateRelease" | "rollbackRelease") =>

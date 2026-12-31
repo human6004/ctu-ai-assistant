@@ -199,6 +199,8 @@ EVIDENCE_RETURN = (
            f.offset AS offset,
            f.length AS length,
            sf.sha256 AS source_sha256,
+           [(b:LegalDocument)-[:CAUSES]->(:LegalEffect)-[:PRODUCES]->(v)
+            WHERE b.release_id=$release_id | b.number][0] AS changed_by,
            p1.kind AS parent_kind,
            p1v.label AS parent_label,
            p1v.text AS parent_text,
@@ -446,9 +448,9 @@ RETRIEVAL_QUERIES = {
     """,
     "read_unit_temporal": """
         MATCH (d:LegalDocument)-[:HAS_UNIT]->(u:LegalUnit)
-        WHERE (u.id IN $unit_ids OR (size($version_ids)>0 AND EXISTS {
+        WHERE (u.id IN $lookup.units OR (size($lookup.versions)>0 AND EXISTS {
             MATCH (u)-[:HAS_VERSION]->(requested:LegalUnitVersion)
-            WHERE requested.id IN $version_ids AND requested.release_id = $release_id
+            WHERE requested.id IN $lookup.versions AND requested.release_id = $release_id
         }))
           AND d.release_id = $release_id
           AND u.release_id = $release_id
@@ -480,6 +482,8 @@ RETRIEVAL_QUERIES = {
                 offset: f.offset,
                 length: f.length,
                 source_sha256: sf.sha256,
+                changed_by: [(b:LegalDocument)-[:CAUSES]->(:LegalEffect)-[:PRODUCES]->(v)
+                    WHERE b.release_id=$release_id | b.number][0],
                 application_pending: coalesce(v.application_pending, false),
                 norm_aspect: v.norm_aspect,
                 norm_value: v.norm_value,
@@ -870,7 +874,11 @@ def _read_dossiers(
         row.data()
         for row in tx.run(
             RETRIEVAL_QUERIES["read_unit_temporal"],
-            {"release_id": release_id, "unit_ids": unit_ids, "as_of": as_of, "version_ids": []},
+            {
+                "release_id": release_id,
+                "lookup": {"units": unit_ids, "versions": []},
+                "as_of": as_of,
+            },
         )
     ]
     companion_ids = set(_collect_companion_version_ids(dossiers))
@@ -879,8 +887,7 @@ def _read_dossiers(
         for row in tx.run(
             RETRIEVAL_QUERIES["read_unit_temporal"],
             release_id=release_id,
-            unit_ids=[],
-            version_ids=list(companion_ids),
+            lookup={"units": [], "versions": list(companion_ids)},
             as_of=as_of,
         ):
             data = row.data()
@@ -986,8 +993,7 @@ def read_unit_dossiers_with_context(
             for row in tx.run(
                 RETRIEVAL_QUERIES["read_unit_temporal"],
                 release_id=release_id,
-                unit_ids=[],
-                version_ids=missing_rule_vids,
+                lookup={"units": [], "versions": missing_rule_vids},
                 as_of=as_of,
             ):
                 data = row.data()
@@ -1049,24 +1055,29 @@ def read_topic_siblings(
     return [str(r["unit_id"]) for r in rows if r.get("unit_id")]
 
 
-def prepare_exact(driver: Driver, release_id: str, as_of: str) -> None:
-    """Plan the direct citation and H1 reads without executing them or caching evidence."""
+def prepare_reads(driver: Driver, release_id: str, as_of: str) -> None:
+    """Prepare read plans without running queries or caching evidence."""
     with driver.session(database="neo4j", default_access_mode=READ_ACCESS) as session:
-        for key in (
-            "release",
-            "exact_unit_candidates",
-            "read_unit_temporal",
-            "read_version_evidence",
+        # One map keeps the same parameter shape for both unit and companion lookups.
+        for key, params in (
+            ("release", {}),
+            (
+                "traverse_one_hop",
+                {
+                    "seed_unit_ids": ["x"],
+                    "relations": list(DEFAULT_TRAVERSAL_RELATIONS),
+                    "limit": 5,
+                },
+            ),
+            (
+                "exact_unit_candidates",
+                {"document_number": "x", "unit_labels": ["x"], "as_of": as_of, "limit": 5},
+            ),
+            ("read_unit_temporal", {"lookup": {"units": ["x"], "versions": []}, "as_of": as_of}),
+            ("read_version_evidence", {"version_ids": ["x"], "as_of": as_of}),
         ):
             session.run(
-                "EXPLAIN " + RETRIEVAL_QUERIES[key],
-                release_id=release_id,
-                document_number="x",
-                unit_labels=["x"],
-                unit_ids=["x"],
-                version_ids=[] if key == "read_unit_temporal" else ["x"],
-                as_of=as_of,
-                limit=5,
+                "EXPLAIN " + RETRIEVAL_QUERIES[key], release_id=release_id, **params
             ).consume()
 
 
@@ -1102,9 +1113,8 @@ def read_versions_temporal(
                     RETRIEVAL_QUERIES["read_unit_temporal"],
                     {
                         "release_id": release_id,
-                        "unit_ids": unit_ids,
+                        "lookup": {"units": unit_ids, "versions": []},
                         "as_of": as_of,
-                        "version_ids": [],
                     },
                 )
             ]

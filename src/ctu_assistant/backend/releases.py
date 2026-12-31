@@ -95,12 +95,36 @@ def get_build(request: Request, credentials: Bearer, job_id: UUID) -> registry.B
         return job
 
 
+def require_current(db: DB, release: UUID | None = None) -> None:
+    """A Markdown correction invalidates even an already staged copy. Keep explicit restores."""
+    db.execute("SELECT pg_advisory_xact_lock(709)")
+    if db.execute(
+        """
+        WITH chosen AS (
+            SELECT DISTINCT ON (r.document_id) r.document_id,r.sequence
+            FROM app.revisions r JOIN app.approvals a ON a.revision=r.id
+            WHERE %s::uuid IS NULL OR EXISTS (
+                SELECT 1 FROM app.snapshot_revisions s JOIN app.build_jobs j USING(snapshot_id)
+                WHERE s.revision=r.id AND j.release_id=%s AND NOT EXISTS (
+                    SELECT 1 FROM app.build_jobs past WHERE past.snapshot_id=j.snapshot_id
+                    AND past.state='Retired'))
+            ORDER BY r.document_id,r.sequence DESC
+        )
+        SELECT 1 FROM chosen c JOIN app.revisions newer USING(document_id)
+        WHERE newer.sequence>c.sequence AND newer.layout @> '{"stale":true}' LIMIT 1
+    """,
+        (release, release),
+    ).fetchone():
+        raise HTTPException(409, "Markdown đã thay đổi. Duyệt bản mới và chuẩn bị lại cập nhật.")
+
+
 @router.post("/releases/{release_id}/approve", operation_id="approveRelease")
 def approve_release(request: Request, credentials: Bearer, release_id: UUID) -> registry.BuildJob:
     pool: Pool = request.app.state.pool
     request.state.target = release_id
     with pool.connection() as db:
         actor = officer(db, request, credentials)
+        require_current(db, release_id)
         job = registry.approve(db, release_id, actor.id)
         if not job:
             if not db.execute(
@@ -142,6 +166,8 @@ def switch(
     request.state.target = release_id
     with pool.connection() as db:
         actor = admin_profile(db, request, credentials, lock=False)
+        if not rollback:
+            require_current(db, release_id)
         try:
             row = registry.candidate(db, release_id, rollback)
         except LookupError as exc:
@@ -158,6 +184,8 @@ def switch(
             row["graph_hash"],
         ]:
             raise HTTPException(409, "Đích không khớp descriptor đã xác minh.")
+        # Neo4j loses its query plans on restart. Prepare them before moving the pointer.
+        request.app.state.warm_reads(row["target"], str(release_id))
         # Shared session locks are compatible with a question pinning the outgoing release.
         role = identity.active_session_role(db, actor.id, actor.login_session_id, lock=True)
         if role is None:
