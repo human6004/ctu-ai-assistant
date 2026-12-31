@@ -12,12 +12,24 @@ https://localhost {
     @regular not path /api/v1/runs/*/events
     encode @regular zstd gzip
     header {
-        Content-Security-Policy "default-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'; object-src 'none'"
+        Content-Security-Policy "default-src 'self'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'; form-action 'self'; object-src 'none'"
         X-Content-Type-Options nosniff
         Referrer-Policy no-referrer
         -Server
     }
 
+    handle /api/v1/knowledge/upload {
+        request_body {
+            max_size 10MB
+        }
+        reverse_proxy api:8000
+    }
+    handle /api/v1/knowledge/documents/* {
+        request_body {
+            max_size 3MB
+        }
+        reverse_proxy api:8000
+    }
     handle /api/* {
         request_body {
             max_size 16KB

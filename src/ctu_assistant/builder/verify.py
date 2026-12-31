@@ -19,7 +19,7 @@ from .plan import BuildError, GraphPlan, digest
 def relations(driver: Driver, plan: GraphPlan) -> dict[str, object]:
     rows = driver.execute_query(
         """
-        MATCH (a)-[r]->(b) WHERE (r.fragment IS NOT NULL AND type(r)<>"UNCLASSIFIED") OR r.derived=true
+        MATCH (a)-[r]->(b) WHERE r.fragment IS NOT NULL
         RETURN r{.*, kind:type(r), start:a.id, end:b.id} AS relation ORDER BY r.id
     """,
         database_="neo4j",
@@ -30,8 +30,7 @@ def relations(driver: Driver, plan: GraphPlan) -> dict[str, object]:
     }
     return {
         "questions": questions,
-        "sourced": [r["relation"] for r in rows if not r["relation"].get("derived")],
-        "derived": [r["relation"] for r in rows if r["relation"].get("derived")],
+        "sourced": [r["relation"] for r in rows],
         "pending": plan.pending,
     }
 
@@ -231,14 +230,13 @@ def questions(driver: Driver, plan: GraphPlan) -> dict[str, dict[str, Any]]:
                                 "subject": props[subject]["name"],
                                 "dimension": props[subject]["dimension"],
                             }
-                            condition = paths["HAS_CONDITION"]
                             sample(
                                 "application",
                                 day(key, org),
                                 dict(
                                     **version,
                                     **scope,
-                                    condition=props[condition[0]]["text"] if condition else None,
+                                    condition=props[key].get("condition"),
                                 ),
                                 topic=props[topic]["name"],
                                 **scope,
@@ -390,5 +388,17 @@ def diff(root: Path, plan: GraphPlan, baseline: dict[str, Any]) -> dict[str, obj
         "new_documents": added("LegalDocument"),
         "new_versions": added("LegalUnitVersion"),
         "new_effects": added("LegalEffect"),
+        "changed_nodes": sorted(
+            k
+            for k, node in plan.nodes.items()
+            if k in previous["nodes"] and digest(node) != previous["nodes"][k]
+        ),
+        "removed_nodes": sorted(previous["nodes"].keys() - plan.nodes.keys()),
+        "added_relationships": sorted(plan.edges.keys() - previous["edges"].keys()),
+        "changed_relationships": sorted(
+            k
+            for k, edge in plan.edges.items()
+            if k in previous["edges"] and digest(edge) != previous["edges"][k]
+        ),
         "lost_relationships": sorted(previous["edges"].keys() - plan.edges.keys()),
     }

@@ -71,7 +71,9 @@ docker @dc cp proxy:/data/caddy/pki/authorities/local/root.crt .secrets/ctu-loca
 
 File mẫu khóa gửi dữ liệu. Nếu đã xác minh cả hai model chạy trên máy của mình, không chuyển tiếp, đặt `LLM_ACCESS=trusted@http://host.docker.internal:11434/v1` và `EMBEDDING_ACCESS=trusted@http://host.docker.internal:11434/v1` trước khi khởi động. Thay cổng theo máy cho cả URL và quyền. Nếu dùng file cũ, đối chiếu lại các dòng `*_ACCESS` và `LLM_REASONING_EFFORT` với mẫu. Các biến nhà cung cấp và danh sách hash cũ không cấp quyền. Nếu chưa cấp quyền, Agent không gọi LLM và Builder không gửi bản trích.
 
-Kiểm tra `setup` kết thúc mã 0 và worker đang chạy. Đăng nhập [Web](https://localhost:9463) theo README, xác minh CA và hoàn tất đồng ý xử lý dữ liệu. Sau khi đối chiếu [nguồn và quyền](KNOWLEDGE_GRAPH.md#hiện-có), đăng ký bản trích từ máy quản trị. Chỉ chạy bước nhập một lần cho mỗi snapshot muốn tạo.
+Kiểm tra `setup` kết thúc mã 0 và worker đang chạy. Đăng nhập [Web](https://localhost:9463) theo README, xác minh CA và hoàn tất đồng ý xử lý dữ liệu. Với PDF có lớp chữ, vào **Quản trị → Quản lý tài liệu** trên máy tính và làm theo [luồng biên tập và phát hành](KNOWLEDGE_GRAPH.md). PostgreSQL và volume `sources` phải được sao lưu cùng nhau để giữ bản gốc và lịch sử.
+
+Nếu dùng bản trích mẫu qua CLI, sau khi đối chiếu [nguồn và quyền](KNOWLEDGE_GRAPH.md#hiện-có), đăng ký bản trích từ máy quản trị. Chỉ chạy bước nhập một lần cho mỗi snapshot muốn tạo.
 
 ```powershell
 $OutputEncoding=[Text.UTF8Encoding]::new($false)
@@ -86,7 +88,7 @@ uv run --locked python deploy/release.py build SNAPSHOT_ID
 uv run --locked python deploy/release.py status JOB_ID
 ```
 
-Chờ `Verified`, đọc báo cáo, kiểm hash, thay đổi, model, hai vector và các phép kiểm. Dùng `staging.release_id` để duyệt. Chỉ ADMIN được kích hoạt sau khi có `Approved`.
+Nếu đích còn giữ bản dự phòng, chỉ thêm `--replace-backup RELEASE_ID` vào lệnh build khi chấp nhận phải dựng lại bản đó từ snapshot để khôi phục. Chờ `Verified`, đọc báo cáo, kiểm hash, thay đổi, model, hai vector và các phép kiểm. Dùng `staging.release_id` để duyệt. Chỉ ADMIN được kích hoạt sau khi có `Approved`.
 
 ```powershell
 uv run --locked python deploy/release.py approve RELEASE_ID

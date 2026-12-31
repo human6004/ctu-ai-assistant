@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { readSource } from "../transport/chat";
+import { readSource, sourceImage } from "../transport/chat";
 import { BookOpen } from "lucide-react";
 import { formatDate } from "../app/date";
 import { Stars } from "../app/Stars";
@@ -23,12 +23,9 @@ export function AnswerOrigin({ answer }: { answer: Partial<Message> }) {
   return <>
     <small>
       Trả lời lúc <time dateTime={answer.created_at}>{localTime.format(sent)} ngày {localDate.format(sent)}</time>
-      {answer.status && ` · ${answer.status}`}
-      {answer.release_id && <><br />Graph Release · {answer.release_id}</>}
-      {answer.release_activated_at && ` · Dữ liệu ngày ${localDate.format(new Date(answer.release_activated_at))}`}
     </small>
     {answer.release_changed && <small className="status-partial">
-      Hệ thống đang dùng phiên bản khác. Dữ liệu của câu trả lời này có thể đã thay đổi.
+      Tài liệu đã được cập nhật. Căn cứ bên dưới được giữ theo thời điểm trả lời.
     </small>}
   </>;
 }
@@ -69,7 +66,7 @@ export function ContactGuidance({ guidance, citations = [] }: {
               <strong>{unit.name}</strong>
               <div className="citation-issuer">
                 {assigned
-                  ? "Căn cứ · " + sources.map(item => `${item.unit_path} · ${item.document.number || item.document.doc_id}`).join(", ")
+                  ? "Căn cứ · " + sources.map(item => `${item.unit_path} · ${item.document.number || item.document.title}`).join(", ")
                   : "Chưa có căn cứ xác nhận đơn vị này phụ trách."}
               </div>
               {unit.phone && <div>Điện thoại · {unit.phone}</div>}
@@ -85,23 +82,31 @@ export function ContactGuidance({ guidance, citations = [] }: {
 
 function SourceExcerpt({ sessionId, runId, item }: { sessionId: string; runId?: string; item: Citation }) {
   const [status, setStatus] = useState<"closed" | "loading" | "open" | "failed">("closed");
+  const [image, setImage] = useState<string | null>(null);
   async function openSource() {
     if (!runId) return;
     if (status === "open") { setStatus("closed"); return; }
     setStatus("loading");
     try {
       const source = await readSource(sessionId, runId, item.source.fragment_id);
-      setStatus(source === item.quote ? "open" : "failed");
+      if (source !== item.quote) throw new Error();
+      setImage(await sourceImage(sessionId, runId, item.source.fragment_id).catch(() => ""));
+      setStatus("open");
     } catch {
       setStatus("failed");
     }
   }
   return (
     <div className="citation-source">
-      {status === "open" && <strong>Đã đối chiếu tệp nguồn · Trang {item.source.page} của bản trích</strong>}
+      {status === "open" && image === "" && <p role="alert">Chưa mở được hình ảnh bản gốc. Hãy thử lại.</p>}
+      {status === "open" && image && <figure className="source-image">
+        <figcaption>Bản gốc · Trang {item.source.page}</figcaption>
+        <img src={"data:image/png;base64," + image} alt={"Đoạn gốc tại " + item.unit_path} />
+      </figure>}
+      <strong>Bản trích đã duyệt · Trang {item.source.page}</strong>
       <blockquote className="citation-quote">{item.quote}</blockquote>
       {runId && <button type="button" aria-expanded={status === "open"} disabled={status === "loading"} onClick={openSource}>
-        {status === "loading" ? "Đang đối chiếu…" : status === "open" ? "Đóng đoạn nguồn" : "Mở đoạn nguồn"}
+        {status === "loading" ? "Đang đối chiếu…" : status === "open" ? "Đóng đoạn nguồn" : "Xem nguồn"}
       </button>}
       {status === "failed" && <p role="alert">Không thể đối chiếu tệp nguồn. Vui lòng thử lại sau.</p>}
     </div>
@@ -113,13 +118,11 @@ export function CitationCards({
   runId,
   citations,
   asOf,
-  releaseId,
 }: {
   sessionId: string;
   runId?: string;
   citations: Citation[];
   asOf?: string;
-  releaseId?: string | null;
 }) {
   if (!citations.length) return null;
   return (
@@ -127,13 +130,13 @@ export function CitationCards({
       <div className="citations-heading">
         <BookOpen aria-hidden="true" />
         <span>
-          Căn cứ đã kiểm chứng ({citations.length})
+          Căn cứ ({citations.length})
           {asOf ? ` · Ngày xét ${formatDate(asOf)}` : ""}
         </span>
       </div>
       <ul className="citations-list">
         {citations.map((item, index) => {
-          const docLabel = item.document.number || item.document.doc_id;
+          const docLabel = item.document.number || item.document.title;
           const validity = item.version.valid_to
             ? `${formatDate(item.version.valid_from)} – ${formatDate(item.version.valid_to)}`
             : `Từ ${formatDate(item.version.valid_from)}`;
@@ -147,26 +150,7 @@ export function CitationCards({
               <div className="citation-issuer">{item.document.issuer}</div>
               <SourceExcerpt key={`${runId}-${item.source.fragment_id}`} sessionId={sessionId} runId={runId} item={item} />
               {item.note && <div className="citation-note">{item.note}</div>}
-              <details className="citation-details">
-                <summary>Đối chiếu nguồn và phiên bản</summary>
-                <dl>
-                  <div><dt>Nhận định</dt><dd>{item.claim_id}</dd></div>
-                  <div><dt>Mã văn bản</dt><dd>{item.document.doc_id}</dd></div>
-                  {item.chapter && <div><dt>Chương</dt><dd>{item.chapter}</dd></div>}
-                  {item.parent_article && <div><dt>Điều cha</dt><dd>{item.parent_article}</dd></div>}
-                  <div><dt>Đơn vị pháp luật</dt><dd>{item.unit_id}</dd></div>
-                  <div><dt>Phiên bản</dt><dd>{item.version.version_id}</dd></div>
-                  {releaseId && <div><dt>Graph Release</dt><dd>{releaseId}</dd></div>}
-                  <div>
-                    <dt>Vị trí nguồn</dt>
-                    <dd>
-                      Trang {item.source.page}, offset {item.source.offset}–{item.source.offset + item.source.length}
-                      {" · "}{item.source.fragment_id}
-                    </dd>
-                  </div>
-                  <div><dt>Tham chiếu</dt><dd>{item.source_ref}</dd></div>
-                </dl>
-              </details>
+              {item.parent_article && <small>{item.parent_article}</small>}
             </li>
           );
         })}

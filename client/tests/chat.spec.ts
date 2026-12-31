@@ -31,7 +31,7 @@ test("Hỏi, nhận SSE và đọc lại đúng hội thoại", async ({ page, e
   await expect(thread(page)).toContainText("chưa thể kiểm tra căn cứ");
   expect(await thread(page).locator("article p").allTextContents()).toEqual(saved);
   await expect(thread(page).getByText(/Trả lời lúc/)).toHaveCount(2);
-  await expect(thread(page).getByText(/có thể đã thay đổi/)).toHaveCount(0);
+  await expect(thread(page).getByText(/đã được cập nhật/)).toHaveCount(0);
   await page.screenshot({ path: "test-results/chat-desktop.png" });
   await page.getByRole("button", { name: "Hội thoại mới" }).click();
   await expect(thread(page)).toHaveCount(0);
@@ -131,20 +131,19 @@ test("22 · Mở lại giữ nguyên ngày trả lời và trích dẫn, chỉ c
     await page.reload();
     const log = thread(page);
     await expect(log.locator("blockquote")).toHaveText("Nộp hồ sơ trước 05 ngày.");
-    await log.getByRole("button", { name: "Mở đoạn nguồn" }).click();
+    await expect(log).toContainText("Bản trích đã duyệt · Trang 1");
+    await log.getByRole("button", { name: "Xem nguồn" }).click();
     if (changed) {
       await expect(log.getByRole("alert")).toContainText("Không thể đối chiếu");
     } else {
-      await expect(log).toContainText("Đã đối chiếu tệp nguồn · Trang 1");
       await log.getByRole("button", { name: "Đóng đoạn nguồn" }).click();
     }
     await expect(log).toContainText("Cần nộp hồ sơ trước năm ngày.");
-    await expect(log).toContainText("ANSWERED");
+    await expect(log).not.toContainText(/ANSWERED|PARTIAL|ABSTAINED|UNAVAILABLE|Graph Release|offset/);
     await expect(log).toContainText("01/04/2025");
     await expect(log).toContainText("09:15");
-    await expect(log).toContainText("16/01/2025");
-    await expect(log.getByText(new RegExp(release)).first()).toBeVisible();
-    await expect(log.getByText(/có thể đã thay đổi/)).toHaveCount(changed ? 1 : 0);
+    await expect(log).not.toContainText(release);
+    await expect(log.getByText(/đã được cập nhật/)).toHaveCount(changed ? 1 : 0);
     await expect(log).not.toContainText("đã có phiên bản mới");
   }
 });

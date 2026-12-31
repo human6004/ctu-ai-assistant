@@ -1351,7 +1351,12 @@ def test_ac2_ac5_slot_release_target_pin_restart_recovery_cancel_expire_and_race
         login(app1, "ADMIN")
         assert app1.post(f"releases/{rel2}/activate").status_code == 200
         # Builder CANNOT reclaim neo4j-blue and stop_idle CANNOT stop it while Run A waits!
-        assert app1.post("releases/jobs", json={"snapshot_id": snap1}).status_code == 409
+        assert (
+            app1.post(
+                "releases/jobs", json={"snapshot_id": snap1, "replace_backup": rel1}
+            ).status_code
+            == 409
+        )
         blue_box = containers["neo4j-blue"].get_wrapped_container()
         blue_box.reload()
         assert blue_box.status == "running"
@@ -1370,7 +1375,12 @@ def test_ac2_ac5_slot_release_target_pin_restart_recovery_cancel_expire_and_race
         concurrency=1,
     ) as app2:
         login(app2, "LEGAL_OFFICER")
-        assert app2.post("releases/jobs", json={"snapshot_id": snap1}).status_code == 409
+        assert (
+            app2.post(
+                "releases/jobs", json={"snapshot_id": snap1, "replace_backup": rel1}
+            ).status_code
+            == 409
+        )
 
         # Resume Run A after API restart: stays on Release 1 (1.000.000, NOT Release 2's 1.500.000!), IDs keep increasing!
         login_account(app2, "user_a@example.org")
@@ -1540,7 +1550,9 @@ def test_ac2_ac5_slot_release_target_pin_restart_recovery_cancel_expire_and_race
         rb = app_short.post(f"releases/{rel1}/rollback")
         assert rb.status_code == 200, (rb.status_code, rb.text)
         # While run_e is unexpired on green, Builder CANNOT claim green and container stays running!
-        blocked_job = app_short.post("releases/jobs", json={"snapshot_id": snap1})
+        blocked_job = app_short.post(
+            "releases/jobs", json={"snapshot_id": snap1, "replace_backup": rel2}
+        )
         assert blocked_job.status_code == 409, (blocked_job.status_code, blocked_job.text)
         green_box = containers["neo4j-green"].get_wrapped_container()
         green_box.reload()
@@ -1590,7 +1602,9 @@ def test_ac2_ac5_slot_release_target_pin_restart_recovery_cancel_expire_and_race
         # Once run_e expires on retired neo4j-green, stop_idle stops neo4j-green and frees it for Builder!
         wait_stopped(owner, containers, "neo4j-green")
         login(app_short, "LEGAL_OFFICER")
-        reclaimed = app_short.post("releases/jobs", json={"snapshot_id": snap1})
+        reclaimed = app_short.post(
+            "releases/jobs", json={"snapshot_id": snap1, "replace_backup": rel2}
+        )
         assert reclaimed.status_code == 202, reclaimed.text
 
     # --- Phase E: Waiting run expires WHILE API is down -> startup recovery marks expired & frees target ---

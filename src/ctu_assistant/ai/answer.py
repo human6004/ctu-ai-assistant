@@ -100,6 +100,7 @@ VERIFIER_SYSTEM = (
     "kiểm đúng đối tượng, đơn vị, hiệu lực, điều kiện và mọi ngoại lệ, kể cả khi số liệu khớp. "
     "chỉ đánh dấu SUPPORTED nếu nguyên văn thực sự khẳng định đúng nội dung nhận định "
     "(không đảo nghĩa, không đổi nghĩa vụ thành miễn trừ, không suy diễn ngoài căn cứ). "
+    "Không mặc định người hỏi đáp ứng điều kiện. Bác kết luận cá nhân thiếu dữ kiện hoặc bỏ ngoại lệ. Diễn giải đúng quy định có điều kiện vẫn được hỗ trợ dù chưa thể kết luận cho cá nhân. "
     "Nếu có question, loại nhận định không trả lời ý nào trong câu hỏi dù chép đúng nguồn. "
     "Chỉ trả về JSON hợp lệ đúng schema."
 )
@@ -264,12 +265,15 @@ def build_exact_draft(evidences: EvidenceItem | Sequence[EvidenceItem]) -> Gener
     )
 
 
-def render_exact_text(evidences: EvidenceItem | Sequence[EvidenceItem]) -> str:
-    items = [evidences] if isinstance(evidences, EvidenceItem) else list(evidences)
+def render_exact_text(citations: Sequence[Citation], originals: Mapping[str, str]) -> str:
     parts: list[str] = []
-    for ev in items:
-        doc_label = ev.doc_number or ev.doc_title
-        parts.append(f"Nguyên văn {ev.unit_path} ({doc_label}):\n{ev.quote}")
+    for item in citations:
+        label = f"{item.unit_path} ({item.document.number or item.document.title})"
+        original = originals.get(item.source.fragment_id)
+        if original:
+            parts.append(f"Nguyên văn PDF · {label} · Trang {item.source.page}\n{original}")
+        if original != item.quote:
+            parts.append(f"Bản trích đã duyệt · {label}\n{item.quote}")
     return "\n\n".join(parts)
 
 
@@ -489,7 +493,7 @@ def format_external_references(
             target_label = " ".join(target_parts) or "văn bản được dẫn chiếu"
             lines.append(
                 f"{ref.source_unit_path} ({src_doc}) dẫn chiếu {target_label}, "
-                "nhưng văn bản được dẫn chiếu chưa có trong Graph Release hiện hành. "
+                "nhưng văn bản được dẫn chiếu chưa có trong kho tài liệu hiện tại. "
                 f"Trợ lý không suy diễn nội dung đích; {advice}"
             )
         else:
@@ -1077,9 +1081,9 @@ async def verify_draft(
             and (
                 re.search(r"[.!?]\s+\S", text)
                 or SYSTEM_PROSE.search(text)
-                or QUALIFIER.search(text)
-                or "trường hợp" in text.casefold()
-                or QUALIFIER.search(source_text)
+                or (not question and ("trường hợp" in text.casefold() or QUALIFIER.search(text)))
+                or bool(QUALIFIER.search(text)) != bool(QUALIFIER.search(source_text))
+                or (not question and QUALIFIER.search(source_text))
                 or not subjects_match_source(text, source_text)
             )
         ):
@@ -1176,10 +1180,7 @@ async def verify_draft(
         for c in kept
     )
     citations = _build_citations(kept, readback, candidates)
-    if exact_verbatim:
-        final_text = render_exact_text([readback[c.evidence_refs[0]][0] for c in draft.claims])
-    else:
-        final_text = "\n".join(c.text for c in verified_claims)
+    final_text = "\n".join(c.text for c in verified_claims)
     return VerifiedResult(
         decision.action == "ANSWER",
         final_text,

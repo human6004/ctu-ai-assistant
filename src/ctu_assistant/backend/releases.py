@@ -26,6 +26,7 @@ router = APIRouter(dependencies=[Depends(check_ip)])
 class BuildRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
     snapshot_id: UUID
+    replace_backup: UUID | None = None
 
 
 def officer(db: DB, request: Request, credentials: Bearer) -> UserProfile:
@@ -41,26 +42,45 @@ def create_build(request: Request, credentials: Bearer, body: BuildRequest) -> r
     request.state.target = body.snapshot_id
     with pool.connection() as db:
         actor = officer(db, request, credentials)
-        try:
-            job = registry.enqueue(db, body.snapshot_id)
-        except UniqueViolation as exc:
-            raise HTTPException(409, "Đích staging đang bận.") from exc
-        if not job:
-            raise HTTPException(404, "Không tìm thấy snapshot sẵn sàng để dựng.")
-        target = db.execute(
-            "SELECT target,database_id FROM app.graph_targets WHERE job_id=%s", (job.job_id,)
-        ).fetchone()
-        if (
-            target
-            and "CTU_GRAPH_CONTROL" in os.environ
-            and control(target["target"], "start") != [target["database_id"]]
-        ):
-            raise HTTPException(409, "Sai đích staging.")
-        audit.record(
-            db, request.state.request_id, actor.id, "create_build", "success", target=job.job_id
-        )
-        identity.guard_write(db, actor.id, actor.login_session_id)
-        return job
+        return enqueue(db, request, actor, body)
+
+
+def enqueue(db: DB, request: Request, actor: UserProfile, body: BuildRequest) -> registry.BuildJob:
+    db.execute("SELECT pg_advisory_xact_lock(709)")
+    db.execute("SELECT app.hold_pointer()")
+    previous = db.execute("""
+        SELECT j.release_id, j.state FROM app.graph_targets t
+        JOIN app.build_jobs j USING(job_id,target) CROSS JOIN app.build_settings b
+        WHERE t.target IS DISTINCT FROM b.active_target
+    """).fetchone()
+    if previous and previous["state"] not in ("Failed", "Verified", "Approved", "Retired"):
+        raise HTTPException(409, "Đang chuẩn bị bản mới. Vui lòng đợi.")
+    if (
+        previous
+        and previous["state"] == "Retired"
+        and body.replace_backup != previous["release_id"]
+    ):
+        raise HTTPException(409, "Cần xác nhận dùng lại chỗ của bản dự phòng trước khi tiếp tục.")
+    try:
+        job = registry.enqueue(db, body.snapshot_id)
+    except UniqueViolation as exc:
+        raise HTTPException(409, "Đích staging đang bận.") from exc
+    if not job:
+        raise HTTPException(404, "Không tìm thấy snapshot sẵn sàng để dựng.")
+    target = db.execute(
+        "SELECT target,database_id FROM app.graph_targets WHERE job_id=%s", (job.job_id,)
+    ).fetchone()
+    if (
+        target
+        and "CTU_GRAPH_CONTROL" in os.environ
+        and control(target["target"], "start") != [target["database_id"]]
+    ):
+        raise HTTPException(409, "Sai đích staging.")
+    audit.record(
+        db, request.state.request_id, actor.id, "create_build", "success", target=job.job_id
+    )
+    identity.guard_write(db, actor.id, actor.login_session_id)
+    return job
 
 
 @router.get(JOBS + "/{job_id}", operation_id="getBuild")

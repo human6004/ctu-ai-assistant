@@ -332,30 +332,8 @@
   font-size: var(--text-xs);
   line-height: 1.45;
 }
-.citation-details {
-  font-size: var(--text-xs);
-  color: var(--secondary);
-}
-.citation-details summary {
-  cursor: pointer;
-  color: var(--ctu-blue);
-  font-weight: var(--semibold);
-  padding: var(--space-1) 0;
-}
-.citation-details dl {
-  margin: var(--space-2) 0 0;
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  gap: var(--space-1);
-}
-.citation-details dt {
-  font-weight: var(--semibold);
-  color: var(--heading);
-}
-.citation-details dd {
-  margin: 0;
-  overflow-wrap: anywhere;
-}
+.source-image { margin: 10px 0; overflow: auto; }
+.source-image img { max-width: 100%; display: block; margin-top: 8px; }
 .chat-body .pending {
   color: var(--ctu-blue);
   margin: var(--space-6) 0;
@@ -614,7 +592,6 @@
 }
 .shell-mobile .answer-actions button,
 .shell-mobile .answer-actions summary,
-.shell-mobile .citation-details summary,
 .shell-mobile .clarify-options button,
 .shell-mobile .clarify-cancel {
   min-height: 44px;

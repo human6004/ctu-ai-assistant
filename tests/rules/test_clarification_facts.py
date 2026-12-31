@@ -12,7 +12,6 @@ from ctu_assistant.ai.rules import (
     ApplicabilityUnitInput,
     ConditionInput,
     ConditionOp,
-    Exclude,
     FactPredicate,
     OrgRequirement,
     SourcedFact,
@@ -32,7 +31,7 @@ def _tenure_unit(*predicates: FactPredicate) -> ApplicabilityUnitInput:
         doc_label="01/2026",
         unit_label="Điều 6",
         conditions=tuple(
-            ConditionInput(str(i), "thâm niên", "f1", expression=pred)
+            ConditionInput(str(i), "thâm niên", "f1", checks=(pred,))
             for i, pred in enumerate(predicates)
         ),
     )
@@ -90,7 +89,7 @@ def test_clarification_can_refine_a_compatible_question_bound(reply: str, result
 def test_missing_source_condition_cannot_be_resolved_by_asking_about_tenure() -> None:
     unit = _tenure_unit(FactPredicate("years_of_service", "gte", 5))
     for condition in (
-        ConditionInput("other", "Điều kiện bổ sung", "f2", expression=None),
+        ConditionInput("other", "Điều kiện bổ sung", "f2"),
         replace(unit.conditions[0], verified=False),
     ):
         result = evaluate_applicability(
@@ -216,9 +215,9 @@ def test_build_clarification_options_grounded_in_verified_units_and_conditions()
                 "c1",
                 "có thâm niên từ đủ 5 năm trở lên và không trong thời gian tập sự",
                 "f1",
-                expression=Exclude(
-                    base=FactPredicate("years_of_service", "gte", 5),
-                    exception=FactPredicate("on_probation", "eq", True),
+                checks=(
+                    FactPredicate("years_of_service", "gte", 5),
+                    FactPredicate("on_probation", "eq", False),
                 ),
             ),
         ),

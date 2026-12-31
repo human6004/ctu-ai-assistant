@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState, type RefObject, type SubmitEvent } from "react";
 import {
-  Activity, ArrowUp, BookOpen, CalendarDays, CircleAlert, LoaderCircle, MessageCircle,
+  ArrowUp, BookOpen, CalendarDays, CircleAlert, LoaderCircle, MessageCircle,
   PencilLine, RefreshCw, Sparkles, Square, ThumbsDown,
 } from "lucide-react";
 import type { AccountProps } from "../account/Account";
@@ -27,14 +27,14 @@ const stages: Record<chat.Stage, string> = {
 };
 
 const partialReasons: Record<string, string> = {
-  conflict: "Còn mâu thuẫn giữa các quy định chưa đủ căn cứ để chọn",
+  conflict: "Một phần câu trả lời chưa nhất quán với căn cứ",
   missing_data: "Văn bản được dẫn chiếu chưa có trong dữ liệu hiện hành",
   unresolved_reference: "Dẫn chiếu chưa xác định được văn bản hoặc điều khoản đích",
 };
 const abstainReasons: Record<string, string> = {
   out_of_scope: "Ngoài phạm vi hỗ trợ",
   needs_planner: "Câu hỏi nhiều ý định, cần tách riêng",
-  conflict: "Có mâu thuẫn giữa các quy định, chưa đủ căn cứ đã xác minh để chọn",
+  conflict: "Chưa thể kết luận vì thông tin chưa nhất quán với căn cứ",
   missing_fact: "Cần làm rõ thêm dữ kiện để xác định quy định áp dụng",
   missing_data: "Thiếu văn bản được dẫn chiếu trong dữ liệu hiện hành",
   unresolved_reference: "Dẫn chiếu chưa xác định được văn bản hoặc điều khoản đích",
@@ -74,7 +74,7 @@ type Line = Pick<chat.Message, "role" | "text" | "status" | "execution" | "run_i
     | "clarify_options"
     | "clarify_expires_at"
   >>
-  & { id: string; steps?: chat.Stage[] };
+  & { id: string };
 type Issue = { text: string; reload: boolean; blocking?: boolean };
 type FeedbackSelection = { conversationId: string; question: Line; answer: Line };
 
@@ -828,7 +828,6 @@ export function useChat(
   function applyStreamEvent(
     runId: string,
     liveReleaseRef: { current: string | null | undefined },
-    steps: chat.Stage[],
     item: chat.StreamEvent,
   ) {
     if (item.event === "run.started") {
@@ -839,7 +838,6 @@ export function useChat(
         ? { ...line, execution: "cancelled", clarify_expires_at: null } : line));
     }
     if (item.event === "progress") {
-      steps.push(item.stage);
       setProgress(`Đang ${stages[item.stage].toLowerCase()}…`);
     }
     if (item.event === "clarify") {
@@ -909,7 +907,6 @@ export function useChat(
                 status: "CLARIFY",
                 abstain_reason: item.abstain_reason,
                 execution: "waiting_clarification",
-                steps: [...steps],
                 release_id: line.release_id ?? liveReleaseRef.current,
               };
             }
@@ -927,7 +924,6 @@ export function useChat(
               abstain_reason: item.abstain_reason,
               contact_guidance: item.contact_guidance,
               execution: "completed",
-              steps: [...steps],
               release_id: line.release_id ?? liveReleaseRef.current,
             };
           }
@@ -1000,7 +996,6 @@ export function useChat(
           ]);
           setProgress("Đã gửi dữ kiện bổ sung. Đang tiếp tục lượt…");
         }
-        const steps: chat.Stage[] = [];
         const liveReleaseRef = { current: pendingClarify.release_id ?? undefined };
         const next = await chat.follow(
           user.login_session_id,
@@ -1010,7 +1005,7 @@ export function useChat(
             if (operation.current !== op || op.runId !== runId || signal.aborted) return;
             op.phase = item.event === "run.completed" ? "completed" : "running";
             if (!visible()) return;
-            applyStreamEvent(runId, liveReleaseRef, steps, item);
+            applyStreamEvent(runId, liveReleaseRef, item);
           },
           resumed.last_event_id,
         );
@@ -1148,13 +1143,12 @@ export function useChat(
         },
       ]);
       if (target.current === destination) setProgress("Đã gửi câu hỏi. Đang chờ Trợ lý…");
-      const steps: chat.Stage[] = [];
       const liveReleaseRef: { current: string | null | undefined } = { current: undefined };
       const next = await chat.follow(user.login_session_id, run_id, signal, item => {
         if (operation.current !== op || op.runId !== run_id || signal.aborted) return;
         op.phase = item.event === "run.completed" ? "completed" : "running";
         if (!visible()) return;
-        applyStreamEvent(run_id, liveReleaseRef, steps, item);
+        applyStreamEvent(run_id, liveReleaseRef, item);
       });
       if (next === "history" && visible()) await readResult(destination, run_id, signal, visible);
     } catch (error) {
@@ -1449,7 +1443,7 @@ export function ChatMain({ controller }: { controller: ChatController }) {
                     <ContactGuidance guidance={line.contact_guidance} citations={line.citations} />
                   )}
                   {line.role === "assistant" && !!line.citations?.length && (
-                    <CitationCards sessionId={controller.sessionId} runId={line.run_id} citations={line.citations} asOf={line.as_of} releaseId={line.release_id} />
+                    <CitationCards sessionId={controller.sessionId} runId={line.run_id} citations={line.citations} asOf={line.as_of} />
                   )}
                   {controller.observedId === line.run_id && line.execution === "running" && isLastOfRun &&
                     <small>Đang theo dõi lượt này.</small>}
@@ -1487,12 +1481,6 @@ export function ChatMain({ controller }: { controller: ChatController }) {
                   {isLastOfRun && line.execution === "failed" && <small>Không thể hoàn tất lượt hỏi này.</small>}
                   {line.role === "assistant" && (line.message_kind ?? "answer") === "answer" && line.execution === "completed" && (
                     <div className="answer-actions">
-                      {!!line.steps?.length && (
-                        <details>
-                          <summary aria-label="Xem tiến trình" title="Xem tiến trình"><Activity /></summary>
-                          <ol>{line.steps.map((step, stepIndex) => <li key={stepIndex}>{stages[step]}</li>)}</ol>
-                        </details>
-                      )}
                       {line.as_of && (
                         <details>
                           <summary aria-label="Xem ngày xét" title={`Ngày xét ${formatDate(line.as_of)}`}><CalendarDays /></summary>

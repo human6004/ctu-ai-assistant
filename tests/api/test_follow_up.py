@@ -3,7 +3,6 @@
 import asyncio
 from collections.abc import Iterator, Sequence
 from datetime import date
-from secrets import token_bytes
 from threading import Event
 from typing import Any
 from uuid import uuid4
@@ -14,7 +13,7 @@ from api import test_clarification_resume as trial
 from api.test_clarification_resume import make_client, make_qa_handler, parse_sse_with_ids
 from fakes.models import ScriptedChatModel, StructuredHandler
 from fastapi.testclient import TestClient
-from fixtures.builder import graph_stack, login, login_account
+from fixtures.builder import login, login_account
 from neo4j import Driver
 from testcontainers.community.neo4j import Neo4jContainer
 
@@ -29,11 +28,18 @@ FOLLOW = "Thế còn mỗi tháng thì sao?"
 STANDALONE = "Mỗi tháng tôi được hưởng phụ cấp thâm niên bao nhiêu?"
 
 
-@pytest.fixture(scope="module")
-def dual_infra() -> Iterator[Infra]:
-    # Only the rollback suite restarts a stopped container and needs stable ports.
-    with graph_stack(dual=True, user=False) as (owner, containers, drivers):
-        yield owner, containers, drivers, token_bytes(32), token_bytes(32)
+dual_infra = trial.dual_infra
+
+
+@pytest.fixture(scope="module", autouse=True)
+def serving_graphs(dual_infra: Infra) -> Iterator[None]:
+    # Match the Web stack. Cold restarts are covered by test_clarification_resume.
+    with pytest.MonkeyPatch.context() as env:
+        env.setenv("CTU_GRAPH_ALWAYS_ON", "1")
+        for target, graph in dual_infra[1].items():
+            color = target.removeprefix("neo4j-").upper()
+            env.setenv(f"CTU_{color}_URI", graph.get_connection_url())
+        yield
 
 
 @pytest.fixture(autouse=True)
@@ -408,7 +414,8 @@ def test_new_release_rechecks_h1_while_resume_keeps_pinned_source(
         assert "1.000.000" not in str(rejected)
         assert "1.000.000" not in web.get(f"conversations/{cid}/messages").json()[-1]["text"]
         login(web, "ADMIN")
-        assert web.post(f"releases/{old}/rollback").status_code == 200
+        rollback = web.post(f"releases/{old}/rollback")
+        assert rollback.status_code == 200, rollback.text
 
 
 def test_asking_for_someone_else_cannot_use_speakers_tenure(

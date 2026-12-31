@@ -397,7 +397,7 @@ def _build_gap_note(
         return answer_mod.format_external_references(matching, advice=advice)
     if reason == "missing_data":
         return address_template(
-            "Văn bản được dẫn chiếu chưa có trong Graph Release hiện hành. "
+            "Văn bản được dẫn chiếu chưa có trong kho tài liệu hiện tại. "
             "Trợ lý không suy diễn nội dung đích; Anh/Chị vui lòng tra cứu bản chính thức.",
             address,
         )
@@ -461,6 +461,7 @@ class Runtime:
         memories: PersonalMemory | None = None,
         checkpointer: BaseCheckpointSaver[Any] | None = None,
         read_turn: Callable[[Run, UUID | None], PreviousTurn | None] | None = None,
+        read_originals: Callable[[UUID, tuple[Citation, ...]], dict[str, str]] | None = None,
     ):
         if model_timeout <= 0:
             raise ValueError("Thời gian chờ mô hình phải lớn hơn 0.")
@@ -471,6 +472,7 @@ class Runtime:
         self._personal: dict[UUID, dict[str, str]] = {}
         self.model = model
         self.read_turn = read_turn
+        self.read_originals = read_originals
         self.retrieval_config = retrieval_config or RetrievalConfig()
         self.budget_config = budget_config or (
             BudgetConfig(
@@ -1635,7 +1637,7 @@ class Runtime:
                     )
                     return {**updates, "route": "model_unavailable"}
                 name, args = agent.action(message)
-                call_id = message["tool_calls"][0].get("id")
+                call = message["tool_calls"][0]
                 if name not in choices:
                     break
                 if isinstance(args, agent.Finish):
@@ -1684,7 +1686,7 @@ class Runtime:
                     break
                 if key in seen:
                     available &= {"answer", "abstain"}
-                    agent.result(messages, name, args, {"error": "duplicate_query"}, call_id)
+                    agent.result(messages, name, args, {"error": "duplicate_query"}, call)
                     continue
                 seen.add(key)
                 budget.consume_iteration()
@@ -1720,7 +1722,7 @@ class Runtime:
                     }:
                         raise
                     available.discard("vector")
-                    agent.result(messages, name, args, {"error": "embedding_unavailable"}, call_id)
+                    agent.result(messages, name, args, {"error": "embedding_unavailable"}, call)
                     continue
                 write("checking_validity")
                 updates.update(self._record_search_result(state, result))
@@ -1760,7 +1762,7 @@ class Runtime:
                             "text": ev.quote,
                         }
                     )
-                agent.result(messages, name, args, rows, call_id)
+                agent.result(messages, name, args, rows, call)
         except SourceUnavailableError:
             return {"fixed": self._source_unavailable(state)}
         except BudgetExceededError:
@@ -2273,6 +2275,19 @@ class Runtime:
             filing_note = f"Giả định theo hội thoại này, ngày nộp hồ sơ là {event_date:%d/%m/%Y}."
             assumption_note = "\n".join(filter(None, (assumption_note, filing_note)))
 
+        async def answer_body(citations: tuple[Citation, ...], text: str) -> str:
+            if not exact_verbatim and "nguyên văn" not in run.question.casefold():
+                return text
+            originals = (
+                await asyncio.to_thread(self.read_originals, release.release_id, citations)
+                if self.read_originals
+                else {}
+            )
+            quotes = answer_mod.render_exact_text(citations, originals)
+            if exact_verbatim or text == "\n".join(c.quote for c in citations):
+                return quotes
+            return f"{quotes}\n\nTheo bản đã duyệt\n{text}"
+
         if pol.action == "ANSWER":
             extra_notes = _cited_temporal_notes(state.get("resolutions", []), result.citations)
             if reg_res is not None:
@@ -2282,9 +2297,9 @@ class Runtime:
             if assumption_note:
                 extra_notes.append(assumption_note)
             extra_notes = list(dict.fromkeys(extra_notes))
-            final_text = (
-                f"{result.text}\n\n" + "\n".join(extra_notes) if extra_notes else result.text
-            )
+            final_text = await answer_body(result.citations, result.text)
+            if extra_notes:
+                final_text += "\n\n" + "\n".join(extra_notes)
             write(
                 self._with_policy(
                     state,
@@ -2316,7 +2331,7 @@ class Runtime:
                 kept_claims = tuple(c for c in result.claims if c.claim_id in allowed_ids)
                 kept_citations = tuple(c for c in result.citations if c.claim_id in allowed_ids)
                 cited_notes = _cited_temporal_notes(state.get("resolutions", []), kept_citations)
-                body = "\n".join(c.text for c in kept_claims)
+                body = await answer_body(kept_citations, "\n".join(c.text for c in kept_claims))
                 extra = [
                     *cited_notes,
                     *answer_mod.format_scope_and_precedence_notes(reg_res, kept_citations),
@@ -2387,7 +2402,7 @@ class Runtime:
             kept_claims = tuple(c for c in result.claims if c.claim_id in allowed_ids)
             kept_citations = tuple(c for c in result.citations if c.claim_id in allowed_ids)
             cited_notes = _cited_temporal_notes(state.get("resolutions", []), kept_citations)
-            body = "\n".join(c.text for c in kept_claims)
+            body = await answer_body(kept_citations, "\n".join(c.text for c in kept_claims))
             if reg_res:
                 cited_notes.extend(
                     answer_mod.format_scope_and_precedence_notes(reg_res, kept_citations)

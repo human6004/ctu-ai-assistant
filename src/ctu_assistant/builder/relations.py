@@ -22,20 +22,12 @@ EFFECTS = {
 }
 
 LINKS = {
+    "Ban hành kèm theo": "PROMULGATES",
     "Căn cứ": "BASED_ON",
     "Dẫn chiếu": "CITES",
     "Dẫn chiếu điều khoản": "CITES",
     "Hướng dẫn thi hành": "GUIDES",
-    "Hợp nhất": "CONSOLIDATES",
     "Chuyển tiếp": "HAS_TRANSITION",
-}
-
-
-DERIVED = {
-    "AMEND": "AMENDS",
-    "SUPPLEMENT": "SUPPLEMENTS",
-    "REPLACE": "REPLACES",
-    "REPEAL": "REPEALS",
 }
 
 
@@ -58,16 +50,6 @@ def effect_links(
         plan.link(event, "TARGETS", target)
         return
     plan.link(event, "TARGETS", target, fragment=fragment, source_label=label, effect=effect)
-    if effect in DERIVED and start != owner:
-        plan.link(
-            start,
-            DERIVED[effect],
-            owner,
-            derived=True,
-            direct_basis=False,
-            rule=f"LegalEffect.{effect} -> target document",
-            effect_id=event,
-        )
 
 
 def map_relations(
@@ -81,7 +63,7 @@ def map_relations(
     units = {
         edge["end"]: edge["start"] for edge in plan.edges.values() if edge["kind"] == "HAS_VERSION"
     }
-    map_procedures(root, plan, documents, parts, ids, units, orgs)
+    map_procedures(root, plan, documents, parts, ids, orgs)
     for record, doc in documents.items():
         for pos, rel in enumerate(doc.relations, 1):
             source = rel.source or ""
@@ -220,16 +202,6 @@ def map_relations(
             elif kind == "HAS_TRANSITION" and not (version and rel.before):
                 reason = "incomplete_transition"
             if reason:
-                if fragment and target and reason == "unclassified":
-                    plan.link(
-                        ids[doc.key],
-                        "UNCLASSIFIED",
-                        target,
-                        source_label=label,
-                        fragment=fragment,
-                        verification_status="PENDING",
-                        direct_basis=False,
-                    )
                 plan.pending.append(
                     {
                         "record": record,
@@ -361,20 +333,6 @@ def map_organizations(
                     plan.pending.append(
                         {"record": record, "key": org.parent, "reason": "unknown_organization"}
                     )
-            changes = [("RENAMED_TO", org.renamed_from), ("SPLIT_FROM", org.split_from)]
-            changes.extend(("MERGED_INTO", k) for k in org.merged_from)
-            for kind, key in changes:
-                if not key:
-                    continue
-                if key not in orgs:
-                    plan.pending.append(
-                        {"record": record, "key": key, "reason": "unknown_organization"}
-                    )
-                    continue
-                start, end = (node, orgs[key]) if kind == "SPLIT_FROM" else (orgs[key], node)
-                plan.link(
-                    start, kind, end, fragment=part, effective_from=period(org)["effective_from"]
-                )
         for fn in doc.functions:
             part = parts[doc.key].get(fn.source or "")
             if not (
@@ -459,16 +417,12 @@ def map_organizations(
                 if comp_ver:
                     plan.link(version, "COMPLEMENTS", comp_ver, fragment=part)
             if app.condition:
-                cond_props: dict[str, object] = {"text": app.condition}
+                props = plan.nodes[version]["props"]
+                props["condition"] = app.condition
                 if app.condition_expr is not None:
-                    cond_props["expression_json"] = json.dumps(
+                    props["expression_json"] = json.dumps(
                         app.condition_expr, sort_keys=True, ensure_ascii=False
                     )
-                condition = plan.node(
-                    "ApplicabilityCondition", [version, app.condition], record, **cond_props
-                )
-                plan.link(condition, "SOURCED_FROM", part)
-                plan.link(version, "HAS_CONDITION", condition, fragment=part)
         for pr in doc.precedence_rules:
             part = parts[doc.key].get(pr.source or "")
             src_ver = plan.versions.get((doc.key, pr.source or ""))
@@ -505,10 +459,10 @@ def map_procedures(
     documents: dict[int, Document],
     parts: dict[str, dict[str, str]],
     ids: dict[str, str],
-    units: dict[str, str],
     orgs: dict[str, str],
 ) -> None:
-    forms: dict[tuple[str, str], str] = {}
+    # Legacy form metadata stays in the snapshot. Check the source without publishing unused nodes.
+    forms: set[tuple[str, str]] = set()
     for record, doc in documents.items():
         for form in doc.forms:
             part = parts[doc.key].get(form.source or "")
@@ -527,79 +481,18 @@ def map_procedures(
                     }
                 )
                 continue
-            fid = plan.node(
-                "Form",
-                [form.key, form.version],
-                record,
-                key=form.key,
-                version=form.version,
-                file_hash=form.file_hash,
-                **period(form),
-            )
-            forms[form.key, form.version] = fid
-            plan.link(
-                fid,
-                "SOURCED_FROM",
-                plan.node("SourceFile", form.file_hash, record, sha256=form.file_hash),
-            )
-            plan.link(fid, "SOURCED_FROM", part)
-            if form.attached:
-                plan.link(
-                    fid,
-                    "ATTACHED_TO",
-                    ids[doc.key],
-                    fragment=part,
-                    source_label="Văn bản gốc của biểu mẫu",
-                )
-            if form.issued:
-                plan.link(
-                    ids[doc.key],
-                    "ISSUES_FORM",
-                    fid,
-                    fragment=part,
-                    source_label="Văn bản gốc của biểu mẫu",
-                )
-            if form.appendix:
-                version = plan.versions.get((doc.key, form.appendix))
-                if version and plan.nodes[units[version]]["props"]["kind"] == "APPENDIX":
-                    plan.link(fid, "APPEARS_IN", units[version], fragment=part)
-                else:
-                    plan.pending.append(
-                        {"record": record, "key": form.key, "reason": "unknown_appendix"}
-                    )
+            forms.add((form.key, form.version))
 
-    def uses(record: int, node: str, part: str, refs: list[FormUse]) -> None:
+    def check_forms(record: int, part: str, refs: list[FormUse]) -> None:
         for ref in refs:
-            target = forms.get((ref.key, ref.version))
-            if not target:
+            if (ref.key, ref.version) not in forms:
                 plan.pending.append({"record": record, "key": ref.key, "reason": "unknown_form"})
-                continue
-            if ref.mandatory and ref.mandatory not in plan.nodes[part]["props"]["text"]:
+            elif ref.mandatory and ref.mandatory not in plan.nodes[part]["props"]["text"]:
                 plan.pending.append(
                     {"record": record, "key": ref.key, "reason": "unsupported_requirement"}
                 )
-                continue
-            plan.link(
-                node,
-                "REQUIRES_FORM" if ref.mandatory else "USES_FORM",
-                target,
-                fragment=part,
-                source_label="Biểu mẫu sử dụng",
-            )
 
     for record, doc in documents.items():
-        for form in doc.forms:
-            if not form.replaces:
-                continue
-            current = forms.get((form.key, form.version))
-            old = forms.get((form.key, form.replaces))
-            part = parts[doc.key].get(form.source or "")
-            if current and old and old != current and part and form.verified and dated(form):
-                plan.link(current, "REPLACES", old, fragment=part)
-            else:
-                plan.pending.append(
-                    {"record": record, "key": form.key, "reason": "unknown_replacement"}
-                )
         for proc in doc.procedures:
             part = parts[doc.key].get(proc.source or "")
             if not part or not proc.verified:
@@ -620,7 +513,7 @@ def map_procedures(
             )
             plan.link(pid, "SOURCED_FROM", issuer, fragment=part, source_label="Ban hành quy trình")
             plan.link(pid, "SOURCED_FROM", part)
-            uses(record, pid, part, proc.forms)
+            check_forms(record, part, proc.forms)
             for step in proc.steps:
                 source = parts[doc.key].get(step.source or "")
                 if not (
@@ -645,4 +538,4 @@ def map_procedures(
                 plan.link(pid, "HAS_STEP", sid, fragment=source)
                 if step.organization:
                     plan.link(orgs[step.organization], "RESPONSIBLE_FOR", sid, fragment=source)
-                uses(record, sid, source, step.forms)
+                check_forms(record, source, step.forms)

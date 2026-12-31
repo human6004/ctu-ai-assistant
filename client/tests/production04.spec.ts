@@ -20,8 +20,8 @@ if (process.env.VITE_UI_PREVIEW === "0") {
       const main = page.getByRole("main");
       for (const [route, text] of [
         ["documents", "Chưa kết nối nguồn văn bản"], ["account", email],
-        ["legal", channel === "mobile" ? 'Khu vực "Pháp chế" không khả dụng trên Mobile' : "Chưa có giao diện · Ticket 53"],
-        ["admin", channel === "mobile" ? 'Khu vực "Quản trị" không khả dụng trên Mobile' : "Chưa có giao diện · Ticket 54"],
+        ["legal", channel === "mobile" ? "Hãy mở trang này trên máy tính" : "Chưa mở được kho tài liệu"],
+        ["admin", channel === "mobile" ? "Hãy mở trang này trên máy tính" : "Quản lý tài khoản"],
       ]) {
         await page.evaluate(path => { location.hash = "/" + path; }, route);
         await expect(main).toContainText(text);

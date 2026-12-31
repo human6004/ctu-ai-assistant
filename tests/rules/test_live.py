@@ -71,7 +71,22 @@ def test_embeddings_check_response(monkeypatch: pytest.MonkeyPatch) -> None:
 def test_agent_rejects_untrusted_calls_and_missing_refs() -> None:
     import json
 
-    from ctu_assistant.ai.agent import action
+    from ctu_assistant.ai.agent import Search, action, result
+
+    messages: list[dict[str, Any]] = []
+    result(
+        messages,
+        "fulltext",
+        Search(query="test"),
+        [],
+        {
+            "id": "a",
+            "extra_content": {"provider": {"thought_signature": "opaque", "other": "PRIVATE"}},
+        },
+    )
+    call_data = messages[0]["tool_calls"][0]
+    assert call_data["extra_content"] == {"provider": {"thought_signature": "opaque"}}
+    assert call_data["id"] == "a" and "PRIVATE" not in str(messages)
 
     def call(name: str, **args: object) -> tuple[str, object]:
         return action(

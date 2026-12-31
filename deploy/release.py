@@ -13,6 +13,7 @@ from uuid import UUID
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("action", choices=("build", "status", "approve", "activate", "rollback"))
 parser.add_argument("id", type=UUID)
+parser.add_argument("--replace-backup", type=UUID, help="Xác nhận dùng lại đích của bản dự phòng này")
 parser.add_argument("--email", default=os.getenv("ADMIN_EMAIL", "admin@example.org"))
 args = parser.parse_args()
 origin = f"https://localhost:{int(os.getenv('CTU_PORT', '8443'))}"
@@ -38,7 +39,10 @@ headers["Authorization"] = (
     "Bearer " + request("auth/login", {"email": args.email, "password": password})["access_token"]
 )
 if args.action == "build":
-    result = request("releases/jobs", {"snapshot_id": str(args.id)})
+    build = {"snapshot_id": str(args.id)}
+    if args.replace_backup:
+        build["replace_backup"] = str(args.replace_backup)
+    result = request("releases/jobs", build)
 elif args.action == "status":
     result = request(f"releases/jobs/{args.id}")
 else:
