@@ -6,7 +6,8 @@ import math
 import re
 import subprocess
 import sys
-from io import BytesIO
+import zlib
+from struct import pack
 from typing import Any
 
 from fastapi import HTTPException
@@ -101,6 +102,34 @@ def extract(pdf: Any) -> list[dict[str, Any]]:
     return units
 
 
+def render_png(page: Any, crop: list[float] | None) -> bytes:
+    bitmap = page.render(scale=min(2, 1800 / max(page.get_size())), rev_byteorder=True)
+    w, h = bitmap.width, bitmap.height
+    left, top, right, bottom = 0, 0, w, h
+    if crop:
+        left, top = max(0, int(w * crop[0]) - 4), max(0, int(h * crop[1]) - 4)
+        right, bottom = min(w, int(w * crop[2]) + 5), min(h, int(h * crop[3]) + 5)
+    if bitmap.mode != "RGB" or left >= right or top >= bottom:
+        raise ValueError
+
+    def chunk(kind: bytes, data: bytes) -> bytes:
+        return pack(">I", len(data)) + kind + data + pack(">I", zlib.crc32(kind + data))
+
+    # PNG truecolor, 8 bits per channel, no row filter or bitmap padding.
+    header = pack(">IIBBBBB", right - left, bottom - top, 8, 2, 0, 0, 0)
+    pixels = bytes(bitmap.buffer)
+    rows = b"".join(
+        b"\0" + pixels[y * bitmap.stride + left * 3 : y * bitmap.stride + right * 3]
+        for y in range(top, bottom)
+    )
+    return (
+        b"\x89PNG\r\n\x1a\n"
+        + chunk(b"IHDR", header)
+        + chunk(b"IDAT", zlib.compress(rows))
+        + chunk(b"IEND", b"")
+    )
+
+
 if __name__ == "__main__":
     if sys.platform == "linux":
         import resource
@@ -114,21 +143,7 @@ if __name__ == "__main__":
             raise ValueError
         num = int(sys.argv[1])
         if num:
-            current = pdf[num - 1]
-            image = current.render(scale=min(2, 1800 / max(current.get_size()))).to_pil()
-            crop = json.loads(sys.argv[2])
-            if crop:
-                w, h = image.size
-                image = image.crop(
-                    (
-                        max(0, int(w * crop[0]) - 4),
-                        max(0, int(h * crop[1]) - 4),
-                        min(w, int(w * crop[2]) + 5),
-                        min(h, int(h * crop[3]) + 5),
-                    )
-                )
-            buffer = BytesIO()
-            image.save(buffer, "PNG")
-            print(json.dumps(base64.b64encode(buffer.getvalue()).decode()))
+            image = render_png(pdf[num - 1], json.loads(sys.argv[2]))
+            print(json.dumps(base64.b64encode(image).decode()))
         else:
             print(json.dumps(extract(pdf)))
