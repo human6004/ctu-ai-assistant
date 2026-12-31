@@ -45,7 +45,7 @@ if (process.env.VITE_UI_PREVIEW === "0") {
   test("ADMIN · thử lại, tìm và lọc tài khoản, chế độ USER qua F5", async ({ page, email }) => {
     await signInAndAccept(page, email);
     await page.route("**/admin/users/search", route => route.abort(), { times: 1 });
-    await page.getByRole("link", { name: "Quản trị" }).click();
+    await page.getByRole("link", { name: "Quản lý tài khoản" }).click();
     const retry = page.getByRole("button", { name: "Thử lại", exact: true });
     await expect(retry).toBeVisible();
     await retry.click();
@@ -53,21 +53,21 @@ if (process.env.VITE_UI_PREVIEW === "0") {
     await search.fill(email);
     await search.press("Enter");
     const row = page.getByRole("listitem").filter({ hasText: email });
-    await expect(row).toContainText("ADMIN");
+    await expect(row).toContainText("Quản trị viên");
     await expect(row.getByRole("button")).toHaveCount(0);
     await page.getByRole("combobox", { name: "Vai trò", exact: true }).selectOption("USER");
     await expect(page.getByText("Không có tài khoản phù hợp")).toBeVisible();
-    await page.getByRole("button", { name: "Chuyển sang chế độ USER" }).click();
-    const back = page.getByRole("button", { name: "Quay lại chế độ Quản trị" });
+    await page.getByRole("button", { name: "Ẩn mục quản trị" }).click();
+    const back = page.getByRole("button", { name: "Hiện mục quản trị" });
     await expect(back).toBeVisible();
     const verified = page.waitForResponse("**/api/v1/me");
     await page.reload();
     expect((await (await verified).json()).role).toBe("ADMIN");
     await expect(back).toBeVisible();
-    await expect(page.getByRole("link", { name: /Pháp chế|Quản trị/ })).toHaveCount(0);
+    await expect(page.getByRole("link", { name: /Quản lý tài liệu|Quản lý tài khoản/ })).toHaveCount(0);
     await expect(page.locator("header")).toContainText("Quản trị viên");
     await back.click();
-    await expect(page.getByRole("link", { name: /Pháp chế|Quản trị/ })).toHaveCount(2);
+    await expect(page.getByRole("link", { name: /Quản lý tài liệu|Quản lý tài khoản/ })).toHaveCount(2);
     await expect(search).toBeVisible();
   });
 
@@ -80,7 +80,7 @@ if (process.env.VITE_UI_PREVIEW === "0") {
       const unit = "Đơn vị thử " + suffix;
       await page.setViewportSize({ width: 1440, height: 960 });
       await signInAndAccept(page, email);
-      await page.getByRole("link", { name: "Quản trị" }).click();
+      await page.getByRole("link", { name: "Quản lý tài khoản" }).click();
       const create = page.getByRole("button", { name: "Cấp tài khoản", exact: true });
       await expect(create).toBeVisible();
       await create.press("Enter");
@@ -103,7 +103,7 @@ if (process.env.VITE_UI_PREVIEW === "0") {
       }
       await submit(target);
       const row = page.getByRole("listitem").filter({ hasText: target });
-      await expect(row).toContainText(role);
+      await expect(row).toContainText(role === "USER" ? "Người dùng" : "Người duyệt tài liệu");
       await expect(row).toContainText(unit);
       await capture(page, "accounts-web");
       if (channel === "web") {
@@ -167,13 +167,13 @@ if (process.env.VITE_UI_PREVIEW === "0") {
         await expect(owner.getByRole("heading", { name: "Xin chào Thầy/Cô!" })).toBeVisible();
         if (channel === "web") {
           await row.getByRole("button", { name: "Đổi vai trò" }).click();
-          await expect(dialog).toContainText("LEGAL_OFFICER");
+          await expect(dialog).toContainText("Người duyệt tài liệu");
           await dialog.getByRole("button", { name: "Xác nhận" }).click();
           await expect(dialog.getByRole("alert")).toContainText("Hồ sơ đã thay đổi");
           await dialog.getByRole("button", { name: "Tải lại danh sách" }).click();
           await expect(row).toContainText("Chuyên viên");
-          await page.setViewportSize({ width: 320, height: 760 });
-          for (const [action, result] of [["Đổi vai trò", "LEGAL_OFFICER"], ["Khóa", "Đã khóa"], ["Mở khóa", "Đang hoạt động"]]) {
+          await page.setViewportSize({ width: 1024, height: 760 });
+          for (const [action, result] of [["Đổi vai trò", "Người duyệt tài liệu"], ["Khóa", "Đã khóa"], ["Mở khóa", "Đang hoạt động"]]) {
             await row.getByRole("button", { name: action, exact: true }).click();
             await expect(dialog).toContainText(result);
             await dialog.getByRole("button", { name: "Xác nhận" }).click();

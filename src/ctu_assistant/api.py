@@ -7,6 +7,7 @@ from base64 import b64decode
 from collections.abc import AsyncIterator, Callable, Mapping
 from contextlib import ExitStack, asynccontextmanager
 from datetime import date
+from functools import partial
 from http import HTTPStatus
 from pathlib import Path
 from typing import Any
@@ -31,7 +32,7 @@ from ctu_assistant import endpoints, registry
 from ctu_assistant.ai import long_term, memory
 from ctu_assistant.ai.retrieval import BudgetConfig, RetrievalConfig
 from ctu_assistant.ai.runtime import DEFAULT_MODEL_TIMEOUT, Runtime
-from ctu_assistant.backend import accounts, conversations, identity, operations, releases
+from ctu_assistant.backend import accounts, conversations, identity, knowledge, operations, releases
 from ctu_assistant.backend.events import DEFAULT_HEARTBEAT_SECONDS, Problem
 from ctu_assistant.backend.limits import Limits
 from ctu_assistant.graph.control import credentials
@@ -210,6 +211,9 @@ def create_app(
                             budget_config=budget_config,
                             model_timeout=model_timeout,
                             checkpointer=checkpointer,
+                            read_originals=partial(conversations.read_originals, pool, source_root)
+                            if source_root
+                            else None,
                             memories=app.state.memories
                             if automatic_memory and getattr(model, "is_local", False) is True
                             else None,
@@ -324,6 +328,7 @@ def create_app(
         conversations.router,
         operations.router,
         releases.router,
+        knowledge.router,
     ):
         app.include_router(router, prefix=API_PREFIX, responses=responses)
     return app

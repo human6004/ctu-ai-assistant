@@ -60,7 +60,7 @@ services:
       LLM_BASE_URL: ${LLM_BASE_URL:-}
       LLM_MODEL: ${LLM_MODEL:-}
     secrets: [blue_auth, green_auth, llm_api_key, embedding_api_key]
-    volumes: [sources:/var/lib/ctu-files:ro]
+    volumes: [sources:/var/lib/ctu-files]
 
 volumes:
   blue:

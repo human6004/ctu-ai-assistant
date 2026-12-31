@@ -47,13 +47,9 @@ test("Tiến trình đúng từng lượt SSE, không thêm bước kiểm chứ
   }, { times: 1 });
   await ask(page, "Trợ lý làm được gì?", "Đại học Cần Thơ");
   const reply = page.getByRole("log").getByRole("article").last();
-  await reply.getByLabel("Xem tiến trình").click();
-  await expect(reply).toContainText(/tìm hiểu câu hỏi.*soạn câu trả lời.*kiểm tra câu trả lời/i);
-  await page.screenshot({ path: "test-results/user-chat-progress.png" });
+  await expect(reply.getByLabel("Xem tiến trình")).toHaveCount(0);
   await ask(page, "Tôi được nghỉ phép bao nhiêu ngày?", "chưa thể kiểm tra căn cứ");
-  await reply.getByLabel("Xem tiến trình").click();
-  await expect(reply).toContainText(/tìm hiểu câu hỏi/i);
-  await expect(reply).not.toContainText(/soạn câu trả lời|kiểm tra câu trả lời/i);
+  await expect(reply).not.toContainText(/UNAVAILABLE|Graph Release|Xem tiến trình/);
   await expect(reply).toContainText("Nguồn hoặc mô hình chưa sẵn sàng");
   await expect(page.getByRole("log")).not.toContainText(/Dữ liệu mẫu|Trích dẫn mẫu/);
 });
@@ -1597,7 +1593,7 @@ test("Hồ sơ thật và bộ nhớ cá nhân chỉ đọc khi mở Tài khoả
   await go(page, "Tài khoản");
   const main = page.getByRole("main");
   await expect(main).toContainText(email);
-  await expect(main).toContainText("Cán bộ, giảng viên");
+  await expect(main).toContainText("Người dùng");
   await expect(main).toContainText("Dữ liệu mẫu");
   await expect(main.getByRole("combobox", { name: "Vai trò" })).toHaveCount(0);
   await expect(main.getByRole("switch")).toHaveCount(0);
@@ -1711,8 +1707,8 @@ test("Các màn hình dùng chung giữ đúng vai trò và vừa khung ở màn
     await signInAndAccept(page, email);
     await expect(page.getByText("Xin chào Anh/Chị!")).toBeVisible();
     if (role === "ADMIN") {
-      await go(page, "Quản trị");
-      await page.getByRole("button", { name: "Chuyển sang chế độ USER" }).click();
+      await go(page, "Quản lý tài khoản");
+      await page.getByRole("button", { name: "Ẩn mục quản trị" }).click();
     }
     const main = page.getByRole("main");
     await go(page, "Tra cứu văn bản");
@@ -1733,7 +1729,7 @@ test("Các màn hình dùng chung giữ đúng vai trò và vừa khung ở màn
     await page.setViewportSize({ width: 1024, height: 768 });
     await go(page, "Tài khoản");
     await expect(main).toContainText(email);
-    await expect(main).toContainText(role === "ADMIN" ? "Quản trị viên" : "Cán bộ pháp chế");
+    await expect(main).toContainText(role === "ADMIN" ? "Quản trị viên" : "Người duyệt tài liệu");
     await checkWidth();
     await main.getByRole("button", { name: "Đăng xuất" }).click();
     await expect(page.getByRole("button", { name: "Đăng nhập", exact: true })).toBeVisible();

@@ -136,51 +136,19 @@ async function askByTap(page: Page, question: string, expectedReply: string) {
   await expect(input(page)).toBeEditable();
 }
 
-test.describe("Web thu hẹp giữ nguyên quyền và điều hướng Web", () => {
-  test("Web thu hẹp 390×844 và 320×640 vẫn giữ điều hướng Pháp chế, Quản trị và chế độ USER", async ({ page }) => {
-    for (const [role, expectedLinks] of [
-      ["LEGAL_OFFICER", ["Hỏi đáp", "Lịch sử", "Tra cứu văn bản", "Tài khoản", "Pháp chế"]],
-      ["ADMIN", ["Hỏi đáp", "Lịch sử", "Tra cứu văn bản", "Tài khoản", "Pháp chế", "Quản trị"]],
-    ] as const) {
-      await page.setViewportSize({ width: 390, height: 844 });
-      const email = provision(role);
-      await signInAndAccept(page, email);
-      await expect(page.locator(".shell")).toHaveAttribute("data-channel", "web");
-
-      await menuButton(page).click();
-      const drawer = page.getByRole("dialog", { name: "Điều hướng" });
-      await expect(drawer).toBeVisible();
-      for (const label of expectedLinks) {
-        await expect(drawer.getByRole("link", { name: label, exact: true })).toBeVisible();
-      }
-      if (role === "LEGAL_OFFICER") {
-        await expect(drawer.getByRole("link", { name: "Quản trị", exact: true })).toHaveCount(0);
-      }
-
-      if (role === "ADMIN") {
-        await drawer.getByRole("link", { name: "Quản trị", exact: true }).click();
-        await expect(page.getByRole("heading", { level: 1, name: "Quản trị" })).toBeVisible();
-        await expect(page.getByRole("button", { name: "Chuyển sang chế độ USER" })).toBeVisible();
-        await page.screenshot({ path: shot("web-narrow-admin-390"), animations: "disabled" });
-
-        await page.getByRole("button", { name: "Chuyển sang chế độ USER" }).click();
-        await expect(page.getByRole("button", { name: "Quay lại chế độ Quản trị" })).toBeVisible();
-        await page.getByRole("button", { name: "Quay lại chế độ Quản trị" }).click();
-        await expect(page.getByRole("heading", { level: 1, name: "Quản trị" })).toBeVisible();
-
-        await page.setViewportSize({ width: 320, height: 640 });
-        await expectNoHorizontalOverflow(page, 320);
-        await expect(page.locator(".shell")).toHaveAttribute("data-channel", "web");
-      } else {
-        await drawer.getByRole("link", { name: "Pháp chế", exact: true }).click();
-        await expect(page.getByRole("heading", { level: 1, name: "Pháp chế" })).toBeVisible();
-      }
-
-      await page.getByRole("button", { name: "Hồ sơ cá nhân" }).click();
-      await page.getByRole("button", { name: "Đăng xuất" }).click();
-      await expect(signIn(page)).toBeVisible();
-    }
-  });
+test("Web trên điện thoại không mở quản trị kể cả bằng liên kết trực tiếp", async ({page}) => {
+  await page.setViewportSize({width:390,height:844});
+  const calls: string[] = [];
+  page.on("request", r => { if (/api\/v1\/(admin|knowledge|releases)/.test(r.url())) calls.push(r.url()); });
+  await signInAndAccept(page, provision("ADMIN"));
+  await menuButton(page).click();
+  await expect(page.getByRole("dialog").getByRole("link",{name:/Quản lý|Nhật ký thao tác/})).toHaveCount(0);
+  await page.keyboard.press("Escape");
+  for (const path of ["legal","admin","admin/audit"]) {
+    await page.goto("/#/"+path);
+    await expect(page.getByText("Hãy mở trang này trên máy tính")).toBeVisible();
+  }
+  expect(calls).toEqual([]);
 });
 
 test.describe("Mobile · Giao diện cảm ứng và năm nhóm UI", () => {
@@ -210,9 +178,9 @@ test.describe("Mobile · Giao diện cảm ứng và năm nhóm UI", () => {
       for (const label of ["Hỏi đáp", "Lịch sử", "Tra cứu văn bản", "Tài khoản"]) {
         await expect(drawer.getByRole("link", { name: label, exact: true })).toBeVisible();
       }
-      await expect(drawer.getByRole("link", { name: "Pháp chế" })).toHaveCount(0);
-      await expect(drawer.getByRole("link", { name: "Quản trị" })).toHaveCount(0);
-      await expect(page.getByRole("button", { name: "Quay lại chế độ Quản trị" })).toHaveCount(0);
+      await expect(drawer.getByRole("link", { name: "Quản lý tài liệu" })).toHaveCount(0);
+      await expect(drawer.getByRole("link", { name: "Quản lý tài khoản" })).toHaveCount(0);
+      await expect(page.getByRole("button", { name: "Hiện mục quản trị" })).toHaveCount(0);
 
       if (role === "USER") {
         await page.evaluate(() => document.fonts.ready);
@@ -238,11 +206,11 @@ test.describe("Mobile · Giao diện cảm ứng và năm nhóm UI", () => {
         const expectedTitle =
           role === "USER" || (role === "LEGAL_OFFICER" && path.startsWith("#/admin"))
             ? "Không có quyền truy cập"
-            : "Không khả dụng trên Mobile";
+            : "Chỉ dùng trên máy tính";
         await expect(page.getByRole("heading", { level: 1, name: expectedTitle })).toBeVisible();
         await expect(page.getByRole("alert")).toBeVisible();
         await expect(page.getByText(/Tổng quan pháp chế|Tổng quan quản trị|Cấu hình mô hình|Nhật ký kiểm toán/)).toHaveCount(0);
-        await expect(page.getByRole("button", { name: "Chuyển sang chế độ USER" })).toHaveCount(0);
+        await expect(page.getByRole("button", { name: "Ẩn mục quản trị" })).toHaveCount(0);
       }
 
       if (role === "ADMIN") {
@@ -276,8 +244,8 @@ test.describe("Mobile · Giao diện cảm ứng và năm nhóm UI", () => {
     await expect(page.locator(".shell")).toHaveAttribute("data-channel", "mobile");
     await menuButton(page).tap();
     const drawer = page.getByRole("dialog", { name: "Điều hướng" });
-    await expect(drawer.getByRole("link", { name: "Quản trị" })).toHaveCount(0);
-    await expect(drawer.getByRole("link", { name: "Pháp chế" })).toHaveCount(0);
+    await expect(drawer.getByRole("link", { name: "Quản lý tài khoản" })).toHaveCount(0);
+    await expect(drawer.getByRole("link", { name: "Quản lý tài liệu" })).toHaveCount(0);
   });
 
   test("AC2 · Drawer cảm ứng, chọn và tạo hội thoại, Back/Forward/F5 và không cuộn ngang với tiêu đề dài", async ({ page }) => {
@@ -638,8 +606,7 @@ test.describe("Mobile · Giao diện cảm ứng và năm nhóm UI", () => {
     expect(messagePosts).toHaveLength(1);
 
     const firstReply = thread(page).getByRole("article").last();
-    await firstReply.getByLabel("Xem tiến trình").tap();
-    await expect(firstReply).toContainText(/tìm hiểu câu hỏi.*soạn câu trả lời.*kiểm tra câu trả lời/i);
+    await expect(firstReply).not.toContainText(/ANSWERED|Graph Release|Xem tiến trình/);
     await expect(thread(page)).not.toContainText(/Dữ liệu mẫu|Trích dẫn mẫu/);
 
     await page.reload();

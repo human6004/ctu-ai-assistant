@@ -7,8 +7,9 @@ import { StateView } from "../app/StateView";
 import { auditDetail, searchAudit, type AuditEvent, type AuditSearch } from "../transport/audit";
 
 const actions = {
-  create_build: "Tạo tác vụ Builder", approve_release: "Xác nhận nội dung Graph Release",
-  activate_release: "Kích hoạt Graph Release", rollback_release: "Rollback Graph Release",
+  upload_document: "Tải văn bản", edit_document: "Sửa bản trích", approve_document: "Duyệt văn bản",
+  create_build: "Chuẩn bị bản cập nhật", approve_release: "Duyệt bản cập nhật",
+  activate_release: "Áp dụng bản cập nhật", rollback_release: "Khôi phục bản trước",
   login: "Đăng nhập", change_password: "Đổi mật khẩu", update_preferences: "Cập nhật hồ sơ",
   search_users: "Tìm tài khoản", get_user: "Xem tài khoản", create_user: "Cấp tài khoản",
   update_user: "Sửa tài khoản", change_role: "Đổi vai trò", lock_user: "Khóa tài khoản",
@@ -16,7 +17,7 @@ const actions = {
 } satisfies Record<NonNullable<AuditEvent["action"]>, string>;
 
 const targets: Record<string, string> = {
-  account: "Tài khoản", configuration: "Cấu hình hệ thống", build_job: "Tác vụ Builder", release: "Graph Release",
+  account: "Tài khoản", configuration: "Cấu hình hệ thống", build_job: "Tài liệu", release: "Bản phát hành",
 };
 
 const timeZone = "Asia/Ho_Chi_Minh";
@@ -34,7 +35,7 @@ function display(event: AuditEvent) {
   };
 }
 
-type Row = ReturnType<typeof display> & { error?: string };
+type Row = ReturnType<typeof display>;
 
 function Detail({ account, id }: { account: AccountProps; id: string }) {
   const { state, value } = useAccountData(account, auditDetail, id);
@@ -43,12 +44,12 @@ function Detail({ account, id }: { account: AccountProps; id: string }) {
   return <>
     <p>Người thực hiện · {row.actor}</p>
     <p>Đối tượng · {row.target}</p>
-    <p>request_id · <code>{row.request_id}</code></p>
+    <p>Mã yêu cầu · <code>{row.request_id}</code></p>
     <p>Thời điểm · <time dateTime={value.occurred_at}>{row.time} · {formatDate(row.date)}</time></p>
   </>;
 }
 
-function Entry({ event, account }: { event: Row; account?: AccountProps }) {
+function Entry({ event, account }: { event: Row; account: AccountProps }) {
   const [open, setOpen] = useState(false);
   const result = event.result === "failure" ? "Thất bại" : "Thành công";
   return <li>
@@ -58,16 +59,12 @@ function Entry({ event, account }: { event: Row; account?: AccountProps }) {
         <span className="state-badge" data-status={result}>{result}</span>
         <small>{event.actor} · {event.time} · {formatDate(event.date)}</small>
       </summary>
-      {account ? open && <Detail account={account} id={event.request_id} /> : <>
-        <p>Đối tượng · {event.target}</p>
-        <p>request_id · <code>{event.request_id}</code></p>
-        {event.error && <p className="admin-error">{event.error}</p>}
-      </>}
+      {open && <Detail account={account} id={event.request_id} />}
     </details>
   </li>;
 }
 
-export function AuditList({ events, account }: { events: Row[]; account?: AccountProps }) {
+function AuditList({ events, account }: { events: Row[]; account: AccountProps }) {
   return events.length ? <ul className="result-list" aria-label="Nhật ký thao tác">
     {events.map(event => <Entry key={event.request_id} event={event} account={account} />)}
   </ul> : <StateView kind="empty" compact title="Không có sự kiện phù hợp" />;
@@ -124,9 +121,8 @@ export function Audit(account: AccountProps) {
   return <div className="shell-page admin">
     <div className="admin-flow">
       <div className="page-tools admin-bar">
-        <a href="#/admin"><ArrowLeft />Tổng quan quản trị</a>
+        <a href="#/admin"><ArrowLeft />Quản lý tài khoản</a>
       </div>
-      <h2>Audit Log</h2>
       <section className="shell-card admin-flow">
         <div className="page-tools">
           <h3>Nhật ký thao tác · Chỉ đọc</h3>
@@ -134,7 +130,7 @@ export function Audit(account: AccountProps) {
         </div>
         <form className="admin-grid" onSubmit={submit} autoComplete="off"
           onReset={() => { setInvalid(false); change(initial); }}>
-          <label>Người thực hiện<input className="control" name="actor" list="actors" placeholder="UUID hoặc anonymous"
+          <label>Người thực hiện<input className="control" name="actor" list="actors" placeholder="Tất cả"
             pattern={uuid + "|anonymous"} maxLength={36} /></label>
           <datalist id="actors"><option value={account.user.id}>Tôi</option><option value="anonymous">Chưa xác thực</option></datalist>
           <label>Hành động<select className="control" name="action">
@@ -151,7 +147,7 @@ export function Audit(account: AccountProps) {
           </select></label>
           <label>Từ ngày<input type="date" className="control" name="start" max="9999-12-31" /></label>
           <label>Đến ngày<input type="date" className="control" name="end" max="9999-12-31" /></label>
-          <label>Mã yêu cầu<input className="control" name="request_id" placeholder="request_id" pattern={uuid} maxLength={36} /></label>
+          <label>Mã yêu cầu<input className="control" name="request_id" placeholder="Không bắt buộc" pattern={uuid} maxLength={36} /></label>
           <div className="action-row">
             <button className="btn-primary">Tra cứu</button>
             <button type="reset" className="btn-secondary">Bỏ lọc</button>

@@ -3,7 +3,7 @@ import { useState, type SubmitEvent } from "react";
 import { accept, changePassword, signOut, Unauthorized, ProfileUnavailable, type UserProfile } from "../transport/session";
 import { PasswordField } from "./Login";
 
-export const roles = { ADMIN: "Quản trị viên", USER: "Cán bộ, giảng viên", LEGAL_OFFICER: "Cán bộ pháp chế" };
+export const roles = { ADMIN: "Quản trị viên", USER: "Người dùng", LEGAL_OFFICER: "Người duyệt tài liệu" };
 
 export type AccountProps = {
   user: UserProfile;

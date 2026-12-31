@@ -7,15 +7,12 @@ import pytest
 from ctu_assistant.ai.rules import (
     APPLICABILITY_RULES_VERSION,
     CONFLICT_RULES_VERSION,
-    AllOf,
-    AnyOf,
     ApplicabilityContext,
     ApplicabilityUnitInput,
     ClaimSignal,
     ConditionInput,
     Decision,
     EvaluatedRegulation,
-    Exclude,
     FactPredicate,
     OrgRequirement,
     PolicySignals,
@@ -266,18 +263,7 @@ def test_ac1_software_role_never_equated_to_subject_and_account_only_unit_not_le
     assert [f.key for f in res_unit.missing_facts] == ["organization"]
 
 
-def test_ac2_multi_group_subjects_org_hierarchy_and_conditions_three_valued_logic() -> None:
-    # Rule: (Giảng viên OR Nghiên cứu viên) AND Viên chức AND (CNTT or sub-unit)
-    #       AND ((years_of_service >= 5 OR has_phd == True) EXCLUDE on_probation == True)
-    cond_expr = Exclude(
-        base=AnyOf(
-            (
-                FactPredicate("years_of_service", "gte", 5),
-                FactPredicate("has_phd", "eq", True),
-            )
-        ),
-        exception=FactPredicate("on_probation", "eq", True),
-    )
+def test_multi_group_subjects_org_hierarchy_and_legacy_clarification() -> None:
     unit = ApplicabilityUnitInput(
         unit_id="u-allowance",
         version_id="v-allowance-2",
@@ -301,10 +287,13 @@ def test_ac2_multi_group_subjects_org_hierarchy_and_conditions_three_valued_logi
         conditions=(
             ConditionInput(
                 condition_id="c-tenure",
-                text="Có thâm niên từ đủ 5 năm hoặc có bằng tiến sĩ, trừ trường hợp đang tập sự.",
+                text="Có thâm niên từ đủ 5 năm, trừ trường hợp đang tập sự.",
                 source_fragment_id="f-c",
                 verified=True,
-                expression=cond_expr,
+                checks=(
+                    FactPredicate("years_of_service", "gte", 5),
+                    FactPredicate("on_probation", "eq", False),
+                ),
             ),
         ),
         issuer_scope="UNIT",
@@ -329,7 +318,7 @@ def test_ac2_multi_group_subjects_org_hierarchy_and_conditions_three_valued_logi
     assert res_ok.status == "SATISFIED"
     assert res_ok.missing_facts == ()
     assert res_ok.verbatim_conditions == (
-        ("Có thâm niên từ đủ 5 năm hoặc có bằng tiến sĩ, trừ trường hợp đang tập sự.", "f-c"),
+        ("Có thâm niên từ đủ 5 năm, trừ trường hợp đang tập sự.", "f-c"),
     )
 
     # 2. Exception triggered (on_probation=True) -> NOT_SATISFIED even with years=6.
@@ -349,7 +338,7 @@ def test_ac2_multi_group_subjects_org_hierarchy_and_conditions_three_valued_logi
     assert res_exc.condition_status == "NOT_SATISFIED"
     assert res_exc.missing_facts == ()
 
-    # 3. Missing years_of_service & has_phd can change conclusion -> UNKNOWN + CLARIFY via decide().
+    # 3. Missing years_of_service can change conclusion -> UNKNOWN + CLARIFY via decide().
     ctx_missing_material = ApplicabilityContext(
         question_facts=(
             SourcedFact("occupation", "Giảng viên", "question"),
@@ -362,7 +351,7 @@ def test_ac2_multi_group_subjects_org_hierarchy_and_conditions_three_valued_logi
     )
     res_miss = evaluate_applicability(unit, ctx_missing_material, as_of=DAY)
     assert res_miss.status == "UNKNOWN"
-    assert [f.key for f in res_miss.missing_facts] == ["years_of_service", "has_phd"]
+    assert [f.key for f in res_miss.missing_facts] == ["years_of_service"]
     pol = decide(
         PolicySignals(
             claims=(
@@ -393,41 +382,9 @@ def test_ac2_multi_group_subjects_org_hierarchy_and_conditions_three_valued_logi
     assert res_imm.status == "NOT_SATISFIED"
     assert res_imm.missing_facts == ()
 
-    # 5. Missing has_phd CANNOT change conclusion when years_of_service=6 already satisfies AnyOf -> SATISFIED!
-    assert res_ok.status == "SATISFIED" and res_ok.missing_facts == ()
-
-    # 6. Organization effective_to boundary (TBD) -> UNKNOWN without guessing.
     res_boundary = evaluate_applicability(unit, ctx_ok, as_of=date(2026, 12, 31))
     assert res_boundary.status == "UNKNOWN"
     assert res_boundary.organization_status == "UNKNOWN"
-
-    # 7. AllOf short-circuit: if first predicate fails, second missing fact does not trigger CLARIFY.
-    and_unit = ApplicabilityUnitInput(
-        unit_id="u-and",
-        version_id="v-and",
-        doc_id="d1",
-        doc_label="01/2026/QĐ-ĐHCT",
-        unit_label="Điều 1",
-        conditions=(
-            ConditionInput(
-                "c-and",
-                "Thâm niên >= 3 năm và hợp đồng không xác định thời hạn.",
-                source_fragment_id="f-and",
-                expression=AllOf(
-                    (
-                        FactPredicate("years_of_service", "gte", 3),
-                        FactPredicate("contract_type", "eq", "indefinite"),
-                    )
-                ),
-            ),
-        ),
-    )
-    res_and_fail = evaluate_applicability(
-        and_unit,
-        ApplicabilityContext(question_facts=(SourcedFact("years_of_service", 1, "question"),)),
-        as_of=DAY,
-    )
-    assert res_and_fail.status == "NOT_SATISFIED" and res_and_fail.missing_facts == ()
 
 
 def test_ac2_unverified_or_unencoded_free_text_never_guesses_or_clarifies_unsourced() -> None:
@@ -471,6 +428,9 @@ def test_ac2_unverified_or_unencoded_free_text_never_guesses_or_clarifies_unsour
     assert res_ft.status == "UNKNOWN"
     assert res_ft.condition_status == "UNKNOWN"
     assert res_ft.missing_facts == ()
+    scope = evaluate_applicability(free_text, ctx_gv, as_of=DAY, scope_only=True)
+    assert scope.status == "SATISFIED" and scope.condition_status == "UNKNOWN"
+    assert scope.verbatim_conditions == res_ft.verbatim_conditions
     assert res_ft.verbatim_conditions == (
         ("Chỉ áp dụng khi được Hội đồng khoa học đơn vị đánh giá xuất sắc.", "f-ft"),
     )
@@ -1474,9 +1434,7 @@ def test_ac2_empty_condition_never_grants_entitlement_or_requests_immaterial_fac
         "Quy định",
         "Điều 1",
         subjects=(SubjectRequirement("occupation", "Giảng viên", "f"),),
-        conditions=(
-            ConditionInput("c", "Điều kiện chưa mã hóa đầy đủ", "f", expression=AllOf(())),
-        ),
+        conditions=(ConditionInput("c", "Điều kiện chưa mã hóa đầy đủ", "f"),),
     )
     result = evaluate_applicability(unit, ApplicabilityContext(), as_of=DAY)
     assert result.condition_status == "UNKNOWN"
@@ -1499,7 +1457,7 @@ def test_ac1_unknown_and_clarify_preserve_used_profile_assumptions() -> None:
                 "c-tenure",
                 "Thâm niên từ đủ 5 năm",
                 source_fragment_id="f-1",
-                expression=FactPredicate("years_of_service", "gte", 5),
+                checks=(FactPredicate("years_of_service", "gte", 5),),
             ),
         ),
     )

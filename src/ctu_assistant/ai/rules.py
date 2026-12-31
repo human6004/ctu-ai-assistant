@@ -731,6 +731,8 @@ def preserves_case_condition(claim: str, source: str) -> bool:
         return False
     if re.search(r"\b(?:từ đủ|trở lên|không trong thời gian)\b", quote):
         return False
+    if "trừ trường hợp" in quote:
+        return "trừ" in text.split()
     if "trường hợp" not in quote:
         return True
     # Only accept a verbatim first clause followed by a distinct, explicitly named activity.
@@ -1034,17 +1036,6 @@ def extract_clarification_facts(
     return state_facts, tuple(excluded), event_date
 
 
-def _collect_predicates(expr: ConditionExpr) -> list[FactPredicate]:
-    if isinstance(expr, FactPredicate):
-        return [expr]
-    if isinstance(expr, (AllOf, AnyOf)):
-        out: list[FactPredicate] = []
-        for item in expr.items:
-            out.extend(_collect_predicates(item))
-        return out
-    return [*_collect_predicates(expr.base), *_collect_predicates(expr.exception)]
-
-
 def build_clarification_options(
     missing_keys: Sequence[str],
     *,
@@ -1065,9 +1056,9 @@ def build_clarification_options(
         thresholds: set[int] = set()
         for unit in units:
             for cond in unit.conditions:
-                if not cond.verified or not cond.source_fragment_id or cond.expression is None:
+                if not cond.verified or not cond.source_fragment_id or not cond.checks:
                     continue
-                for pred in _collect_predicates(cond.expression):
+                for pred in cond.checks:
                     if pred.fact_key != "years_of_service":
                         continue
                     value = pred.value
@@ -1199,31 +1190,12 @@ class FactPredicate:
 
 
 @dataclass(frozen=True)
-class AllOf:
-    items: tuple[ConditionExpr, ...]
-
-
-@dataclass(frozen=True)
-class AnyOf:
-    items: tuple[ConditionExpr, ...]
-
-
-@dataclass(frozen=True)
-class Exclude:
-    base: ConditionExpr
-    exception: ConditionExpr
-
-
-type ConditionExpr = FactPredicate | AllOf | AnyOf | Exclude
-
-
-@dataclass(frozen=True)
 class ConditionInput:
     condition_id: str
     text: str
     source_fragment_id: str | None
     verified: bool = True
-    expression: ConditionExpr | None = None
+    checks: tuple[FactPredicate, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -1471,58 +1443,6 @@ def _eval_predicate(
     return ("SATISFIED" if matched else "NOT_SATISFIED"), (fact,), ()
 
 
-def _eval_condition_expr(
-    expr: ConditionExpr, effective: dict[str, SourcedFact]
-) -> tuple[ApplicabilityStatus, tuple[SourcedFact, ...], tuple[str, ...]]:
-    if isinstance(expr, FactPredicate):
-        return _eval_predicate(expr, effective)
-    if isinstance(expr, AllOf):
-        if not expr.items:
-            return "UNKNOWN", (), ()
-        used: list[SourcedFact] = []
-        missing: list[str] = []
-        any_unknown = False
-        for item in expr.items:
-            st, u, m = _eval_condition_expr(item, effective)
-            if st == "NOT_SATISFIED":
-                return "NOT_SATISFIED", u, ()
-            used.extend(u)
-            if st == "UNKNOWN":
-                any_unknown = True
-                for k in m:
-                    if k not in missing:
-                        missing.append(k)
-        return ("UNKNOWN" if any_unknown else "SATISFIED"), tuple(used), tuple(missing)
-    if isinstance(expr, AnyOf):
-        if not expr.items:
-            return "UNKNOWN", (), ()
-        used = []
-        missing = []
-        any_unknown = False
-        for item in expr.items:
-            st, u, m = _eval_condition_expr(item, effective)
-            if st == "SATISFIED":
-                return "SATISFIED", u, ()
-            used.extend(u)
-            if st == "UNKNOWN":
-                any_unknown = True
-                for k in m:
-                    if k not in missing:
-                        missing.append(k)
-        return ("UNKNOWN" if any_unknown else "NOT_SATISFIED"), tuple(used), tuple(missing)
-    # Exclude(base, exception) == base AND NOT exception
-    base_st, base_u, base_m = _eval_condition_expr(expr.base, effective)
-    if base_st == "NOT_SATISFIED":
-        return "NOT_SATISFIED", base_u, ()
-    exc_st, exc_u, exc_m = _eval_condition_expr(expr.exception, effective)
-    if exc_st == "SATISFIED":
-        return "NOT_SATISFIED", exc_u, ()
-    if base_st == "SATISFIED" and exc_st == "NOT_SATISFIED":
-        return "SATISFIED", (*base_u, *exc_u), ()
-    missing = list(dict.fromkeys((*base_m, *exc_m)))
-    return "UNKNOWN", (*base_u, *exc_u), tuple(missing)
-
-
 def _record_assumption(fact: SourcedFact, bucket: list[UsedAssumption]) -> None:
     if fact.source not in ("profile", "long_term_memory", "short_term_memory"):
         return
@@ -1536,6 +1456,7 @@ def evaluate_applicability(
     ctx: ApplicabilityContext,
     *,
     as_of: date,
+    scope_only: bool = False,
 ) -> ApplicabilityEvaluation:
     effective = resolve_effective_facts(ctx)
     assumptions: list[UsedAssumption] = []
@@ -1633,27 +1554,32 @@ def evaluate_applicability(
         if c.verified and c.source_fragment_id
     )
     cond_missing: list[FactRequirement] = []
-    if not unit.conditions:
+    # Agent retrieval checks scope, while the original conditions remain available for
+    # conflict checks and the verifier. No personal eligibility has been established.
+    defer = (
+        scope_only and bool(unit.conditions) and len(verbatim_conditions) == len(unit.conditions)
+    )
+    if not unit.conditions or defer:
         condition_status: ApplicabilityStatus = "SATISFIED"
     else:
         cond_results: list[ApplicabilityStatus] = []
         missing_source = False
         for cond in unit.conditions:
-            if not cond.verified or not cond.source_fragment_id or cond.expression is None:
+            if not cond.verified or not cond.source_fragment_id or not cond.checks:
                 cond_results.append("UNKNOWN")
                 missing_source = True
                 continue
-            c_st, c_used, c_missing = _eval_condition_expr(cond.expression, effective)
-            cond_results.append(c_st)
-            for used_fact in c_used:
-                _record_assumption(used_fact, assumptions)
-            if c_st == "UNKNOWN":
-                if not c_missing:
+            for check in cond.checks:
+                status, used, missing_keys = _eval_predicate(check, effective)
+                cond_results.append(status)
+                for fact_used in used:
+                    _record_assumption(fact_used, assumptions)
+                if status == "UNKNOWN" and not missing_keys:
                     missing_source = True
-                for key in c_missing:
-                    cond_missing.append(
-                        FactRequirement(key, cond.source_fragment_id, changes_conclusion=True)
-                    )
+                cond_missing.extend(
+                    FactRequirement(key, cond.source_fragment_id, changes_conclusion=True)
+                    for key in missing_keys
+                )
         if "NOT_SATISFIED" in cond_results:
             condition_status = "NOT_SATISFIED"
             cond_missing.clear()
@@ -1703,7 +1629,7 @@ def evaluate_applicability(
         status=overall,
         subject_status=subject_status,
         organization_status=org_status,
-        condition_status=condition_status,
+        condition_status="UNKNOWN" if defer else condition_status,
         used_assumptions=tuple(assumptions),
         missing_facts=missing,
         verbatim_conditions=verbatim_conditions,

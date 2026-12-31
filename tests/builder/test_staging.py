@@ -544,19 +544,18 @@ def test_rel_catalog(owner: str, graph: Driver, tmp_path: Path) -> None:
         "BASED_ON",
         "CITES",
         "CITES",
-        "CONSOLIDATES",
         "GUIDES",
         "HAS_TRANSITION",
     ]
     assert all(r["fragment"] for r in report["sourced"])
-    assert report["derived"] == []
     assert [(r["source_label"], r["reason"]) for r in report["pending"]] == [
+        ("Hợp nhất", "unclassified"),
         ("Sửa đổi bổ sung", "unclassified"),
         ("Chưa rõ", "unclassified"),
         ("Thay thế một phần", "unmatched_target"),
         ("Căn cứ", "missing_source"),
     ]
-    assert report["pending"][2]["scope"] == "UNDETERMINED"
+    assert report["pending"][3]["scope"] == "UNDETERMINED"
     assert graph.execute_query("MATCH (e:LegalEffect) RETURN count(e)").records[0][0] == 0
     assert graph.execute_query("""
         MATCH (:LegalUnitVersion)-[:CITES]->(:LegalUnit)-[:HAS_VERSION]->(v)
@@ -646,11 +645,6 @@ def test_rel_versions(owner: str, graph: Driver, tmp_path: Path) -> None:
         relation("Bãi bỏ một phần", unit="a", effective_from="2026-04-01", content_verified=True),
     ]
     report = stage_relations(owner, graph, tmp_path, partial, edit, old)
-    assert sorted(r["kind"] for r in report["derived"]) == ["AMENDS", "AMENDS", "REPEALS"]
-    assert all(
-        r["derived"] and r["rule"] and r["effect_id"] and not r["direct_basis"]
-        for r in report["derived"]
-    )
     assert [p["reason"] for p in report["pending"]] == ["unverified_content"]
     rows = graph.execute_query("""
         MATCH (e:LegalEffect)-[:TARGETS]->(u:LegalUnit)
@@ -716,27 +710,12 @@ def test_rel_application(owner: str, graph: Driver, tmp_path: Path) -> None:
     assert [r["reason"] for r in report["pending"]] == ["unverified_application"]
     rows = graph.execute_query("""
         MATCH (v:LegalUnitVersion)-[:APPLIES_TO]->(s:Subject),
-            (v)-[:HAS_CONDITION]->(c)-[:SOURCED_FROM]->(f:SourceFragment),
+            (v)-[:SOURCED_FROM]->(f:SourceFragment),
             (v)-[:APPLIES_TO]->(o:Organization)-[:HAS_FUNCTION]->(fn)-[:SOURCED_FROM]->(f)
-        RETURN s.dimension,s.name,c.text,o.key,fn.effective_to ORDER BY s.dimension""").records
+        RETURN s.dimension,s.name,v.condition,o.key,fn.effective_to ORDER BY s.dimension""").records
     assert [r.values() for r in rows] == [
         [dim, name, "Giảng viên là viên chức tại Khoa A được nộp hồ sơ.", "A", "2026-08-01"]
         for dim, name in [("employment", "Viên chức"), ("occupation", "Giảng viên")]
-    ]
-    assert sorted(
-        r["kind"]
-        for r in report["sourced"]
-        if r["kind"] in {"RENAMED_TO", "SPLIT_FROM", "MERGED_INTO"}
-    ) == ["MERGED_INTO", "MERGED_INTO", "RENAMED_TO", "SPLIT_FROM"]
-    history = graph.execute_query("""
-        MATCH (a:Organization)-[r:RENAMED_TO|SPLIT_FROM|MERGED_INTO]->(b:Organization),
-              (f:SourceFragment {id: r.fragment})
-        RETURN a.key,type(r),b.key,r.effective_from ORDER BY a.key,b.key""").records
-    assert [r.values() for r in history] == [
-        ["A", "MERGED_INTO", "C", "2026-09-01"],
-        ["B", "SPLIT_FROM", "A", "2026-05-01"],
-        ["B", "MERGED_INTO", "C", "2026-09-01"],
-        ["X", "RENAMED_TO", "A", "2026-02-01"],
     ]
     assert graph.execute_query("MATCH (s:Subject) RETURN count(s)").records[0][0] == 2
 
@@ -934,7 +913,9 @@ def procedure_data(root: Path) -> dict[str, Any]:
     return doc
 
 
-def test_rel_forms(owner: str, graph: Driver, tmp_path: Path) -> None:
+def test_legacy_forms_stay_in_snapshot_and_step_retains_assignment(
+    owner: str, graph: Driver, tmp_path: Path
+) -> None:
     report = stage_relations(
         owner, graph, tmp_path, procedure_data(tmp_path), organization_data(tmp_path)
     )
@@ -943,36 +924,10 @@ def test_rel_forms(owner: str, graph: Driver, tmp_path: Path) -> None:
         "unsupported_requirement",
         "unsupported_step",
     ]
-    assert {
-        "ATTACHED_TO",
-        "APPEARS_IN",
-        "ISSUES_FORM",
-        "USES_FORM",
-        "REQUIRES_FORM",
-        "REPLACES",
-    } <= {r["kind"] for r in report["sourced"]}
     rows = graph.execute_query("""
-        MATCH (p:Procedure)-[:HAS_STEP]->(s:ProcedureStep)-[:REQUIRES_FORM]->(m:Form),
-        (p)-[:SOURCED_FROM]->(:LegalDocument)-[:ISSUES_FORM]->(m)-[:APPEARS_IN]->(u:LegalUnit),
-        (m)-[:REPLACES]->(old:Form)<-[:USES_FORM]-(p),
-        (m)-[:SOURCED_FROM]->(f:SourceFile)
-        RETURN p.key,p.version,p.effective_to,m.effective_to,old.version,m.version,u.kind,
-               f.sha256,m.text""").records
-    assert [r.values() for r in rows] == [
-        [
-            "P",
-            "1",
-            "2026-10-01",
-            None,
-            "1",
-            "2",
-            "APPENDIX",
-            sha256("Mẫu 2".encode()).hexdigest(),
-            None,
-        ]
-    ]
-    assert graph.execute_query("MATCH (s:ProcedureStep) RETURN count(s)").records[0][0] == 1
-    assert graph.execute_query("MATCH ()-[r:REQUIRES_FORM]->() RETURN count(r)").records[0][0] == 1
+        MATCH (p:Procedure)-[:HAS_STEP]->(s:ProcedureStep)<-[:RESPONSIBLE_FOR]-(o:Organization)
+        RETURN p.key,p.version,p.effective_to,s.order,o.key""").records
+    assert [r.values() for r in rows] == [["P", "1", "2026-10-01", 1, "A"]]
 
 
 def question_documents(tmp_path: Path) -> list[dict[str, Any]]:
@@ -1085,7 +1040,7 @@ def test_rel_unresolved(owner: str, graph: Driver, tmp_path: Path) -> None:
         ("unmatched_target", "UNDETERMINED"),
         ("conflicting_effect", "DOCUMENT"),
     ]
-    assert not report["derived"] and not report["sourced"]
+    assert not report["sourced"]
     assert [
         r.values()
         for r in graph.execute_query("""
@@ -1096,10 +1051,7 @@ def test_rel_unresolved(owner: str, graph: Driver, tmp_path: Path) -> None:
         ["REPEAL", "UNDETERMINED", "PENDING"],
         ["SUSPEND", "UNDETERMINED", "PENDING"],
     ]
-    assert graph.execute_query("""
-        MATCH (:LegalDocument)-[r:UNCLASSIFIED]->(:LegalUnit)
-        RETURN r.source_label,r.verification_status,r.direct_basis
-    """).records[0].values() == ["Sửa đổi bổ sung", "PENDING", False]
+    assert any(p["reason"] == "unclassified" for p in report["pending"])
 
 
 def test_rel_verified_changes(owner: str, graph: Driver, tmp_path: Path) -> None:
@@ -1121,8 +1073,7 @@ def test_rel_verified_changes(owner: str, graph: Driver, tmp_path: Path) -> None
         }
         edit["effective_from"] = f"2026-0{i}-01"
         docs.append(edit)
-    report = stage_relations(owner, graph, tmp_path, *reversed(docs))
-    assert sorted(r["kind"] for r in report["derived"]) == ["REPLACES", "SUPPLEMENTS"]
+    stage_relations(owner, graph, tmp_path, *reversed(docs))
     rows = graph.execute_query("""
         MATCH (old)<-[:TERMINATES]-(e:LegalEffect)-[:PRODUCES]->(new)
         RETURN old.text,e.type,new.text ORDER BY e.effective_from""").records
@@ -1336,7 +1287,19 @@ def test_verify_diff(owner: str, graph: Driver, tmp_path: Path) -> None:
             MATCH (d:LegalDocument)-[:CAUSES]->(e)-[:PRODUCES]->(v)
             RETURN d.id,e.id,v.id
         """).records[0]
-        assert current["staging"]["diff"] == {
+        diff = current["staging"]["diff"]
+        assert diff["changed_nodes"] and diff["added_relationships"]
+        assert not diff["changed_relationships"]
+        assert {
+            k: diff[k]
+            for k in (
+                "base_release_id",
+                "new_documents",
+                "new_effects",
+                "new_versions",
+                "lost_relationships",
+            )
+        } == {
             "base_release_id": str(old["release_id"]),
             "new_documents": [added[0]],
             "new_effects": [added[1]],

@@ -46,6 +46,12 @@ export async function conversations(owner: string, signal: AbortSignal, query = 
   return pages.flat();
 }
 
+export function sourceImage(owner: string, run_id: string, fragment_id: string) {
+  return authorized(owner, async auth => (await api.sourceImage({
+    auth, path: { run_id, fragment_id }, signal: AbortSignal.timeout(30000), throwOnError: true,
+  })).data);
+}
+
 export function readSource(owner: string, run_id: string, fragment_id: string) {
   return authorized(owner, async auth => {
     const { data } = await api.readSource({

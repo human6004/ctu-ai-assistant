@@ -1,6 +1,4 @@
 import {
-  lazy,
-  Suspense,
   useEffect,
   useLayoutEffect,
   useMemo,
@@ -19,7 +17,8 @@ import {
   MessageSquare,
   PanelLeftClose,
   PanelLeftOpen,
-  Scale,
+  Files,
+  ScrollText,
   Shield,
   ShieldAlert,
   UserRound,
@@ -35,8 +34,8 @@ import { MemorySettings } from "../account/MemorySettings";
 import { SettingsPreview } from "../account/SettingsPreview";
 import { ChatMain, sourceLabel, ChatRecents, useChat } from "../chat/Chat";
 import { ExportHistory, HistoryPage, HistoryPreview } from "../chat/HistoryPage";
+import { Knowledge } from "../legal/Knowledge";
 import { Documents, createDocumentViews } from "../documents/Documents";
-import type { ProposalDraft } from "../legal/legal.sample";
 import type { AppChannel } from "./channel";
 import { uiPreview } from "./preview";
 import {
@@ -55,29 +54,12 @@ const ROUTE_ICONS: Record<RouteId, ReactNode> = {
   history: <Clock />,
   documents: <BookOpen />,
   account: <UserRound />,
-  legal: <Scale />,
+  legal: <Files />,
+  audit: <ScrollText />,
   admin: <Shield />,
 };
 
 type ActiveModal = "drawer" | "account" | null;
-
-function areaState(area: string, kind: "error" | "loading") {
-  return <div className="shell-page">
-    <section className="shell-card">
-      <StateView kind={kind} title={(kind === "error" ? "Không tải được" : "Đang tải") + " khu vực " + area}
-        actions={kind === "error" && <button type="button" className="btn-secondary" onClick={() => location.reload()}>Thử lại</button>} />
-    </section>
-  </div>;
-}
-
-function areaError(area: string) {
-  return { default: () => areaState(area, "error") };
-}
-
-const loadLegal = uiPreview?.legal;
-const Legal = loadLegal && lazy(() => loadLegal().catch(() => areaError("pháp chế")));
-const loadAdmin = uiPreview?.admin;
-const Admin = loadAdmin && lazy(() => loadAdmin().catch(() => areaError("quản trị")));
 
 function isBackdropClick(event: MouseEvent<HTMLDialogElement>) {
   if (event.target !== event.currentTarget) return false;
@@ -94,7 +76,8 @@ export function AppShell(props: AccountProps & { channel?: AppChannel }) {
   const { user, onChange, onExit, channel = "web" } = props;
   const accountProps: AccountProps = { user, onChange, onExit };
   const isMobile = channel === "mobile";
-  const [proposal, setProposal] = useState<ProposalDraft>();
+  const [desktop, setDesktop] = useState(() => matchMedia("(min-width: 901px) and (hover: hover)").matches);
+  const navChannel = desktop ? channel : "mobile";
   const [hash, setHash] = useState(() => window.location.hash);
   const [collapsed, setCollapsed] = useState(false);
   const [viewAsUser, setViewAsUser] = useState(() => history.state?.viewAsUser === true);
@@ -115,10 +98,14 @@ export function AppShell(props: AccountProps & { channel?: AppChannel }) {
   const userMode = isUserModeActive(user.role, viewAsUser, channel);
   const userModeRef = useRef(userMode);
   userModeRef.current = userMode;
-  const resolution = resolveRoute(hash, user.role, userMode, channel);
+  const resolution = resolveRoute(hash, user.role, userMode, navChannel);
   const activeRouteId = resolution.kind === "allowed" ? resolution.item.id : null;
   const isChat = activeRouteId === "chat";
-  const groups = groupedNavItems(user.role, userMode, channel);
+  const groups = groupedNavItems(user.role, userMode, navChannel);
+  if (!uiPreview) {
+    const personal = groups.find(g => g.group === "user");
+    if (personal) personal.items = personal.items.filter(i => i.id !== "documents");
+  }
   const avatar = <span className="avatar" role="img" aria-label="Hồ sơ cá nhân">{user.email[0].toUpperCase()}</span>;
 
   function syncUserModeState() {
@@ -163,8 +150,9 @@ export function AppShell(props: AccountProps & { channel?: AppChannel }) {
 
   useEffect(() => {
     if (isMobile || typeof window.matchMedia !== "function") return;
-    const query = window.matchMedia("(min-width: 901px)");
+    const query = window.matchMedia("(min-width: 901px) and (hover: hover)");
     const handleResize = (event: MediaQueryListEvent) => {
+      setDesktop(event.matches);
       if (event.matches) {
         setActiveModal(current => {
           if (current !== "drawer") return current;
@@ -247,7 +235,6 @@ export function AppShell(props: AccountProps & { channel?: AppChannel }) {
 
   function enterUserMode() {
     if (user.role !== "ADMIN") return;
-    setProposal(undefined);
     setViewAsUser(true);
     navigate("/chat");
     history.replaceState({ ...history.state, viewAsUser: true }, "");
@@ -265,7 +252,7 @@ export function AppShell(props: AccountProps & { channel?: AppChannel }) {
         ? resolution.reason === "user-mode"
           ? "Khu vực đang ẩn"
           : resolution.reason === "channel"
-            ? "Không khả dụng trên Mobile"
+            ? "Chỉ dùng trên máy tính"
             : "Không có quyền truy cập"
         : "Không tìm thấy khu vực";
 
@@ -394,81 +381,31 @@ export function AppShell(props: AccountProps & { channel?: AppChannel }) {
           </div>
         );
       }
-      if (item.id === "legal" && Legal) {
-        return (
-          <Suspense fallback={areaState("pháp chế", "loading")}>
-            <Legal hash={hash} navigate={navigate} proposal={proposal} canOperate={user.role === "ADMIN"} />
-          </Suspense>
-        );
+      if (item.id === "legal" && !isApk) {
+        return <Knowledge key={user.login_session_id + hash} sid={user.login_session_id}
+          path={normalizeHashPath(hash)} admin={user.role === "ADMIN"} />;
       }
-      if (item.id === "admin" && Admin) {
-        return (
-          <Suspense fallback={areaState("quản trị", "loading")}>
-            <Admin hash={hash} enterUserMode={enterUserMode} proposal={proposal} setProposal={setProposal} />
-          </Suspense>
-        );
-      }
-      if (!isApk && item.id === "admin" && normalizeHashPath(hash) === "/admin/audit") {
+      if (item.id === "audit") {
         return <Audit {...accountProps} />;
       }
       if (!isApk && item.id === "admin") {
         return (
           <div className="shell-page">
             <div className="shell-stack">
-              <section className="shell-card admin page-tools">
-                <h2>Nhật ký thao tác</h2>
-                <a href="#/admin/audit">Audit Log <ChevronRight /></a>
-              </section>
               <Accounts {...accountProps} />
               <section className="shell-card shell-mode-card">
                 <div className="shell-mode-copy">
-                  <span className="state-badge">Chế độ hiển thị · C-03</span>
-                  <h2>Chế độ người dùng thường (USER)</h2>
-                  <p>
-                    Ẩn khu vực pháp chế và quản trị để dùng giao diện như cán bộ, giảng viên.
-                    Tài khoản, vai trò Quản trị viên và quyền API vẫn giữ nguyên; không giả danh người dùng khác.
-                  </p>
+                  <h2>Giao diện cá nhân</h2>
+                  <p>Ẩn các mục quản trị khi sử dụng Hỏi đáp. Quyền tài khoản được giữ nguyên.</p>
                 </div>
                 <button type="button" className="btn-primary" onClick={enterUserMode}>
-                  <Eye />Chuyển sang chế độ USER
+                  <Eye />Ẩn mục quản trị
                 </button>
-              </section>
-              <section className="shell-card">
-                <StateView
-                  kind="empty"
-                  badge={`Chưa có giao diện · ${item.plannedTicket}`}
-                  title="Công cụ quản trị khác"
-                  description="Cấu hình hệ thống, đơn vị và tác vụ."
-                  icon={ROUTE_ICONS[item.id]}
-                  actions={
-                    <button type="button" className="btn-secondary" onClick={() => navigate("/chat")}>
-                      Về Hỏi đáp
-                    </button>
-                  }
-                />
               </section>
             </div>
           </div>
         );
       }
-      return (
-        <div className="shell-page">
-          <section className="shell-card">
-            <StateView
-              kind="empty"
-              badge={`Chưa có giao diện · ${item.plannedTicket}`}
-              title={item.label}
-              description={item.summary}
-              icon={ROUTE_ICONS[item.id]}
-              actions={
-                <button type="button" className="btn-secondary" onClick={() => navigate("/chat")}>
-                  Về Hỏi đáp
-                </button>
-              }
-            />
-          </section>
-        </div>
-      );
     }
 
     if (resolution.kind === "denied") {
@@ -478,14 +415,14 @@ export function AppShell(props: AccountProps & { channel?: AppChannel }) {
             <section className="shell-card">
               <StateView
                 kind="error"
-                badge="Đang ở chế độ USER"
+                badge="Các mục quản trị đang ẩn"
                 title={`Khu vực "${resolution.item.label}" đang ẩn`}
-                description="Thoát chế độ USER để mở lại khu vực pháp chế và quản trị. Tài khoản vẫn giữ nguyên vai trò Quản trị viên."
+                description="Bật lại các mục quản trị để tiếp tục."
                 icon={<ShieldAlert />}
                 actions={
                   <>
                     <button type="button" className="btn-primary" onClick={exitUserMode}>
-                      <ArrowLeft />Thoát chế độ USER
+                      <ArrowLeft />Hiện mục quản trị
                     </button>
                     <button type="button" className="btn-secondary" onClick={() => navigate("/chat")}>
                       Về Hỏi đáp
@@ -503,12 +440,11 @@ export function AppShell(props: AccountProps & { channel?: AppChannel }) {
             <section className="shell-card">
               <StateView
                 kind="error"
-                badge="Chỉ hỗ trợ trên Web"
-                title={`Khu vực "${resolution.item.label}" không khả dụng trên Mobile`}
-                description="Giao diện Mobile chỉ hỗ trợ Hỏi đáp, Lịch sử, Tra cứu văn bản và Tài khoản cá nhân. Vui lòng dùng trình duyệt Web cho khu vực pháp chế và quản trị."
+                title="Hãy mở trang này trên máy tính"
+                description="Bạn vẫn có thể đặt câu hỏi và xem nguồn trích dẫn trên điện thoại."
                 icon={<ShieldAlert />}
                 actions={
-                  <button type="button" className="btn-primary" onClick={() => navigate("/chat")}>
+                  <button type="button" className="btn-secondary" onClick={() => navigate("/chat")}>
                     Về Hỏi đáp
                   </button>
                 }
@@ -544,7 +480,7 @@ export function AppShell(props: AccountProps & { channel?: AppChannel }) {
             kind="empty"
             badge="404"
             title="Không tìm thấy khu vực"
-            description={`Đường dẫn "${resolution.rawPath}" không khớp với khu vực nào trong ứng dụng.`}
+            description="Liên kết này không còn khả dụng."
             actions={
               <button type="button" className="btn-primary" onClick={() => navigate("/chat")}>
                 Về Hỏi đáp
@@ -680,14 +616,14 @@ export function AppShell(props: AccountProps & { channel?: AppChannel }) {
           </div>
         </header>
 
-        {userMode && (
+        {userMode && desktop && (
           <div className="shell-mode-bar" role="status">
             <span className="shell-mode-text">
               <span className="shell-mode-dot" aria-hidden="true" />
-              Đang ở chế độ USER — giữ nguyên tài khoản và quyền Quản trị viên.
+              Các mục quản trị đang ẩn.
             </span>
             <button type="button" className="shell-mode-return" onClick={exitUserMode}>
-              <ArrowLeft />Quay lại chế độ Quản trị
+              <ArrowLeft />Hiện mục quản trị
             </button>
           </div>
         )}

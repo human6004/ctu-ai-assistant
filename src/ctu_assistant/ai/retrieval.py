@@ -23,13 +23,10 @@ from ctu_assistant.models import EmbeddingPort, RerankerPort
 
 from .public import GraphRelease, UserContext
 from .rules import (
-    AllOf,
-    AnyOf,
     ApplicabilityContext,
     ApplicabilityEvaluation,
     ApplicabilityUnitInput,
     AsOfSource,
-    ConditionExpr,
     ConditionInput,
     ConditionOp,
     DocumentBasis,
@@ -37,7 +34,6 @@ from .rules import (
     EffectScope,
     EffectType,
     EvaluatedRegulation,
-    Exclude,
     FactPredicate,
     IssuerLevel,
     IssuerScope,
@@ -612,48 +608,32 @@ def _append_note(existing: str | None, addition: str | None) -> str | None:
     return f"{existing} {addition}"
 
 
-def _parse_condition_expr_obj(obj: object) -> ConditionExpr | None:
-    if not isinstance(obj, dict):
-        return None
-    if "all" in obj and isinstance(obj["all"], list):
-        items = [_parse_condition_expr_obj(x) for x in obj["all"]]
-        if any(i is None for i in items):
-            return None
-        return AllOf(tuple(cast(list[ConditionExpr], items)))
-    if "any" in obj and isinstance(obj["any"], list):
-        items = [_parse_condition_expr_obj(x) for x in obj["any"]]
-        if any(i is None for i in items):
-            return None
-        return AnyOf(tuple(cast(list[ConditionExpr], items)))
-    if "exclude" in obj and isinstance(obj["exclude"], dict):
-        base = _parse_condition_expr_obj(obj["exclude"].get("base"))
-        exc = _parse_condition_expr_obj(obj["exclude"].get("exception"))
-        if base is None or exc is None:
-            return None
-        return Exclude(base=base, exception=exc)
-    fact_key = obj.get("fact_key")
-    op = obj.get("op")
-    value = obj.get("value")
-    if (
-        isinstance(fact_key, str)
-        and fact_key
-        and op in ("eq", "neq", "in", "not_in", "gte", "gt", "lte", "lt")
-    ):
-        if isinstance(value, list) and all(isinstance(v, str) for v in value):
-            return FactPredicate(fact_key, cast(ConditionOp, op), tuple(value))
-        if isinstance(value, (str, int, float, bool)):
-            return FactPredicate(fact_key, cast(ConditionOp, op), value)
-    return None
-
-
-def _parse_condition_expr(raw_json: object) -> ConditionExpr | None:
-    if not isinstance(raw_json, str) or not raw_json.strip():
-        return None
+def _legacy_checks(raw: object) -> tuple[FactPredicate, ...]:
+    """Read flat comparisons from older snapshots. Never partially evaluate a compound rule."""
+    if not isinstance(raw, str):
+        return ()
     try:
-        parsed = json.loads(raw_json)
-    except ValueError:
-        return None
-    return _parse_condition_expr_obj(parsed)
+        data = json.loads(raw)
+    except (ValueError, RecursionError):
+        return ()
+    exception: tuple[FactPredicate, ...]
+    match data:
+        case {
+            "exclude": {
+                "base": base,
+                "exception": {"fact_key": str(key), "op": "eq", "value": bool(flag)} as exc,
+            } as pair
+        } if len(data) == 1 and len(pair) == 2 and len(exc) == 3 and key:
+            exception = (FactPredicate(key, "eq", not flag),)
+        case _:
+            base, exception = data, ()
+    match base:
+        case {"fact_key": str(name), "op": str(op), "value": value} if len(base) == 3 and name:
+            if op in ("eq", "neq", "gte", "lt", "gt", "lte") and isinstance(
+                value, (bool, int, float, str)
+            ):
+                return (FactPredicate(name, cast(ConditionOp, op), value), *exception)
+    return ()
 
 
 def _verified_companion_evidence(
@@ -723,7 +703,7 @@ def _build_applicability_input(
             text=str(c["text"]),
             source_fragment_id=str(c["fragment_id"]) if c.get("fragment_id") else None,
             verified=bool(c.get("verified", True)),
-            expression=_parse_condition_expr(c.get("expression_json")),
+            checks=_legacy_checks(c.get("expression_json")),
         )
         for c in (ver.get("conditions") or ())
         if isinstance(c, dict) and c.get("condition_id") and c.get("text")
@@ -1813,6 +1793,7 @@ class Retriever:
             as_of_source,
             user_context,
             original_question=original_question,
+            for_agent=channel is not None,
             state_facts=state_facts,
             excluded_state_facts=excluded_state_facts,
         )
@@ -1830,6 +1811,7 @@ class Retriever:
         as_of_source: AsOfSource,
         user_context: UserContext | None,
         *,
+        for_agent: bool = False,
         original_question: str | None = None,
         state_facts: Sequence[SourcedFact] = (),
         excluded_state_facts: Sequence[tuple[str, str]] = (),
@@ -2076,17 +2058,21 @@ class Retriever:
         for item in scoped_resolutions:
             assert item.applicability_input is not None and item.evidence is not None
             unit = item.applicability_input
-            if unit.conditions and not self.config.structured_conditions_enabled:
-                unit = replace(
-                    unit,
-                    conditions=tuple(
-                        ConditionInput(
-                            c.condition_id, c.text, c.source_fragment_id, verified=c.verified
-                        )
-                        for c in unit.conditions
-                    ),
+            scope_only = (
+                for_agent
+                and bool(unit.conditions)
+                and all(
+                    c.verified
+                    and c.source_fragment_id == item.evidence.fragment_id
+                    and c.text in item.evidence.quote
+                    for c in unit.conditions
                 )
-            ev_res = evaluate_applicability(unit, app_ctx, as_of=args.as_of)
+            )
+            if unit.conditions and (for_agent or not self.config.structured_conditions_enabled):
+                unit = replace(
+                    unit, conditions=tuple(replace(c, checks=()) for c in unit.conditions)
+                )
+            ev_res = evaluate_applicability(unit, app_ctx, as_of=args.as_of, scope_only=scope_only)
             evaluated.append(EvaluatedRegulation(unit, ev_res, item.effective_from))
             eval_by_vid[item.evidence.version_id] = ev_res
             res_by_vid[item.evidence.version_id] = item

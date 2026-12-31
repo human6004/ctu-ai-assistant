@@ -85,7 +85,7 @@ QUERIES = {
               AND ($subject IS NULL OR s.name=$subject)
               AND ($dimension IS NULL OR s.dimension=$dimension)
         OPTIONAL MATCH (v)-[:HAS_CONDITION]->(c:ApplicabilityCondition)
-        RETURN DISTINCT v.id AS version,v.text AS text,c.text AS condition,f.id AS fragment,
+        RETURN DISTINCT v.id AS version,v.text AS text,coalesce(v.condition,c.text) AS condition,f.id AS fragment,
                o.key AS organization,s.name AS subject,s.dimension AS dimension
     """,
     "responsibility": f"""
@@ -505,7 +505,10 @@ RETRIEVAL_QUERIES = {
                         is_general: coalesce(o.is_general, coalesce(o.key, '') = 'CTU')
                     }
                 ],
-                conditions: [
+                conditions: CASE WHEN v.condition IS NOT NULL THEN [{
+                    condition_id:v.id, text:v.condition, fragment_id:f.id, verified:true,
+                    expression_json:v.expression_json
+                }] ELSE [
                     (v)-[cr:HAS_CONDITION]->(c:ApplicabilityCondition)
                     WHERE c.release_id = $release_id AND cr.release_id = $release_id | {
                         condition_id: c.id,
@@ -514,7 +517,7 @@ RETRIEVAL_QUERIES = {
                         verified: coalesce(c.verified, true),
                         expression_json: c.expression_json
                     }
-                ],
+                ] END,
                 delegation: [
                     (v)-[dr:DELEGATED_BY]->(dv:LegalUnitVersion)
                     WHERE dr.release_id = $release_id AND dv.release_id = $release_id | {

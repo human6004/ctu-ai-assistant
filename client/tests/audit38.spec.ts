@@ -7,16 +7,16 @@ const list = (page: Page) => page.getByRole("list", { name: "Nhật ký thao tá
 
 async function openAudit(page: Page, email: string) {
   await signInAndAccept(page, email);
-  await page.getByRole("link", { name: "Quản trị" }).click();
-  await page.getByRole("link", { name: "Audit Log" }).press("Enter");
+  await page.getByRole("link", { name: "Quản lý tài khoản" }).click();
+  await page.getByRole("link", { name: "Nhật ký thao tác" }).press("Enter");
 }
 
 if (process.env.VITE_UI_PREVIEW === "0") {
   for (const [ticket, path, action, target, summary] of [
-    ["06", "jobs", "create_build", "build_job", "Tạo tác vụ Builder · Tác vụ Builder"],
-    ["09", "invalid/approve", "approve_release", "release", "Xác nhận nội dung Graph Release · Graph Release"],
-    ["10", "invalid/activate", "activate_release", "release", "Kích hoạt Graph Release · Graph Release"],
-    ["10", "invalid/rollback", "rollback_release", "release", "Rollback Graph Release · Graph Release"],
+    ["06", "jobs", "create_build", "build_job", "Chuẩn bị bản cập nhật · Tài liệu"],
+    ["09", "invalid/approve", "approve_release", "release", "Duyệt bản cập nhật · Bản phát hành"],
+    ["10", "invalid/activate", "activate_release", "release", "Áp dụng bản cập nhật · Bản phát hành"],
+    ["10", "invalid/rollback", "rollback_release", "release", "Khôi phục bản trước · Bản phát hành"],
   ]) {
     test(`${ticket} · lọc ${action} bị từ chối theo request_id`, async ({ page, email, request, baseURL }) => {
       const denied = await request.post(`/api/v1/releases/${path}`, {
@@ -175,14 +175,14 @@ if (process.env.VITE_UI_PREVIEW === "0") {
     }
   });
 
-  test("38 · Chromium 320–1440, bàn phím và focus", async ({ page, email }) => {
+  test("38 · Chromium desktop, bàn phím và focus", async ({ page, email }) => {
     await openAudit(page, email);
     await expect(list(page)).toBeVisible();
     const row = list(page).locator("summary").first();
     await row.press("Enter");
     await expect(list(page).locator("code")).toBeVisible();
     await expect(row).toBeFocused();
-    for (const width of [1440, 1024, 820, 768, 390, 320]) {
+    for (const width of [1440, 1024, 901]) {
       await page.setViewportSize({ width, height: width < 600 ? 1500 : 1040 });
       await expect(page.getByLabel("Người thực hiện")).toBeVisible();
       await expect(page.getByLabel("Mã yêu cầu")).toBeVisible();

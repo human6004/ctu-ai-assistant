@@ -159,3 +159,13 @@ def test_entitlement_requires_advice_even_for_a_general_lookup(text: str) -> Non
     )
     assert needs_disclaimer([claim], ["lookup_content"])
     assert not needs_disclaimer([claim.model_copy(update={"kind": "quote"})], ["lookup_content"])
+
+
+def test_verifier_can_review_a_paraphrase_that_retains_an_exception() -> None:
+    from ctu_assistant.ai.rules import preserves_case_condition
+
+    source = "Cán bộ được hỗ trợ đi lại, trừ trường hợp đã được thanh toán."
+    assert preserves_case_condition(
+        "Cán bộ được hỗ trợ đi lại, trừ khi đã được thanh toán.", source
+    )
+    assert not preserves_case_condition("Cán bộ được hỗ trợ đi lại.", source)

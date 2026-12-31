@@ -1327,3 +1327,12 @@ def test_agent_keeps_independent_sources_across_searches(
         assert info["trace"]["route_path"] == "direct_lookup"
         assert info["trace"]["model_calls"] == 0
         assert [c["quote"] for c in history[-1]["citations"]] == [CTU_PRINT_TEXT]
+
+        # Reading a verified condition does not assert that the speaker meets it.
+        units[:] = ["Điều 7"]
+        expected = {FREETEXT_TEXT}
+        _, _, events, history, _ = ask_with_history(
+            web, "Tôi là giảng viên, quy định về thưởng hội đồng nêu điều kiện gì?"
+        )
+        assert events[-1]["status"] == "ANSWERED", events[-1]
+        assert {c["quote"] for c in history[-1]["citations"]} == expected

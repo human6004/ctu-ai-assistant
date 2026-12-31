@@ -10,7 +10,7 @@
 
 ## Cụm 3 — Quản lý tri thức
 
-**Chưa triển khai trọn luồng.** Cho thầy cô và người được phân công tải PDF, Word, ảnh, chạy OCR khi cần, sửa bản trích và xác nhận quan hệ. Người duyệt thấy thay đổi so với bản trước. KG Builder dựng và kiểm tra bản mới để quản trị viên có thể phát hành, tra theo ngày và quay lại bản cũ an toàn.
+**3A · PDF có chữ.** Quản lý tài liệu trên Web máy tính gộp tải lên, đối chiếu, duyệt, cập nhật và khôi phục khi bật AI. Nguồn gắn với bản đã trả lời. OCR, Word, ảnh và nhập lô thuộc 3B. Xử lý đầy đủ tác động pháp lý và lịch sử liên văn bản thuộc 3C.
 
 ## Cụm 4 — AI Agent
 

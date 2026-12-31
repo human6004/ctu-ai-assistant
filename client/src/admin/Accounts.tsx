@@ -1,9 +1,8 @@
 import { useLayoutEffect, useRef, useState, type SubmitEvent } from "react";
 import { UserPlus } from "lucide-react";
-import { type AccountProps } from "../account/Account";
+import { roles, type AccountProps } from "../account/Account";
 import { accountError, useAccountData } from "../account/Settings";
 import { StateView } from "../app/StateView";
-import { Filter } from "../legal/Controls";
 import {
   Conflict, createUser, searchUsers, units, updateUser,
   type AccountUnit, type AdminUser, type GrantedRole, type UserSearch, type UpdateUserData,
@@ -11,14 +10,28 @@ import {
 import { passwordRules } from "../transport/session";
 import "./admin.css";
 
-export const actionLabels = {
+function Filter({ label, value, options, onChange }: {
+  label: string;
+  value: string;
+  options: string[];
+  onChange: (value: string) => void;
+}) {
+  return <label>{label}
+    <select className="control" value={value} onChange={event => onChange(event.target.value)}>
+      <option value="">Tất cả</option>
+      {Array.from(new Set(options)).map(option => <option value={option} key={option}>{Object.hasOwn(roles, option) ? roles[option as keyof typeof roles] : option}</option>)}
+    </select>
+  </label>;
+}
+
+const actionLabels = {
   lock: "Khóa", unlock: "Mở khóa", role: "Đổi vai trò", assignment: "Sửa công tác", create: "Cấp tài khoản",
 };
-export type Action = "lock" | "unlock" | "role";
+type Action = "lock" | "unlock" | "role";
 type Change = { account: AdminUser; action: Action | "assignment" };
-type Row = { email: string; role: string; unit: string; locked: boolean; position?: string | null };
+type Row = { email: string; role: keyof typeof roles; unit: string; locked: boolean; position?: string | null };
 
-export function AccountList<T extends Row>({ items, label, change, edit }: {
+function AccountList<T extends Row>({ items, label, change, edit }: {
   items: T[];
   label: string;
   change: (event: { account: T; action: Action }) => void;
@@ -31,7 +44,7 @@ export function AccountList<T extends Row>({ items, label, change, edit }: {
       return <li key={account.email}>
         <div>
           <strong>{account.email}</strong>
-          <small>{[account.role, account.unit, account.position].filter(Boolean).join(" · ")}</small>
+          <small>{[roles[account.role], account.unit, account.position].filter(Boolean).join(" · ")}</small>
         </div>
         <span className="state-badge">{status(account.locked)}</span>
         {account.role !== "ADMIN" && <div className="action-row">
@@ -129,10 +142,10 @@ function AccountDialog({ props, change, close }: {
           <input type="password" className="control" name="password" required pattern=".*\S.*"
             minLength={minLength} maxLength={maxLength} autoComplete="new-password" placeholder={`Ít nhất ${minLength} ký tự`} />
         </label>
-        <label>Vai trò cấp<select className="control" name="role"><option>USER</option><option>LEGAL_OFFICER</option></select></label>
+        <label>Vai trò cấp<select className="control" name="role"><option value="USER">{roles.USER}</option><option value="LEGAL_OFFICER">{roles.LEGAL_OFFICER}</option></select></label>
       </>}
       {!account || action === "assignment" ? state ?? <Assignment offices={value ?? []} account={account} /> : <>
-        <p>{action === "role" ? account.role + " → " + role :
+        <p>{action === "role" ? roles[account.role] + " → " + roles[role] :
           action === "lock" ? "Đang hoạt động → Đã khóa" : "Đã khóa → Đang hoạt động"}</p>
         <p>{action === "unlock" ? "Người dùng cần đăng nhập lại." :
           "Tất cả phiên đăng nhập của tài khoản này sẽ kết thúc. Thay đổi chưa lưu có thể mất."}</p>

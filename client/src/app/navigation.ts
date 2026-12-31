@@ -2,8 +2,8 @@ import type { UserProfile } from "../transport/session";
 import type { AppChannel } from "./channel";
 
 export type Role = UserProfile["role"];
-export type RouteId = "chat" | "history" | "documents" | "account" | "legal" | "admin";
-export type NavGroup = "user" | "legal" | "admin";
+export type RouteId = "chat" | "history" | "documents" | "account" | "legal" | "admin" | "audit";
+export type NavGroup = "user" | "admin";
 export const citationPath = "/documents/trich-dan";
 
 export type NavItem = {
@@ -12,8 +12,6 @@ export type NavItem = {
   readonly label: string;
   readonly group: NavGroup;
   readonly roles: readonly Role[];
-  readonly plannedTicket?: string;
-  readonly summary?: string;
 };
 
 export type RouteResolution =
@@ -23,11 +21,10 @@ export type RouteResolution =
 
 const GROUP_LABELS: Record<NavGroup, string> = {
   user: "Người dùng",
-  legal: "Nghiệp vụ",
-  admin: "Hệ thống",
+  admin: "Quản trị",
 };
 
-const GROUP_ORDER: readonly NavGroup[] = ["user", "legal", "admin"];
+const GROUP_ORDER: readonly NavGroup[] = ["user", "admin"];
 
 export const NAV_ITEMS: readonly NavItem[] = [
   {
@@ -61,20 +58,23 @@ export const NAV_ITEMS: readonly NavItem[] = [
   {
     id: "legal",
     path: "/legal",
-    label: "Pháp chế",
-    group: "legal",
+    label: "Quản lý tài liệu",
+    group: "admin",
     roles: ["LEGAL_OFFICER", "ADMIN"],
-    plannedTicket: "Ticket 53",
-    summary: "Chưa có giao diện. Tổng quan, quản lý văn bản, quan hệ pháp lý, kiểm tra dữ liệu, phản hồi và Graph Release thuộc Ticket 53.",
   },
   {
     id: "admin",
     path: "/admin",
-    label: "Quản trị",
+    label: "Quản lý tài khoản",
     group: "admin",
     roles: ["ADMIN"],
-    plannedTicket: "Ticket 54",
-    summary: "Chưa có giao diện. Tài khoản, cơ cấu tổ chức, cấu hình mô hình, tác vụ, giám sát và Audit Log thuộc Ticket 54.",
+  },
+  {
+    id: "audit",
+    path: "/admin/audit",
+    label: "Nhật ký thao tác",
+    group: "admin",
+    roles: ["ADMIN"],
   },
 ];
 
@@ -193,9 +193,8 @@ export function resolveRoute(
   channel: AppChannel = "web",
 ): RouteResolution {
   const normalized = normalizeHashPath(hash);
-  const matched = NAV_ITEMS.find(
-    item => normalized === item.path || normalized.startsWith(`${item.path}/`),
-  );
+  const matched = NAV_ITEMS.find(item => normalized === item.path)
+    ?? NAV_ITEMS.find(item => normalized.startsWith(`${item.path}/`));
   if (!matched) {
     return { kind: "not-found", rawPath: normalized };
   }

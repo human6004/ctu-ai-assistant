@@ -5,6 +5,7 @@ from collections.abc import AsyncIterator
 from dataclasses import replace
 from datetime import date, datetime
 from itertools import pairwise
+from pathlib import Path
 from secrets import token_bytes
 from time import perf_counter
 from typing import Annotated, Literal
@@ -21,7 +22,7 @@ from psycopg.types.json import Jsonb
 from pydantic import BaseModel, ConfigDict, Field
 from starlette.concurrency import run_in_threadpool
 
-from ctu_assistant import files, registry
+from ctu_assistant import files, pdf, registry
 from ctu_assistant.ai import public
 from ctu_assistant.models import EmbeddingProfile
 
@@ -493,6 +494,83 @@ def history(
 
 @router.get("/runs/{run_id}/sources/{fragment_id}", operation_id="readSource")
 def read_source(request: Request, user: Owner, run_id: UUID, fragment_id: str) -> str:
+    return checked_source(request, user, run_id, fragment_id)[1].quote
+
+
+@router.get("/runs/{run_id}/sources/{fragment_id}/image", operation_id="sourceImage")
+def source_image(request: Request, user: Owner, run_id: UUID, fragment_id: str) -> str | None:
+    release, citation = checked_source(request, user, run_id, fragment_id)
+    with request.app.state.pool.connection() as db:
+        row = pdf_source(db, release, citation)
+    if row is None:
+        return None
+    try:
+        data = files.read(request.app.state.source_root, row["pdf_hash"])
+    except (ValueError, OSError) as exc:
+        raise HTTPException(503, "Không đối chiếu được bản gốc.") from exc
+    image = pdf.parse(data, citation.source.page, row["bounds"])
+    finish_history_read(request, user)
+    return str(image)
+
+
+def pdf_source(db: identity.DB, release: UUID, citation: public.Citation) -> DictRow | None:
+    source = citation.source
+    rows = db.execute(
+        """
+            SELECT d.pdf_hash,d.boxes->(u.pos::int-1) AS bounds,
+                   first.content->'units'->(u.pos::int-1) AS original
+            FROM app.build_jobs j JOIN app.snapshot_revisions sr USING(snapshot_id)
+            JOIN app.approvals a ON a.revision=sr.revision
+            JOIN app.revisions r ON r.id=a.revision JOIN app.documents d ON d.id=r.document_id
+            JOIN app.revisions first ON first.document_id=d.id AND first.sequence=1
+            CROSS JOIN LATERAL jsonb_array_elements(a.record->'units') WITH ORDINALITY u(item,pos)
+            WHERE j.release_id=%s AND a.record->>'source_hash'=%s
+              AND (u.item->>'page')::int=%s AND (u.item->>'offset')::int=%s
+              AND u.item->>'text'=%s AND a.record->>'number'=%s""",
+        (
+            release,
+            source.sha256,
+            source.page,
+            source.offset,
+            citation.quote,
+            citation.document.number,
+        ),
+    ).fetchall()
+    if not rows:
+        return None
+    if len(rows) != 1 or not rows[0]["bounds"]:
+        raise HTTPException(409, "Không xác định được vị trí trên bản gốc.")
+    return rows[0]
+
+
+def read_originals(
+    pool: identity.Pool, root: Path, release: UUID, citations: tuple[public.Citation, ...]
+) -> dict[str, str]:
+    originals: dict[str, str] = {}
+    verified: set[str] = set()
+    with pool.connection() as db:
+        for citation in citations:
+            try:
+                row = pdf_source(db, release, citation)
+                if (
+                    not row
+                    or not row["original"]
+                    or row["original"]["page"] != citation.source.page
+                ):
+                    continue
+                # Revision 1 is the immutable extraction made before the first edit.
+                if row["pdf_hash"] not in verified:
+                    files.read(root, row["pdf_hash"])
+                    verified.add(row["pdf_hash"])
+                originals[citation.source.fragment_id] = row["original"]["text"]
+            except (HTTPException, OSError, ValueError):
+                continue
+    return originals
+
+
+def checked_source(
+    request: Request, user: Owner, run_id: UUID, fragment_id: str
+) -> tuple[UUID, public.Citation]:
     pool: identity.Pool = request.app.state.pool
     with pool.connection() as db:
         history_rows = read_messages(db, request.app.state.cipher, user.id, None, only_run=run_id)
@@ -515,7 +593,7 @@ def read_source(request: Request, user: Owner, run_id: UUID, fragment_id: str) -
                 except (ValueError, IndexError, OSError) as exc:
                     raise HTTPException(503, "Không đối chiếu được tệp nguồn.") from exc
                 finish_history_read(request, user)
-                return raw.decode()
+                return message.release_id, citation
     raise HTTPException(404, "Không tìm thấy trích dẫn.")
 
 

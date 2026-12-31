@@ -269,7 +269,7 @@ def test_pin(
                 "SELECT snapshot_id FROM app.build_jobs WHERE release_id=%s", (blue,)
             ).fetchone()
             assert snapshot
-        body = {"snapshot_id": str(snapshot[0])}
+        body = {"snapshot_id": str(snapshot[0]), "replace_backup": blue}
         assert web.post("releases/jobs", json=body).status_code == 409
         assert running(targets["neo4j-blue"])
     finally:
@@ -291,6 +291,8 @@ def test_pin(
         public.GraphRelease(UUID(green), "neo4j-green", Embeddings("green").profile),
     ]
     wait_stopped(owner, targets, "neo4j-blue")
+    assert web.post("releases/jobs", json={"snapshot_id": body["snapshot_id"]}).status_code == 409
+    assert web.post("releases/jobs", json={**body, "replace_backup": green}).status_code == 409
     pending = web.post("releases/jobs", json=body)
     assert pending.status_code == 202, pending.text
     assert running(targets["neo4j-blue"])

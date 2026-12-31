@@ -8,9 +8,9 @@ Web và Android dùng chung một API. Trong API, Backend quản lý quyền và
 
 [API](../src/ctu_assistant/api.py) tạo LangGraph trong tiến trình FastAPI. `from_env` mặc định không có model hay embedding. Bản Compose này cũng chưa cấp đích đồ thị, kho nguồn hay worker. Một tiến trình API giữ hàng đợi hỏi đáp và bộ đệm sự kiện trong RAM. Vì vậy chỉ chạy một tiến trình API để yêu cầu nối lại hoặc hủy tìm được đúng lượt.
 
-PostgreSQL đã lưu tài khoản, hội thoại, trạng thái lượt, checkpoint, nhật ký và thông tin bản phát hành. Kho biên tập nội dung đã duyệt vẫn cần xây dựng.
+PostgreSQL đã lưu tài khoản, hội thoại, trạng thái lượt, checkpoint, nhật ký và thông tin bản phát hành. Bảng tài liệu, bản sửa, quyết định duyệt và liên kết snapshot lưu trong cùng PostgreSQL.
 
-Với [cấu hình AI](../deploy/ai.yaml), hai đích Neo4j chạy đồng thời trên mạng nội bộ. [Worker](../src/ctu_assistant/worker.py) lấy việc từ PostgreSQL, dựng trên đích rảnh và xác minh. API kiểm đích qua Bolt, không cần Docker socket. Chỉ quản trị viên kích hoạt bản đã duyệt. Kho tệp được gắn chỉ đọc vào API.
+Với [cấu hình AI](../deploy/ai.yaml), hai đích Neo4j chạy đồng thời trên mạng nội bộ. [Worker](../src/ctu_assistant/worker.py) lấy việc từ PostgreSQL, dựng trên đích rảnh và xác minh. API kiểm đích qua Bolt, không cần Docker socket. Chỉ quản trị viên kích hoạt bản đã duyệt. API và worker cùng lưu tệp bất biến theo hash. API tách xử lý PDF sang tiến trình có giới hạn tài nguyên.
 
 ## Kiến trúc khi chạy với AI
 
@@ -18,7 +18,7 @@ Với [cấu hình AI](../deploy/ai.yaml), hai đích Neo4j chạy đồng thờ
 flowchart TD
     Web["Web và Android"] -->|HTTPS| API["FastAPI và AI Agent"]
     API -->|Phiên, hội thoại, duyệt và phát hành| DB["PostgreSQL"]
-    API -->|Đọc đoạn đã duyệt| Files["Kho bản trích và snapshot"]
+    API -->|Lưu PDF, bản trích và snapshot| Files["Kho bản trích và snapshot"]
     API -->|Chỉ đọc bản đã ghim| Graph["Neo4j blue và green"]
     API -->|Hỏi đáp và tìm theo nghĩa| Models["LLM đã chọn và embedding tự vận hành"]
     DB <-->|Công việc và kết quả| Worker["Worker xử lý tài liệu và KG Builder"]
@@ -27,7 +27,7 @@ flowchart TD
     Worker -->|Tạo vector| Models
 ```
 
-**PostgreSQL giữ hash snapshot, trạng thái và quyết định phát hành.** Kho tệp giữ bản trích bất biến để đối chiếu. Neo4j phục vụ truy vấn trên một bản tri thức đã chốt, có thể dựng lại. Việc biên tập có lịch sử thuộc Cụm 3.
+**PostgreSQL giữ hash snapshot, trạng thái và quyết định phát hành.** Kho tệp giữ bản trích bất biến để đối chiếu. Neo4j phục vụ truy vấn trên một bản tri thức đã chốt, có thể dựng lại. Nguồn lịch sử được đối chiếu qua bản phát hành của lượt hỏi, kể cả khi đích Neo4j đã dùng lại.
 
 | Thành phần | Trách nhiệm và giới hạn |
 | --- | --- |

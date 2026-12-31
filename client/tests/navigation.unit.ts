@@ -21,7 +21,7 @@ describe("App Shell navigation and role rules", () => {
     );
     assert.deepEqual(
       visibleNavItems("ADMIN", false).map(item => item.id),
-      ["chat", "history", "documents", "account", "legal", "admin"],
+      ["chat", "history", "documents", "account", "legal", "admin", "audit"],
     );
     assert.deepEqual(
       visibleNavItems("ADMIN", true).map(item => item.id),
@@ -43,11 +43,11 @@ describe("App Shell navigation and role rules", () => {
     );
     assert.deepEqual(
       groupedNavItems("LEGAL_OFFICER", false).map(g => g.group),
-      ["user", "legal"],
+      ["user", "admin"],
     );
     assert.deepEqual(
       groupedNavItems("ADMIN", false).map(g => g.group),
-      ["user", "legal", "admin"],
+      ["user", "admin"],
     );
     assert.deepEqual(
       groupedNavItems("ADMIN", true).map(g => g.group),
@@ -164,7 +164,7 @@ describe("App Shell navigation and role rules", () => {
     });
     assert.deepEqual(resolveRoute("#/admin/audit", "ADMIN", false, "mobile"), {
       kind: "denied",
-      item: visibleNavItems("ADMIN", false, "web").find(i => i.id === "admin")!,
+      item: visibleNavItems("ADMIN", false, "web").find(i => i.id === "audit")!,
       reason: "channel",
     });
     assert.deepEqual(resolveRoute("#/legal", "USER", false, "mobile"), {

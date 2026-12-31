@@ -26,13 +26,13 @@ test("Điều hướng theo 3 vai trò và chặn truy cập trực tiếp ngoà
   const userEmail = await signInAs(page, "USER");
   await expectSingleShellLandmarks(page, true);
   await expect(page.locator("header")).toContainText(userEmail);
-  await expect(page.locator("header")).toContainText("Cán bộ, giảng viên");
+  await expect(page.locator("header")).toContainText("Người dùng");
   const nav = page.getByRole("navigation", { name: "Điều hướng chính" });
-  for (const label of ["Hỏi đáp", "Lịch sử", "Tra cứu văn bản", "Tài khoản"]) {
+  for (const label of ["Hỏi đáp", "Lịch sử", "Tài khoản"]) {
     await expect(nav.getByRole("link", { name: label })).toBeVisible();
   }
-  await expect(nav.getByRole("link", { name: "Pháp chế" })).toHaveCount(0);
-  await expect(nav.getByRole("link", { name: "Quản trị" })).toHaveCount(0);
+  await expect(nav.getByRole("link", { name: "Quản lý tài liệu" })).toHaveCount(0);
+  await expect(nav.getByRole("link", { name: "Quản lý tài khoản" })).toHaveCount(0);
   await expect(nav.getByRole("link", { name: "Hỏi đáp" })).toHaveAttribute("aria-current", "page");
   await page.evaluate(() => document.fonts.ready);
   await page.screenshot({ path: shot("user-desktop-1440.png"), animations: "disabled" });
@@ -41,11 +41,6 @@ test("Điều hướng theo 3 vai trò và chặn truy cập trực tiếp ngoà
   await expect(page.getByRole("heading", { level: 1, name: "Lịch sử" })).toBeVisible();
   await expect(nav.getByRole("link", { name: "Lịch sử" })).toHaveAttribute("aria-current", "page");
   await expect(page.getByRole("main").getByText("Chưa có hội thoại nào.")).toBeVisible();
-
-  await nav.getByRole("link", { name: "Tra cứu văn bản" }).click();
-  await expect(page.getByRole("heading", { level: 1, name: "Tra cứu văn bản" })).toBeVisible();
-  await expect(nav.getByRole("link", { name: "Tra cứu văn bản" })).toHaveAttribute("aria-current", "page");
-  await page.screenshot({ path: shot("user-documents-1440.png"), animations: "disabled" });
 
   await nav.getByRole("link", { name: "Tài khoản" }).click();
   await expect(page.getByRole("heading", { level: 1, name: "Tài khoản" })).toBeVisible();
@@ -63,7 +58,7 @@ test("Điều hướng theo 3 vai trò và chặn truy cập trực tiếp ngoà
 
   await page.goto("/#/admin");
   await expect(page.getByRole("heading", { level: 1, name: "Không có quyền truy cập" })).toBeVisible();
-  await expect(page.getByRole("button", { name: "Chuyển sang chế độ USER" })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Ẩn mục quản trị" })).toHaveCount(0);
 
   await page.getByRole("button", { name: "Hồ sơ cá nhân" }).click();
   await page.getByRole("button", { name: "Đăng xuất" }).click();
@@ -72,24 +67,18 @@ test("Điều hướng theo 3 vai trò và chặn truy cập trực tiếp ngoà
   // 2. LEGAL_OFFICER
   const legalEmail = await signInAs(page, "LEGAL_OFFICER");
   await expect(page.locator("header")).toContainText(legalEmail);
-  await expect(page.locator("header")).toContainText("Cán bộ pháp chế");
-  await expect(nav.getByRole("link", { name: "Pháp chế" })).toBeVisible();
-  await expect(nav.getByRole("link", { name: "Quản trị" })).toHaveCount(0);
-  await nav.getByRole("link", { name: "Pháp chế" }).click();
-  await expect(page.getByRole("heading", { level: 1, name: "Pháp chế" })).toBeVisible();
-  await expect(nav.getByRole("link", { name: "Pháp chế" })).toHaveAttribute("aria-current", "page");
-  if (process.env.VITE_UI_PREVIEW === "1") {
-    await expect(page.getByRole("heading", { name: "Tổng quan pháp chế" })).toBeVisible();
-    await expect(page.getByText("Dữ liệu mẫu", { exact: true })).toBeVisible();
-    await expect(page.getByText("Chưa có giao diện · Ticket 53")).toHaveCount(0);
-  } else {
-    await expect(page.getByText("Chưa có giao diện · Ticket 53")).toBeVisible();
-  }
+  await expect(page.locator("header")).toContainText("Người duyệt tài liệu");
+  await expect(nav.getByRole("link", { name: "Quản lý tài liệu" })).toBeVisible();
+  await expect(nav.getByRole("link", { name: "Quản lý tài khoản" })).toHaveCount(0);
+  await nav.getByRole("link", { name: "Quản lý tài liệu" }).click();
+  await expect(page.getByRole("heading", { level: 1, name: "Quản lý tài liệu" })).toBeVisible();
+  await expect(nav.getByRole("link", { name: "Quản lý tài liệu" })).toHaveAttribute("aria-current", "page");
+  await expect(page.getByRole("heading", { name: "Chưa mở được kho tài liệu" })).toBeVisible();
   await page.screenshot({ path: shot("legal-desktop-1440.png"), animations: "disabled" });
 
   await page.goto("/#/admin");
   await expect(page.getByRole("heading", { level: 1, name: "Không có quyền truy cập" })).toBeVisible();
-  await expect(page.getByRole("button", { name: "Chuyển sang chế độ USER" })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Ẩn mục quản trị" })).toHaveCount(0);
 
   await page.getByRole("button", { name: "Hồ sơ cá nhân" }).click();
   await page.getByRole("button", { name: "Đăng xuất" }).click();
@@ -99,28 +88,21 @@ test("Điều hướng theo 3 vai trò và chặn truy cập trực tiếp ngoà
   const adminEmail = await signInAs(page, "ADMIN");
   await expect(page.locator("header")).toContainText(adminEmail);
   await expect(page.locator("header")).toContainText("Quản trị viên");
-  await expect(nav.getByRole("link", { name: "Pháp chế" })).toBeVisible();
-  await expect(nav.getByRole("link", { name: "Quản trị" })).toBeVisible();
+  await expect(nav.getByRole("link", { name: "Quản lý tài liệu" })).toBeVisible();
+  await expect(nav.getByRole("link", { name: "Quản lý tài khoản" })).toBeVisible();
   await page.screenshot({ path: shot("admin-desktop-1440.png"), animations: "disabled" });
 
-  await nav.getByRole("link", { name: "Quản trị" }).click();
-  await expect(page.getByRole("heading", { level: 1, name: "Quản trị" })).toBeVisible();
-  await expect(nav.getByRole("link", { name: "Quản trị" })).toHaveAttribute("aria-current", "page");
-  if (process.env.VITE_UI_PREVIEW === "1") {
-    await expect(page.getByRole("heading", { name: "Tổng quan quản trị" })).toBeVisible();
-    await expect(page.getByText("Dữ liệu mẫu", { exact: true })).toBeVisible();
-    await expect(page.getByText("Chưa có giao diện · Ticket 54")).toHaveCount(0);
-  } else {
-    await expect(page.getByText("Chưa có giao diện · Ticket 54")).toBeVisible();
-  }
-  await expect(page.getByRole("button", { name: "Chuyển sang chế độ USER" })).toBeVisible();
+  await nav.getByRole("link", { name: "Quản lý tài khoản" }).click();
+  await expect(page.getByRole("heading", { level: 1, name: "Quản lý tài khoản" })).toBeVisible();
+  await expect(nav.getByRole("link", { name: "Quản lý tài khoản" })).toHaveAttribute("aria-current", "page");
+  await expect(page.getByRole("list", { name: "Tài khoản" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Ẩn mục quản trị" })).toBeVisible();
   await expectSingleShellLandmarks(page, true);
   await page.screenshot({ path: shot("admin-panel-1440.png"), animations: "disabled" });
 });
 
 test("ADMIN chuyển sang chế độ USER và quay lại không gọi API đổi vai trò", async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
-  const production = process.env.VITE_UI_PREVIEW === "0";
   // Establish a fully loaded chat before measuring requests made by the mode switch.
   // Leaving during the initial GET intentionally causes chat to read the list on return.
   const recents = page.waitForResponse("**/api/v1/conversations");
@@ -129,27 +111,27 @@ test("ADMIN chuyển sang chế độ USER và quay lại không gọi API đổ
   await expect(page.locator(".recents")).toContainText("Chưa có hội thoại nào.");
   const nav = page.getByRole("navigation", { name: "Điều hướng chính" });
 
-  await nav.getByRole("link", { name: "Quản trị" }).click();
-  await expect(page.getByRole("button", { name: "Chuyển sang chế độ USER" })).toBeVisible();
+  await nav.getByRole("link", { name: "Quản lý tài khoản" }).click();
+  await expect(page.getByRole("button", { name: "Ẩn mục quản trị" })).toBeVisible();
 
   const search = "**/api/v1/admin/users/search";
-  if (production) await expect(page.getByRole("list", { name: "Tài khoản" })).toBeVisible();
+  await expect(page.getByRole("list", { name: "Tài khoản" })).toBeVisible();
   const apiRequests: string[] = [];
   const track = (request: { url: () => string; method: () => string }) => {
     if (request.url().includes("/api/")) apiRequests.push(`${request.method()} ${request.url()}`);
   };
   page.on("request", track);
 
-  await page.getByRole("button", { name: "Chuyển sang chế độ USER" }).click();
+  await page.getByRole("button", { name: "Ẩn mục quản trị" }).click();
   await expect(page.getByRole("heading", { level: 1, name: "Hỏi đáp" })).toBeVisible();
-  await expect(nav.getByRole("link", { name: "Pháp chế" })).toHaveCount(0);
-  await expect(nav.getByRole("link", { name: "Quản trị" })).toHaveCount(0);
-  for (const label of ["Hỏi đáp", "Lịch sử", "Tra cứu văn bản", "Tài khoản"]) {
+  await expect(nav.getByRole("link", { name: "Quản lý tài liệu" })).toHaveCount(0);
+  await expect(nav.getByRole("link", { name: "Quản lý tài khoản" })).toHaveCount(0);
+  for (const label of ["Hỏi đáp", "Lịch sử", "Tài khoản"]) {
     await expect(nav.getByRole("link", { name: label })).toBeVisible();
   }
   await expect(page.locator("header")).toContainText(adminEmail);
   await expect(page.locator("header")).toContainText("Quản trị viên");
-  await expect(page.getByRole("button", { name: "Quay lại chế độ Quản trị" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Hiện mục quản trị" })).toBeVisible();
   await page.screenshot({ path: shot("admin-user-mode-1440.png"), animations: "disabled" });
 
   // Direct navigation to hidden areas stays blocked while in USER mode
@@ -164,37 +146,29 @@ test("ADMIN chuyển sang chế độ USER và quay lại không gọi API đổ
   // Tablet 820 & Mobile 390 responsive check in USER mode (B3)
   await page.setViewportSize({ width: 820, height: 1180 });
   await page.evaluate(() => { window.location.hash = "#/chat"; });
-  const modeBar = page.locator(".shell-mode-bar");
-  await expect(modeBar).toHaveCSS("padding-left", "12px");
-  await expect(modeBar).toHaveCSS("padding-right", "12px");
-
   await page.setViewportSize({ width: 390, height: 844 });
-  await expect(page.getByRole("button", { name: "Quay lại chế độ Quản trị" })).toBeInViewport();
-  await expect(modeBar).toHaveCSS("padding-left", "12px");
-  await expect(modeBar).toHaveCSS("padding-right", "12px");
-  await expect(modeBar).toHaveCSS("font-size", "12px");
+  await expect(page.locator(".shell-mode-bar")).toHaveCount(0);
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(390);
-  await page.screenshot({ path: shot("admin-user-mode-mobile-390.png"), animations: "disabled" });
 
   // No API request can change the role. Returning to the real account list only reads its first page.
   expect(apiRequests).toEqual([]);
-  const reload = production ? page.waitForResponse(search) : undefined;
+  const reload = page.waitForResponse(search);
   await page.setViewportSize({ width: 1440, height: 900 });
-  await page.getByRole("button", { name: "Quay lại chế độ Quản trị" }).click();
-  await expect(page.getByRole("heading", { level: 1, name: "Quản trị" })).toBeVisible();
-  await expect(nav.getByRole("link", { name: "Pháp chế" })).toBeVisible();
-  await expect(nav.getByRole("link", { name: "Quản trị" })).toBeVisible();
-  await expect(page.getByRole("button", { name: "Quay lại chế độ Quản trị" })).toHaveCount(0);
+  await page.getByRole("button", { name: "Hiện mục quản trị" }).click();
+  await expect(page.getByRole("heading", { level: 1, name: "Quản lý tài khoản" })).toBeVisible();
+  await expect(nav.getByRole("link", { name: "Quản lý tài liệu" })).toBeVisible();
+  await expect(nav.getByRole("link", { name: "Quản lý tài khoản" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Hiện mục quản trị" })).toHaveCount(0);
   await expect(page.locator("header")).toContainText(adminEmail);
   await expect(page.locator("header")).toContainText("Quản trị viên");
 
   const response = await reload;
   page.off("request", track);
-  if (production) {
+  {
     expect(response?.status()).toBe(200);
     expect(response?.request().postDataJSON()).toEqual({});
     expect(apiRequests).toEqual(["POST " + new URL("/api/v1/admin/users/search", page.url()).href]);
-  } else expect(apiRequests).toEqual([]);
+  }
   expect(await page.evaluate(() => [localStorage.length, sessionStorage.length])).toEqual([0, 0]);
 });
 
@@ -224,14 +198,14 @@ test("Responsive 320–1440, thu gọn sidebar, ngăn kéo, bàn phím, focus v�
 
   // Hash navigation keeps working after skip link, and skip link preserves non-chat hash
   const nav = page.getByRole("navigation", { name: "Điều hướng chính" });
-  await nav.getByRole("link", { name: "Tra cứu văn bản" }).click();
-  await expect(page.getByRole("heading", { level: 1, name: "Tra cứu văn bản" })).toBeVisible();
-  expect(await page.evaluate(() => window.location.hash)).toBe("#/documents");
+  await nav.getByRole("link", { name: "Lịch sử" }).click();
+  await expect(page.getByRole("heading", { level: 1, name: "Lịch sử" })).toBeVisible();
+  expect(await page.evaluate(() => window.location.hash)).toBe("#/history");
   await skipLink.focus();
   await page.keyboard.press("Enter");
   await expect(page.locator("#main-content")).toBeFocused();
-  expect(await page.evaluate(() => window.location.hash)).toBe("#/documents");
-  await expect(page.getByRole("heading", { level: 1, name: "Tra cứu văn bản" })).toBeVisible();
+  expect(await page.evaluate(() => window.location.hash)).toBe("#/history");
+  await expect(page.getByRole("heading", { level: 1, name: "Lịch sử" })).toBeVisible();
   await expect(page.getByText("Không tìm thấy khu vực")).toHaveCount(0);
 
   await nav.getByRole("link", { name: "Hỏi đáp" }).click();
@@ -244,7 +218,7 @@ test("Responsive 320–1440, thu gọn sidebar, ngăn kéo, bàn phím, focus v�
   const expandBtn = page.getByRole("button", { name: "Mở rộng thanh bên" });
   await expect(expandBtn).toHaveAttribute("aria-expanded", "false");
   await expect(page.locator("#app-sidebar")).toHaveCSS("width", "72px");
-  await expect(page.getByRole("navigation", { name: "Điều hướng chính" }).getByRole("link", { name: "Quản trị" })).toBeVisible();
+  await expect(page.getByRole("navigation", { name: "Điều hướng chính" }).getByRole("link", { name: "Quản lý tài khoản" })).toBeVisible();
   await page.screenshot({ path: shot("shell-collapsed-1440.png"), animations: "disabled" });
 
   await expandBtn.click();
@@ -366,17 +340,14 @@ test("Responsive 320–1440, thu gọn sidebar, ngăn kéo, bàn phím, focus v�
   await expect(shellColumn).not.toHaveAttribute("inert", "");
   await expect(page.getByRole("textbox", { name: "Câu hỏi" })).toBeFocused();
 
-  // Drawer -> nav link -> focus returns to menuBtn + StateView mobile CSS & .btn-secondary contrast (B3)
+  // Phone navigation must not mount administrative content, even through a deep link.
   await menuBtn.click();
-  await expect(drawer).toBeVisible();
-  await drawer.getByRole("link", { name: "Pháp chế" }).click();
+  await expect(drawer.getByRole("link", { name: /Quản lý|Nhật ký thao tác/ })).toHaveCount(0);
+  await drawer.getByRole("link", { name: "Lịch sử" }).click();
   await expect(drawer).toHaveCount(0);
-  await expect(page.getByRole("heading", { level: 1, name: "Pháp chế" })).toBeVisible();
   await expect(menuBtn).toBeFocused();
-  if (process.env.VITE_UI_PREVIEW === "1") {
-    await page.getByLabel("Tình huống mẫu").selectOption({ label: "Lỗi tải" });
-    await expect(page.getByRole("alert")).toContainText("Không tải được tổng quan");
-  }
+  await page.goto("/#/legal");
+  await expect(page.getByRole("heading", { level: 1, name: "Chỉ dùng trên máy tính" })).toBeVisible();
   await expect(page.locator(".state-view")).toHaveCSS("padding-top", "20px");
   await expect(page.locator(".state-view")).toHaveCSS("padding-left", "8px");
 
@@ -435,9 +406,9 @@ test("Trạng thái lỗi tải chat và cách ly hoàn toàn giữa hai tài kh
   await expect(page.getByRole("log", { name: "Tin nhắn" })).toContainText("Đại học Cần Thơ");
 
   const nav = page.getByRole("navigation", { name: "Điều hướng chính" });
-  await nav.getByRole("link", { name: "Quản trị" }).click();
-  await page.getByRole("button", { name: "Chuyển sang chế độ USER" }).click();
-  await expect(page.getByRole("button", { name: "Quay lại chế độ Quản trị" })).toBeVisible();
+  await nav.getByRole("link", { name: "Quản lý tài khoản" }).click();
+  await page.getByRole("button", { name: "Ẩn mục quản trị" }).click();
+  await expect(page.getByRole("button", { name: "Hiện mục quản trị" })).toBeVisible();
 
   // Regression: navigating Account -> History plain link -> Chat with active conversation must keep USER mode across F5
   await nav.getByRole("link", { name: "Tài khoản" }).click();
@@ -446,9 +417,9 @@ test("Trạng thái lỗi tải chat và cách ly hoàn toàn giữa hai tài kh
   await nav.getByRole("link", { name: "Hỏi đáp" }).click();
   await expect(page.getByRole("log", { name: "Tin nhắn" })).toContainText("Đại học Cần Thơ");
   await page.reload();
-  await expect(page.getByRole("button", { name: "Quay lại chế độ Quản trị" })).toBeVisible();
-  await expect(nav.getByRole("link", { name: "Pháp chế" })).toHaveCount(0);
-  await expect(nav.getByRole("link", { name: "Quản trị" })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Hiện mục quản trị" })).toBeVisible();
+  await expect(nav.getByRole("link", { name: "Quản lý tài liệu" })).toHaveCount(0);
+  await expect(nav.getByRole("link", { name: "Quản lý tài khoản" })).toHaveCount(0);
 
   await page.getByRole("button", { name: "Hồ sơ cá nhân" }).click();
   await page.getByRole("button", { name: "Đăng xuất" }).click();
@@ -460,10 +431,10 @@ test("Trạng thái lỗi tải chat và cách ly hoàn toàn giữa hai tài kh
   await enterAndAccept(page, userEmail);
   await expect(page.getByRole("heading", { level: 1, name: "Hỏi đáp" })).toBeVisible();
   await expect(page.locator("header")).toContainText(userEmail);
-  await expect(page.locator("header")).toContainText("Cán bộ, giảng viên");
-  await expect(page.getByRole("button", { name: "Quay lại chế độ Quản trị" })).toHaveCount(0);
-  await expect(nav.getByRole("link", { name: "Pháp chế" })).toHaveCount(0);
-  await expect(nav.getByRole("link", { name: "Quản trị" })).toHaveCount(0);
+  await expect(page.locator("header")).toContainText("Người dùng");
+  await expect(page.getByRole("button", { name: "Hiện mục quản trị" })).toHaveCount(0);
+  await expect(nav.getByRole("link", { name: "Quản lý tài liệu" })).toHaveCount(0);
+  await expect(nav.getByRole("link", { name: "Quản lý tài khoản" })).toHaveCount(0);
   await expect(page.getByText("Chưa có hội thoại nào.")).toBeVisible();
   await expect(page.getByRole("log", { name: "Tin nhắn" })).toHaveCount(0);
 });
@@ -478,9 +449,9 @@ test("ADMIN giữ chế độ USER sau F5 khi quay về Hỏi đáp đang có h�
   await input.press("Enter");
   await expect(page.getByRole("log", { name: "Tin nhắn" })).toContainText("Đại học Cần Thơ");
 
-  await nav.getByRole("link", { name: "Quản trị" }).click();
-  await page.getByRole("button", { name: "Chuyển sang chế độ USER" }).click();
-  await expect(page.getByRole("button", { name: "Quay lại chế độ Quản trị" })).toBeVisible();
+  await nav.getByRole("link", { name: "Quản lý tài khoản" }).click();
+  await page.getByRole("button", { name: "Ẩn mục quản trị" }).click();
+  await expect(page.getByRole("button", { name: "Hiện mục quản trị" })).toBeVisible();
 
   await page.goto("/#/legal/feedback/PH-101");
   await expect(page.getByRole("heading", { level: 1, name: "Khu vực đang ẩn" })).toBeVisible();
@@ -492,9 +463,9 @@ test("ADMIN giữ chế độ USER sau F5 khi quay về Hỏi đáp đang có h�
   await page.reload();
   await reloaded;
 
-  await expect(page.getByRole("button", { name: "Quay lại chế độ Quản trị" })).toBeVisible();
-  await expect(nav.getByRole("link", { name: "Pháp chế" })).toHaveCount(0);
-  await expect(nav.getByRole("link", { name: "Quản trị" })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Hiện mục quản trị" })).toBeVisible();
+  await expect(nav.getByRole("link", { name: "Quản lý tài liệu" })).toHaveCount(0);
+  await expect(nav.getByRole("link", { name: "Quản lý tài khoản" })).toHaveCount(0);
   await expect(page.locator("header")).toContainText(adminEmail);
 
   await nav.getByRole("link", { name: "Tài khoản" }).click();
@@ -507,7 +478,7 @@ test("ADMIN giữ chế độ USER sau F5 khi quay về Hỏi đáp đang có h�
   await page.reload();
   await reloaded2;
 
-  await expect(page.getByRole("button", { name: "Quay lại chế độ Quản trị" })).toBeVisible();
-  await expect(nav.getByRole("link", { name: "Pháp chế" })).toHaveCount(0);
-  await expect(nav.getByRole("link", { name: "Quản trị" })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Hiện mục quản trị" })).toBeVisible();
+  await expect(nav.getByRole("link", { name: "Quản lý tài liệu" })).toHaveCount(0);
+  await expect(nav.getByRole("link", { name: "Quản lý tài khoản" })).toHaveCount(0);
 });
