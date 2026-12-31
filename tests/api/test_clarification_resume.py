@@ -1517,7 +1517,7 @@ def test_ac2_ac5_slot_release_target_pin_restart_recovery_cancel_expire_and_race
         )
 
     # --- Phase D: Clarify timeout expiry releases retired target, keeps history, rejects late reply ---
-    # Neo4j JVM restart during rollback takes ~15-20s on Windows, so keep timeout safely above that.
+    # Keep the JVM restart out of the timed race. A cold rollback can exceed 35s.
     with make_client(
         owner,
         message_key=message_key,
@@ -1527,7 +1527,7 @@ def test_ac2_ac5_slot_release_target_pin_restart_recovery_cancel_expire_and_race
         graphs=drivers,
         clock=lambda: date(2026, 3, 15),
         retrieval_config=RetrievalConfig(structured_conditions_enabled=True),
-        clarify_timeout=35.0,
+        clarify_timeout=180.0,
         concurrency=1,
     ) as app_short:
         login_account(app_short, "user_a@example.org")
@@ -1558,18 +1558,25 @@ def test_ac2_ac5_slot_release_target_pin_restart_recovery_cancel_expire_and_race
         green_box.reload()
         assert green_box.status == "running"
 
-        # Wait right up to expiry under row lock so resume races directly against the expiry timer:
-        # strictly ONE wins (expiry wins at/past deadline -> late resume rejected 409).
-        with psycopg.connect(owner) as db:
-            rem_row = db.execute(
-                "SELECT GREATEST(0, EXTRACT(EPOCH FROM clarify_expires_at - clock_timestamp())) FROM app.runs WHERE run_id=%s",
-                (run_e,),
-            ).fetchone()
-            rem = float(rem_row[0]) if rem_row and rem_row[0] is not None else 0.0
+        # Start the short deadline only after verifying the pin. Keep the real timer
+        # and the late reply competing for the same row across that deadline.
         login_account(app_short, "user_a@example.org")
+        with psycopg.connect(owner) as db:
+            assert (
+                db.execute(
+                    """UPDATE app.runs SET clarify_expires_at=clock_timestamp() + interval '2 seconds'
+                   WHERE run_id=%s AND execution='waiting_clarification'
+                   AND clarify_expires_at>clock_timestamp()""",
+                    (run_e,),
+                ).rowcount
+                == 1
+            )
         with psycopg.connect(owner) as lock_db, ThreadPoolExecutor(max_workers=1) as pool:
             lock_db.execute("SELECT 1 FROM app.runs WHERE run_id=%s FOR UPDATE", (run_e,))
-            sleep(rem + 0.6)
+            assert app_short.portal
+            runs = app_short.app.state.runs  # type: ignore[attr-defined]
+            app_short.portal.call(runs.schedule_expiry, UUID(run_e), UUID(rel2), 2.0)
+            sleep(2.6)
             f_late = pool.submit(
                 app_short.post,
                 f"runs/{run_e}/clarification",

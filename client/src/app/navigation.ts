@@ -2,9 +2,8 @@ import type { UserProfile } from "../transport/session";
 import type { AppChannel } from "./channel";
 
 export type Role = UserProfile["role"];
-export type RouteId = "chat" | "history" | "documents" | "account" | "legal" | "admin" | "audit";
+export type RouteId = "chat" | "history" | "overview" | "models" | "feedback" | "account" | "legal" | "admin" | "audit";
 export type NavGroup = "user" | "admin";
-export const citationPath = "/documents/trich-dan";
 
 export type NavItem = {
   readonly id: RouteId;
@@ -26,56 +25,19 @@ const GROUP_LABELS: Record<NavGroup, string> = {
 
 const GROUP_ORDER: readonly NavGroup[] = ["user", "admin"];
 
+const personal = ["USER", "LEGAL_OFFICER", "ADMIN"] as const;
+const editors = ["LEGAL_OFFICER", "ADMIN"] as const;
+
 export const NAV_ITEMS: readonly NavItem[] = [
-  {
-    id: "chat",
-    path: "/chat",
-    label: "Hỏi đáp",
-    group: "user",
-    roles: ["USER", "LEGAL_OFFICER", "ADMIN"],
-  },
-  {
-    id: "history",
-    path: "/history",
-    label: "Lịch sử",
-    group: "user",
-    roles: ["USER", "LEGAL_OFFICER", "ADMIN"],
-  },
-  {
-    id: "documents",
-    path: "/documents",
-    label: "Tra cứu văn bản",
-    group: "user",
-    roles: ["USER", "LEGAL_OFFICER", "ADMIN"],
-  },
-  {
-    id: "account",
-    path: "/account",
-    label: "Tài khoản",
-    group: "user",
-    roles: ["USER", "LEGAL_OFFICER", "ADMIN"],
-  },
-  {
-    id: "legal",
-    path: "/legal",
-    label: "Quản lý tài liệu",
-    group: "admin",
-    roles: ["LEGAL_OFFICER", "ADMIN"],
-  },
-  {
-    id: "admin",
-    path: "/admin",
-    label: "Quản lý tài khoản",
-    group: "admin",
-    roles: ["ADMIN"],
-  },
-  {
-    id: "audit",
-    path: "/admin/audit",
-    label: "Nhật ký thao tác",
-    group: "admin",
-    roles: ["ADMIN"],
-  },
+  { id: "chat", path: "/chat", label: "Hỏi đáp", group: "user", roles: personal },
+  { id: "history", path: "/history", label: "Lịch sử", group: "user", roles: personal },
+  { id: "account", path: "/account", label: "Tài khoản", group: "user", roles: personal },
+  { id: "overview", path: "/admin/overview", label: "Tổng quan", group: "admin", roles: ["ADMIN"] },
+  { id: "legal", path: "/legal", label: "Quản lý tài liệu", group: "admin", roles: editors },
+  { id: "models", path: "/admin/models", label: "Quản lý AI", group: "admin", roles: ["ADMIN"] },
+  { id: "feedback", path: "/feedback", label: "Quản lý phản hồi", group: "admin", roles: editors },
+  { id: "admin", path: "/admin", label: "Quản lý tài khoản", group: "admin", roles: ["ADMIN"] },
+  { id: "audit", path: "/admin/audit", label: "Nhật ký hoạt động", group: "admin", roles: ["ADMIN"] },
 ];
 
 export function isUserModeActive(role: Role, viewAsUser: boolean, channel: AppChannel = "web"): boolean {
@@ -89,7 +51,7 @@ export function canAccessRoute(
   channel: AppChannel = "web",
 ): boolean {
   if (!item.roles.includes(role)) return false;
-  if (channel === "mobile" && item.group !== "user") return false;
+  if (channel === "mobile" && role !== "USER") return false;
   if (isUserModeActive(role, viewAsUser, channel) && item.group !== "user") return false;
   return true;
 }
@@ -194,14 +156,14 @@ export function resolveRoute(
 ): RouteResolution {
   const normalized = normalizeHashPath(hash);
   const matched = NAV_ITEMS.find(item => normalized === item.path)
-    ?? NAV_ITEMS.find(item => normalized.startsWith(`${item.path}/`));
+    ?? NAV_ITEMS.find(item => item.id === "legal" && normalized.startsWith(`${item.path}/`));
   if (!matched) {
     return { kind: "not-found", rawPath: normalized };
   }
   if (!matched.roles.includes(role)) {
     return { kind: "denied", item: matched, reason: "role" };
   }
-  if (channel === "mobile" && matched.group !== "user") {
+  if (channel === "mobile" && role !== "USER") {
     return { kind: "denied", item: matched, reason: "channel" };
   }
   if (isUserModeActive(role, viewAsUser, channel) && matched.group !== "user") {

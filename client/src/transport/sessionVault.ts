@@ -118,7 +118,7 @@ export class SessionVault implements SessionKeyProvider {
     return JSON.parse(new TextDecoder().decode(raw));
   }
 
-  views(kind: "documents" | "chat"): EncryptedSessionStore {
+  views(kind: "chat"): EncryptedSessionStore {
     return {
       write: (ref, key, value) => this.write(kind + "/" + ref, key, value),
       read: (ref, key) => this.read(kind + "/" + ref, key),

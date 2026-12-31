@@ -23,7 +23,7 @@ from psycopg.types.json import Jsonb
 from pydantic import BaseModel, ConfigDict, Field
 from starlette.concurrency import run_in_threadpool
 
-from ctu_assistant import files, pdf, registry
+from ctu_assistant import audit, files, pdf, registry
 from ctu_assistant.ai import public
 from ctu_assistant.models import EmbeddingProfile
 
@@ -291,6 +291,66 @@ def rename(
         return Conversation(**row, title=body.title)
 
 
+@router.delete(
+    "/conversations/{conversation_id}", operation_id="deleteConversation", status_code=204
+)
+async def delete_conversation(request: Request, user: Owner, conversation_id: UUID) -> None:
+    runs: Runs = request.app.state.runs
+    memories: public.PersonalMemory = request.app.state.memories
+    request.state.target = conversation_id
+
+    def erase() -> list[DictRow]:
+        with runs.pool.connection() as db:
+            if not db.execute(
+                """SELECT 1 FROM app.conversations WHERE user_id=%s AND conversation_id=%s
+                   FOR UPDATE""",
+                (user.id, conversation_id),
+            ).fetchone():
+                raise HTTPException(404, "Không tìm thấy hội thoại.")
+            rows = db.execute(
+                """SELECT run_id, execution, draining, release_id FROM app.runs
+                   WHERE conversation_id=%s""",
+                (conversation_id,),
+            ).fetchall()
+            # A cancelled producer can still be flushing its last checkpoint.
+            if conversation_id in runs.active or any(
+                row["execution"] == "running" or row["draining"] for row in rows
+            ):
+                raise HTTPException(409, "Hãy dừng lượt đang xử lý và thử xóa lại sau.")
+            audit.record(
+                db,
+                request.state.request_id,
+                user.id,
+                "delete_conversation",
+                "success",
+                target=conversation_id,
+            )
+            memories.delete_conversation(
+                db,
+                user.id,
+                conversation_id,
+                lambda: identity.guard_write(db, user.id, user.login_session_id),
+            )
+            return rows
+
+    async with runs.admissions.setdefault(conversation_id, asyncio.Lock()):
+        try:
+            rows = await run_in_threadpool(erase)
+        except OSError as exc:
+            raise HTTPException(503, "Không thể ghi nhận yêu cầu xóa hội thoại.") from exc
+        for row in rows:
+            run_id = row["run_id"]
+            runs.clear_expiry(run_id)
+            runs.pending_failures.pop(run_id, None)
+            if stream := runs.streams.pop(run_id, None):
+                stream.close()
+                stream.items.clear()
+            if row["execution"] == "waiting_clarification" and row["release_id"]:
+                await run_in_threadpool(
+                    stop_idle, runs.pool, request.state.request_id, row["release_id"]
+                )
+
+
 class ConversationSearch(BaseModel):
     model_config = ConfigDict(extra="forbid")
     query: str = Field(max_length=2000)
@@ -501,6 +561,19 @@ def read_source(request: Request, user: Owner, run_id: UUID, fragment_id: str) -
 @router.get("/runs/{run_id}/sources/{fragment_id}/image", operation_id="sourceImage")
 def source_image(request: Request, user: Owner, run_id: UUID, fragment_id: str) -> str | None:
     release, citation = checked_source(request, user, run_id, fragment_id)
+    source = citation_image(request, user, release, citation)
+    return source.image if source else None
+
+
+class DocumentImage(BaseModel):
+    image: str
+    document_id: UUID
+    revision: UUID
+
+
+def citation_image(
+    request: Request, user: Owner, release: UUID, citation: public.Citation
+) -> DocumentImage | None:
     with request.app.state.pool.connection() as db:
         row = pdf_source(db, release, citation)
     if row is None:
@@ -514,14 +587,15 @@ def source_image(request: Request, user: Owner, run_id: UUID, fragment_id: str) 
     except (ValueError, OSError, subprocess.SubprocessError) as exc:
         raise HTTPException(503, "Không mở được bản gốc.") from exc
     finish_history_read(request, user)
-    return str(image)
+    return DocumentImage(image=str(image), document_id=row["document_id"], revision=row["revision"])
 
 
 def pdf_source(db: identity.DB, release: UUID, citation: public.Citation) -> DictRow | None:
     source = citation.source
     rows = db.execute(
         """
-            SELECT d.pdf_hash,d.method,coalesce(r.layout->'boxes',d.boxes)->((u.item->>'key')::int) AS bounds,
+            SELECT d.id AS document_id,r.id AS revision,d.pdf_hash,d.method,
+                   coalesce(r.layout->'boxes',d.boxes)->((u.item->>'key')::int) AS bounds,
                    CASE WHEN coalesce(r.layout->'boxes',d.boxes) = d.boxes
                         THEN first.content->'units'->((u.item->>'key')::int) END AS original
             FROM app.build_jobs j JOIN app.snapshot_revisions sr USING(snapshot_id)
@@ -585,26 +659,32 @@ def checked_source(
     pool: identity.Pool = request.app.state.pool
     with pool.connection() as db:
         history_rows = read_messages(db, request.app.state.cipher, user.id, None, only_run=run_id)
-    for messages in history_rows.values():
-        for message in messages:
-            if message.role != "assistant" or not message.release_id:
+    messages = next(iter(history_rows.values()), [])
+    return verify_source(request, user, messages, fragment_id)
+
+
+def verify_source(
+    request: Request, user: Owner, messages: list[Message], fragment_id: str
+) -> tuple[UUID, public.Citation]:
+    for message in messages:
+        if message.role != "assistant" or not message.release_id:
+            continue
+        for citation in message.citations:
+            source = citation.source
+            if source.fragment_id != fragment_id:
                 continue
-            for citation in message.citations:
-                source = citation.source
-                if source.fragment_id != fragment_id:
-                    continue
-                try:
-                    root = request.app.state.source_root
-                    if not root or source.page < 1 or source.offset < 0 or source.length <= 0:
-                        raise ValueError
-                    page = files.read(root, source.sha256).split(b"\f")[source.page - 1]
-                    raw = page[source.offset : source.offset + source.length]
-                    if len(raw) != source.length or raw != citation.quote.encode():
-                        raise ValueError
-                except (ValueError, IndexError, OSError) as exc:
-                    raise HTTPException(503, "Không đối chiếu được tệp nguồn.") from exc
-                finish_history_read(request, user)
-                return message.release_id, citation
+            try:
+                root = request.app.state.source_root
+                if not root or source.page < 1 or source.offset < 0 or source.length <= 0:
+                    raise ValueError
+                page = files.read(root, source.sha256).split(b"\f")[source.page - 1]
+                raw = page[source.offset : source.offset + source.length]
+                if len(raw) != source.length or raw != citation.quote.encode():
+                    raise ValueError
+            except (ValueError, IndexError, OSError) as exc:
+                raise HTTPException(503, "Không đối chiếu được tệp nguồn.") from exc
+            finish_history_read(request, user)
+            return message.release_id, citation
     raise HTTPException(404, "Không tìm thấy trích dẫn.")
 
 
@@ -993,6 +1073,7 @@ class Runs:
         self.pool = pool
         self.cipher = cipher
         self.ai = ai
+        self.executing: dict[UUID, public.Assistant] = {}
         self.tasks = tasks
         self.event_ttl = event_ttl
         self.heartbeat_seconds = heartbeat_seconds
@@ -1158,7 +1239,7 @@ class Runs:
             stream.emit(Cancelled())
         if entry := self.waiting.pop(run_id, None):
             entry[1].set()
-        self.ai.cancel_run(run_id)
+        self.executing.get(run_id, self.ai).cancel_run(run_id)
 
     async def dispatch(
         self, run: public.Run, stream: Stream, start: float, *, reply: str | None = None
@@ -1495,6 +1576,7 @@ class Runs:
                 busy = "clarification_pending"
             if stream.closed:  # Cancellation can commit during the admission read.
                 return
+            ai = self.ai
             if busy:
                 address = run.user_context.form_of_address
                 retry = "Vui lòng" if address == "Trung tính" else f"{address} vui lòng"
@@ -1505,9 +1587,9 @@ class Runs:
                     busy,
                 )
             else:
-                events = (
-                    self.ai.resume_run(run, reply) if reply is not None else self.ai.start_run(run)
-                )
+                # An administrator can replace the runtime while this turn is streaming.
+                self.executing[run.run_id] = ai
+                events = ai.resume_run(run, reply) if reply is not None else ai.start_run(run)
                 async for event in events:
                     if (
                         isinstance(event, (public.Answer, public.ClarificationRequest))
@@ -1571,10 +1653,8 @@ class Runs:
                         contact_guidance=guidance,
                     )
                 )
-                if self.ai.memories and any(answer.personal_sources):
-                    self.tasks.create_task(
-                        self.remember(run, self.ai.memories, answer.personal_sources)
-                    )
+                if ai.memories and any(answer.personal_sources):
+                    self.tasks.create_task(self.remember(run, ai.memories, answer.personal_sources))
         except asyncio.CancelledError:
             if stream.closed:
                 raise
@@ -1611,6 +1691,7 @@ class Runs:
                     )
                 )
         finally:
+            self.executing.pop(run.run_id, None)
             stream.close()
             self.expire(run.run_id, stream)
 

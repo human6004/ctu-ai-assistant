@@ -69,8 +69,8 @@ export function Account({ user, onChange, onExit }: AccountProps) {
         <h2>Xử lý dữ liệu cá nhân</h2>
         <div className="privacy">
           <p><strong>Mục đích.</strong> Trợ lý dùng hồ sơ, câu hỏi và nội dung hội thoại để tra cứu, trả lời theo ngữ cảnh và ghi nhớ thông tin công việc phù hợp.</p>
-          <p><strong>Thời hạn mặc định.</strong> Hội thoại được lưu 180 ngày từ lần hoạt động cuối. Bộ nhớ dài hạn được lưu 365 ngày từ lần cập nhật cuối.</p>
-          <p>Hệ thống lưu dấu vết xử lý trong 90 ngày và nhật ký bảo mật trong 365 ngày để vận hành và bảo vệ tài khoản.</p>
+          <p><strong>Thời hạn dự kiến.</strong> Hội thoại 180 ngày từ lần hoạt động cuối, bộ nhớ 365 ngày từ lần cập nhật cuối. Hệ thống chưa tự động xóa khi đến hạn.</p>
+          <p>Nếu bạn báo sai, người xử lý có thể xem lượt hỏi đáp đã chọn, căn cứ và ghi chú. Hệ thống ghi nhật ký thao tác để bảo vệ tài khoản.</p>
           <p><strong>Quyền của bạn.</strong> Bạn có quyền xem, xuất và xóa lịch sử hội thoại, xem và xóa thông tin đã ghi nhớ.</p>
         </div>
         <button className="primary" disabled={pending}
@@ -80,6 +80,7 @@ export function Account({ user, onChange, onExit }: AccountProps) {
       </> : <>
         <h2>Hồ sơ cá nhân</h2>
         <dl>
+          {user.full_name && <><dt>Họ và tên</dt><dd>{user.full_name}</dd></>}
           <dt>Email</dt><dd>{user.email}</dd>
           <dt>Vai trò</dt><dd>{roles[user.role]}</dd>
           <dt>Đã đồng ý xử lý dữ liệu</dt>

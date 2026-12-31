@@ -314,7 +314,7 @@ test("19 · nối SSE sau bổ sung từ đúng ID, 410 đọc lịch sử khôn
   expect(cursors).toEqual(["6", "7"]);
   const answer = thread(page).getByRole("article").filter({ hasText: "Chưa đủ thông tin về tình trạng tập sự." });
   await answer.getByRole("button", { name: "Báo sai" }).click();
-  const dialog = page.getByRole("dialog", { name: /phản hồi/i });
+  const dialog = page.getByRole("dialog", { name: "Báo sai câu trả lời" });
   await expect(dialog).toContainText("Tôi có được hưởng phụ cấp?");
   await expect(dialog).toContainText("Chưa đủ thông tin về tình trạng tập sự.");
 });

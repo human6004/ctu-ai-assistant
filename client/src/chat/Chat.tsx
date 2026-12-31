@@ -7,10 +7,9 @@ import type { AccountProps } from "../account/Account";
 import { SessionViews } from "../app/sessionViews";
 import { Stars } from "../app/Stars";
 import { StateView } from "../app/StateView";
-import { uiPreview } from "../app/preview";
 import { formatDate } from "../app/date";
 import { conversationHint, matchConversation, normalizeHashPath, rememberConversation } from "../app/navigation";
-import { AnswerOrigin, AssistantAuthor, CitationCards, ContactGuidance, SampleCitationLink } from "./AnswerParts";
+import { AnswerOrigin, AssistantAuthor, CitationCards, ContactGuidance } from "./AnswerParts";
 import { FeedbackDialog } from "./FeedbackDialog";
 import * as chat from "../transport/chat";
 import { fingerprint } from "../transport/sessionVault";
@@ -135,6 +134,7 @@ export type ChatController = {
   inputRef: RefObject<HTMLTextAreaElement | null>;
   transcriptRef: RefObject<HTMLDivElement | null>;
   open: (selected?: chat.Conversation, reconcile?: boolean) => Promise<void>;
+  remove: (id: string) => Promise<string | undefined>;
   rename: (id: string, title: string) => Promise<string | undefined>;
   startNew: () => void;
   submit: (event: SubmitEvent<HTMLFormElement>) => Promise<void>;
@@ -175,8 +175,9 @@ export function useChat(
   const revision = useRef(0);
   const target = useRef<string | null>(null);
   const known = useRef(new Map<string, chat.Conversation>());
-  const [renaming, setRenaming] = useState(false);
-  const pendingRename = useRef<Promise<chat.Conversation> | null>(null);
+  const [editing, setEditing] = useState(false);
+  const pendingEdit = useRef(false);
+  const busy = loading || sending || !!observed || editing;
   const [vault] = useState(() => storageFor(user.login_session_id));
   // Destination → request key → digest. A digest is never a credential or a receipt.
   const uncertain = useRef(new Map<string, Map<string, string>>());
@@ -422,23 +423,45 @@ export function useChat(
     else return error instanceof Error ? error.message : "Không thể kết nối.";
   }
 
-  async function rename(id: string, title: string) {
+  function forget(id: string) {
+    known.current.delete(id);
+    setList(previous => previous.filter(item => item.conversation_id !== id));
+    drafts.current.delete(id);
+    scrollPositions.current.delete(id);
+    receipts.current.delete(id);
+    if (target.current === id) {
+      stopWatching();
+      target.current = null;
+      setActive(undefined);
+      setLines([]);
+      setDraft("");
+      setReply(undefined);
+      setIssue(undefined);
+      setProgress("");
+    }
+  }
+
+  async function editConversation(id: string, title?: string) {
     // Keep the write lock when History unmounts during navigation.
-    if (pendingRename.current) return "Đang lưu tên hội thoại.";
-    const pending = chat.renameConversation(user.login_session_id, id, title);
-    pendingRename.current = pending;
-    setRenaming(true);
+    if (pendingEdit.current) return "Đang cập nhật hội thoại.";
+    pendingEdit.current = true;
+    setEditing(true);
     try {
-      const item = await pending;
-      if (pendingRename.current !== pending) return;
+      if (title === undefined) {
+        await chat.deleteConversation(user.login_session_id, id);
+        if (pendingEdit.current) forget(id);
+        return;
+      }
+      const item = await chat.renameConversation(user.login_session_id, id, title);
+      if (!pendingEdit.current) return;
       known.current.set(id, item);
       setActive(previous => previous?.conversation_id === id ? item : previous);
       setList(previous => [item, ...previous.filter(other => other.conversation_id !== id)]);
     } catch (error) {
-      if (pendingRename.current === pending) return handleChatError(error);
+      if (pendingEdit.current) return handleChatError(error);
     } finally {
-      pendingRename.current = null;
-      setRenaming(false);
+      pendingEdit.current = false;
+      setEditing(false);
     }
   }
 
@@ -643,6 +666,12 @@ export function useChat(
       }
     } catch (error) {
       if (signal.aborted) return;
+      if (selected && error instanceof Error && "status" in error && error.status === 404) {
+        forget(selected.conversation_id);
+        select();
+        setIssue({ text: "Hội thoại không còn tồn tại.", reload: false });
+        return;
+      }
       const text = handleChatError(error);
       if (text) {
         const pending = selected?.conversation_id ?? history.state?.creationKey;
@@ -659,13 +688,47 @@ export function useChat(
 
   useEffect(() => {
     // Read after an in-flight write settles, including a direct visit to History.
-    if (renaming || (view === "history" && (sending || listError))) return;
+    if (editing || (view === "history" && (sending || listError))) return;
     if (view && !chatInitialized.current) void open();
     else if (view === "history") refreshRecents();
-  }, [view, user.login_session_id, sending, renaming]);
+  }, [view, user.login_session_id, sending, editing]);
 
   useEffect(() => {
-    if (view !== "chat" || renaming) return;
+    if (!view || busy || issue) return;
+    const id = active?.conversation_id;
+    const controller = new AbortController();
+    const { signal } = controller;
+    async function sync() {
+      if (document.hidden || signal.aborted || operation.current || pendingEdit.current) return;
+      const recent = await refreshList(signal);
+      if (!recent || signal.aborted || !id || target.current !== id) return;
+      const item = recent.find(row => row.conversation_id === id);
+      if (!item) {
+        forget(id);
+        if (view === "chat") select();
+      } else if (view === "chat" && item.updated_at !== active?.updated_at && !unconfirmed(id)) {
+        try {
+          const rows = await chat.messages(user.login_session_id, id, signal);
+          if (signal.aborted || operation.current || target.current !== id) return;
+          setLines(rows.map(row => ({ ...row, id: row.message_id })));
+          const pending = runningQuestion(id, rows);
+          if (pending) void watchSaved(id, pending);
+        } catch (error) {
+          if (signal.aborted) return;
+          const text = handleChatError(error);
+          if (text) setIssue({ text, reload: true });
+        }
+      }
+    }
+    document.addEventListener("visibilitychange", sync);
+    return () => {
+      controller.abort();
+      document.removeEventListener("visibilitychange", sync);
+    };
+  }, [view, busy, active?.conversation_id, issue, user.login_session_id]);
+
+  useEffect(() => {
+    if (view !== "chat" || editing) return;
     function restore(event?: PopStateEvent) {
       if (normalizeHashPath(window.location.hash) !== "/chat") return;
       // Returning by menu creates a fresh Chat entry. Other routes never carry this link.
@@ -721,7 +784,7 @@ export function useChat(
     if (!loading && (!current.current || current.current.signal.aborted)) restore();
     window.addEventListener("popstate", restore);
     return () => window.removeEventListener("popstate", restore);
-  }, [view, loading, sending, renaming, active, list, listError, issue]);
+  }, [view, loading, sending, editing, active, list, listError, issue]);
 
   useEffect(() => () => {
     current.current?.abort();
@@ -731,7 +794,7 @@ export function useChat(
     observer.current?.abort();
     operation.current = null;
     known.current.clear();
-    pendingRename.current = null;
+    pendingEdit.current = false;
     uncertain.current.clear();
     unsent.current.clear();
     markers.current.clear();
@@ -749,7 +812,6 @@ export function useChat(
   const pendingClarify = activeClarification(lines);
   const replyKey = pendingClarify && `${pendingClarify.run_id}:${pendingClarify.clarification_id}`;
   const draft = replyKey ? (reply?.key === replyKey ? reply.text : "") : questionDraft;
-  const busy = loading || sending || !!observed || renaming;
   const blocked = Boolean(issue?.blocking);
   const empty = !active && !busy && !lines.length && !blocked;
 
@@ -1289,7 +1351,8 @@ export function useChat(
     inputRef,
     transcriptRef,
     open,
-    rename,
+    rename: editConversation,
+    remove: id => editConversation(id),
     startNew,
     submit,
   };
@@ -1487,11 +1550,11 @@ export function ChatMain({ controller }: { controller: ChatController }) {
                           <div>Ngày xét <time dateTime={line.as_of}>{formatDate(line.as_of)}</time></div>
                         </details>
                       )}
-                      {uiPreview && (active && question ? (
+                      {active && question ? (
                         <button type="button" onClick={() => setFeedback({ conversationId: active.conversation_id, question, answer: line })}>
                           <ThumbsDown />Báo sai
                         </button>
-                      ) : <small>Thiếu cặp hỏi đáp trong phần đã tải. Chưa thể phản hồi.</small>)}
+                      ) : <small>Thiếu cặp hỏi đáp trong phần đã tải. Chưa thể phản hồi.</small>}
                     </div>
                   )}
                 </article>
@@ -1500,11 +1563,11 @@ export function ChatMain({ controller }: { controller: ChatController }) {
             </div>
           </div>
         )}
-        {uiPreview && feedback && !loading && feedback.conversationId === active?.conversation_id && (
+        {feedback && !loading && feedback.conversationId === active?.conversation_id && (
           <FeedbackDialog
-            question={feedback.question.text}
-            answer={feedback.answer.text} standalone={feedback.answer.question_standalone}
-            release={feedback.answer.release_id} asOf={feedback.answer.as_of} onClose={() => setFeedback(undefined)}
+            sessionId={controller.sessionId} runId={feedback.answer.run_id}
+            question={feedback.question.text} answer={feedback.answer.text}
+            citations={feedback.answer.citations} onClose={() => setFeedback(undefined)}
           />
         )}
         <div className="measure composer">
@@ -1607,7 +1670,6 @@ export function ChatMain({ controller }: { controller: ChatController }) {
                   {label}
                 </button>
               ))}
-              {uiPreview && <SampleCitationLink />}
             </div>
           ) : (
             <p className="disclaimer">Thông tin từ Trợ lý chỉ mang tính tham khảo.</p>

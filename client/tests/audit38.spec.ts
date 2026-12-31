@@ -3,15 +3,16 @@ import { expect, type Page } from "@playwright/test";
 import { enterAndAccept, password, provision, requestFailed, signInAndAccept, test } from "./browser";
 
 const search = "**/api/v1/admin/audit/search";
-const list = (page: Page) => page.getByRole("list", { name: "Nhật ký thao tác" });
+const list = (page: Page) => page.getByRole("list", { name: "Nhật ký hoạt động" });
 
 async function openAudit(page: Page, email: string) {
   await signInAndAccept(page, email);
   await page.getByRole("link", { name: "Quản lý tài khoản" }).click();
-  await page.getByRole("link", { name: "Nhật ký thao tác" }).press("Enter");
+  await page.getByRole("link", { name: "Nhật ký hoạt động" }).press("Enter");
+  await expect(page.getByRole("heading", { level: 1, name: "Nhật ký hoạt động" })).toBeVisible();
 }
 
-if (process.env.VITE_UI_PREVIEW === "0") {
+test.describe("Nhật ký hoạt động", () => {
   for (const [ticket, path, action, target, summary] of [
     ["06", "jobs", "create_build", "build_job", "Chuẩn bị bản cập nhật · Tài liệu"],
     ["09", "invalid/approve", "approve_release", "release", "Duyệt bản cập nhật · Bản phát hành"],
@@ -81,8 +82,9 @@ if (process.env.VITE_UI_PREVIEW === "0") {
     await expect(rows).toHaveCount(20);
     await expect(rows.first()).toContainText("Đổi cấu hình");
     await expect(rows.first()).toContainText("01/12/2026");
-    await expect(rows.first()).toContainText(actor);
+    await expect(rows.first().locator("summary")).not.toContainText(actor);
     await rows.first().locator("summary").press("Enter");
+    await expect(rows.first()).toContainText(actor);
     await expect(rows.first().locator("time")).toContainText("01/12/2026");
     await expect(rows.first().locator("time")).toContainText("00:00:00");
     await page.getByRole("button", { name: "Trang sau" }).click();
@@ -245,4 +247,4 @@ if (process.env.VITE_UI_PREVIEW === "0") {
       }
     }
   });
-}
+});

@@ -1,5 +1,5 @@
 import { expect, type Locator, type Page } from "@playwright/test";
-import { requestFailed, enterAndAccept, provision, signIn, signInAndAccept, test, type TestRole } from "./browser";
+import { requestFailed, enterAccount, provision, signInAndAccept, test } from "./browser";
 
 const shot = (name: string) => `test-results/mobile-${name}.png`;
 const input = (page: Page) => page.getByRole("textbox", { name: "Câu hỏi" });
@@ -81,6 +81,8 @@ async function resizeVisualViewport(page: Page, height: number | null, offset = 
   await page.evaluate(([h, y]) => {
     (window as unknown as { __setMockVisualViewport: (h: number | null, y: number) => void })
       .__setMockVisualViewport(h, y);
+    // Read geometry after ResizeObserver has restored the transcript position.
+    return new Promise<void>(done => requestAnimationFrame(() => requestAnimationFrame(() => done())));
   }, [height, offset] as const);
 }
 
@@ -121,8 +123,8 @@ function boxesOverlap(
   );
 }
 
-async function signInMobile(page: Page, role: TestRole = "USER") {
-  const email = provision(role);
+async function signInMobile(page: Page) {
+  const email = provision("USER");
   await signInAndAccept(page, email);
   await expect(page.getByRole("heading", { level: 1, name: "Hỏi đáp" })).toBeVisible();
   await expect(page.locator(".shell")).toHaveAttribute("data-channel", "mobile");
@@ -136,122 +138,39 @@ async function askByTap(page: Page, question: string, expectedReply: string) {
   await expect(input(page)).toBeEditable();
 }
 
-test("Web trên điện thoại không mở quản trị kể cả bằng liên kết trực tiếp", async ({page}) => {
-  await page.setViewportSize({width:390,height:844});
-  const calls: string[] = [];
-  page.on("request", r => { if (/api\/v1\/(admin|knowledge|releases)/.test(r.url())) calls.push(r.url()); });
-  await signInAndAccept(page, provision("ADMIN"));
-  await menuButton(page).click();
-  await expect(page.getByRole("dialog").getByRole("link",{name:/Quản lý|Nhật ký thao tác/})).toHaveCount(0);
-  await page.keyboard.press("Escape");
-  for (const path of ["legal","admin","admin/audit"]) {
-    await page.goto("/#/"+path);
-    await expect(page.getByText("Hãy mở trang này trên máy tính")).toBeVisible();
-  }
-  expect(calls).toEqual([]);
-});
+test.describe("Web điện thoại", () => {
+  test.use({ hasTouch: true, isMobile: true, userAgent: "Mozilla/5.0 (Linux; Android 16) Mobile" });
 
-test.describe("Mobile · Giao diện cảm ứng và năm nhóm UI", () => {
-  test.use({ hasTouch: true, isMobile: true });
-
-  test("AC1 · Kênh Mobile cho cả 3 vai trò chỉ mở 4 mục cá nhân và chặn truy cập trực tiếp pháp chế/quản trị", async ({ page }) => {
-    await enableNativeMobileChannel(page);
-    await page.setViewportSize({ width: 390, height: 844 });
-
-    const restrictedChunks: string[] = [];
-    page.on("request", request => {
-      const url = request.url();
-      if (/\/assets\/(Legal|Admin|ReleaseOperations)/i.test(url)) {
-        restrictedChunks.push(url);
-      }
-    });
-
-    for (const role of ["USER", "LEGAL_OFFICER", "ADMIN"] as const) {
-      const email = await signInMobile(page, role);
-      await expect(page.locator(".shell-account")).toHaveAccessibleName("Hồ sơ cá nhân");
-
-      await menuButton(page).tap();
-      const drawer = page.getByRole("dialog", { name: "Điều hướng" });
-      await expect(drawer).toBeVisible();
-      const roleLabel = await drawer.locator(".drawer-profile small").innerText();
-      await expect(drawer.locator(".drawer-profile")).toHaveAccessibleName(`Hồ sơ cá nhân ${email} ${roleLabel}`);
-      for (const label of ["Hỏi đáp", "Lịch sử", "Tra cứu văn bản", "Tài khoản"]) {
-        await expect(drawer.getByRole("link", { name: label, exact: true })).toBeVisible();
-      }
-      await expect(drawer.getByRole("link", { name: "Quản lý tài liệu" })).toHaveCount(0);
-      await expect(drawer.getByRole("link", { name: "Quản lý tài khoản" })).toHaveCount(0);
-      await expect(page.getByRole("button", { name: "Hiện mục quản trị" })).toHaveCount(0);
-
-      if (role === "USER") {
-        await page.evaluate(() => document.fonts.ready);
-        await page.screenshot({ path: shot("drawer-390"), animations: "disabled" });
-      }
-
-      // Open all 4 personal areas via touch
-      await drawer.getByRole("link", { name: "Lịch sử", exact: true }).tap();
-      await expect(page.getByRole("heading", { level: 1, name: "Lịch sử" })).toBeVisible();
-
-      await menuButton(page).tap();
-      await drawer.getByRole("link", { name: "Tra cứu văn bản", exact: true }).tap();
-      await expect(page.getByRole("heading", { level: 1, name: "Tra cứu văn bản" })).toBeVisible();
-
-      await menuButton(page).tap();
-      await drawer.getByRole("link", { name: "Tài khoản", exact: true }).tap();
-      await expect(page.getByRole("heading", { level: 1, name: "Tài khoản" })).toBeVisible();
-      await expect(page.getByRole("heading", { level: 2, name: "Hồ sơ cá nhân" })).toBeVisible();
-
-      // Direct restricted routes must be denied and never load Legal/Admin content
-      for (const path of ["#/legal", "#/legal/releases", "#/admin", "#/admin/models", "#/admin/audit"]) {
-        await page.goto(`/${path}`);
-        const expectedTitle =
-          role === "USER" || (role === "LEGAL_OFFICER" && path.startsWith("#/admin"))
-            ? "Không có quyền truy cập"
-            : "Chỉ dùng trên máy tính";
-        await expect(page.getByRole("heading", { level: 1, name: expectedTitle })).toBeVisible();
-        await expect(page.getByRole("alert")).toBeVisible();
-        await expect(page.getByText(/Tổng quan pháp chế|Tổng quan quản trị|Cấu hình mô hình|Nhật ký kiểm toán/)).toHaveCount(0);
-        await expect(page.getByRole("button", { name: "Ẩn mục quản trị" })).toHaveCount(0);
-      }
-
-      if (role === "ADMIN") {
-        await page.screenshot({ path: shot("denied-admin-390"), animations: "disabled" });
-        // Landscape Mobile (844×390) still stays Mobile channel and hides desktop sidebar
-        await page.setViewportSize({ width: 844, height: 390 });
-        await expect(page.locator(".shell")).toHaveAttribute("data-channel", "mobile");
-        await expect(page.locator("#app-sidebar")).toBeHidden();
-        await expect(menuButton(page)).toBeVisible();
-        await page.setViewportSize({ width: 390, height: 844 });
-      }
-
-      await page.getByRole("button", { name: "Về Hỏi đáp" }).tap();
-      await expect(page.getByRole("heading", { level: 1, name: "Hỏi đáp" })).toBeVisible();
-
-      await page.getByRole("button", { name: "Hồ sơ cá nhân" }).tap();
-      await page.getByRole("button", { name: "Đăng xuất" }).tap();
-      await expect(signIn(page)).toBeVisible();
+  test("Chỉ USER đăng nhập được, kể cả khi mở URL quản trị và tải lại", async ({ page }) => {
+    await page.setViewportSize({width:390, height:844});
+    const calls: string[] = [];
+    page.on("request", r => { if (/api\/v1\/(admin|knowledge|feedback|releases)/.test(r.url())) calls.push(r.url()); });
+    for (const role of ["ADMIN", "LEGAL_OFFICER"] as const) {
+      await page.goto("/#/admin/overview");
+      const response = page.waitForResponse("**/auth/login");
+      await enterAccount(page, provision(role));
+      expect((await response).status()).toBe(403);
+      await expect(page.getByRole("alert")).toContainText("máy tính");
+      await page.reload();
+      await expect(page.locator("#email")).toBeVisible();
     }
-
-    expect(restrictedChunks).toEqual([]);
-  });
-
-  test("AC1 · Kênh mô phỏng preview ?channel=mobile cô lập và giữ nguyên qua đăng nhập, F5", async ({ page }) => {
-    await page.setViewportSize({ width: 390, height: 844 });
-    const adminEmail = provision("ADMIN");
-    await page.goto("/?channel=mobile");
-    await enterAndAccept(page, adminEmail);
-    await expect(page.locator(".shell")).toHaveAttribute("data-channel", "mobile");
-    await page.reload();
-    await expect(page.locator(".shell")).toHaveAttribute("data-channel", "mobile");
+    await signInMobile(page);
     await menuButton(page).tap();
-    const drawer = page.getByRole("dialog", { name: "Điều hướng" });
-    await expect(drawer.getByRole("link", { name: "Quản lý tài khoản" })).toHaveCount(0);
-    await expect(drawer.getByRole("link", { name: "Quản lý tài liệu" })).toHaveCount(0);
+    await expect(page.getByRole("dialog").getByRole("link")).toHaveText(["Hỏi đáp", "Lịch sử", "Tài khoản"]);
+    await page.keyboard.press("Escape");
+    for (const path of ["legal","feedback","admin","admin/overview","admin/models","admin/audit"]) {
+      await page.goto("/#/" + path);
+      await expect(page.getByRole("heading", {level:1})).toHaveText("Không có quyền truy cập");
+    }
+    await page.reload();
+    await expect(page.getByRole("heading", {level:1})).toHaveText("Không có quyền truy cập");
+    expect(calls).toEqual([]);
   });
 
   test("AC2 · Drawer cảm ứng, chọn và tạo hội thoại, Back/Forward/F5 và không cuộn ngang với tiêu đề dài", async ({ page }) => {
     await enableNativeMobileChannel(page);
     await page.setViewportSize({ width: 390, height: 844 });
-    await signInMobile(page, "USER");
+    await signInMobile(page);
 
     const longFirst = "Trợ lý làm được gì? " + "QuyĐịnhChiTiếtVềThanhToánCôngTácPhíHộiThảoKhoaHọcCTU2026".repeat(2);
     const firstIdResponse = page.waitForResponse(r => r.url().endsWith("/conversations") && r.status() === 201);
@@ -369,7 +288,7 @@ test.describe("Mobile · Giao diện cảm ứng và năm nhóm UI", () => {
   test("AC3 · Tiếng Việt IME composition không tự gửi, ô nhập nhiều dòng tự giãn có giới hạn và cuộn được", async ({ page }) => {
     await enableNativeMobileChannel(page);
     await page.setViewportSize({ width: 390, height: 844 });
-    await signInMobile(page, "USER");
+    await signInMobile(page);
 
     const posts: string[] = [];
     page.on("request", request => {
@@ -451,7 +370,7 @@ test.describe("Mobile · Giao diện cảm ứng và năm nhóm UI", () => {
     await enableNativeMobileChannel(page);
     await installVisualViewportHarness(page);
     await page.setViewportSize({ width: 390, height: 844 });
-    await signInMobile(page, "USER");
+    await signInMobile(page);
 
     // Build a scrollable conversation
     for (let i = 1; i <= 4; i++) {
@@ -577,7 +496,7 @@ test.describe("Mobile · Giao diện cảm ứng và năm nhóm UI", () => {
   test("AC4 · Luồng thật 02 một lần gửi, tiến trình SSE, dừng thật, mất kết nối và chưa xác nhận 202", async ({ page }) => {
     await enableNativeMobileChannel(page);
     await page.setViewportSize({ width: 390, height: 844 });
-    await signInMobile(page, "USER");
+    await signInMobile(page);
 
     const messagePosts: string[] = [];
     page.on("request", request => {
@@ -648,306 +567,6 @@ test.describe("Mobile · Giao diện cảm ứng và năm nhóm UI", () => {
     expect(messagePosts).toHaveLength(4);
   });
 
-  test("AC5 · Tra cứu văn bản, trích dẫn, vị trí đọc, đổi ngày độc lập và đủ trạng thái đang tải/trống/lỗi/thiếu nguồn", async ({ page }) => {
-    await enableNativeMobileChannel(page);
-    await page.setViewportSize({ width: 390, height: 844 });
-    await signInMobile(page, "USER");
-
-    const apiWrites: string[] = [];
-    page.on("request", request => {
-      if (request.url().includes("/api/") && request.method() !== "GET" && !request.url().endsWith("/auth/refresh")) {
-        apiWrites.push(`${request.method()} ${request.url()}`);
-      }
-    });
-
-    // 1. Chat reading position preserved when visiting Documents and returning to Chat
-    for (let i = 1; i <= 4; i++) {
-      await askByTap(page, `Quy định công tác phí lượt ${i}`, "chưa thể kiểm tra căn cứ");
-    }
-    const writeCountBeforePreview = apiWrites.length;
-    await thread(page).evaluate(el => { el.scrollTop = 110; });
-    await page.waitForTimeout(80);
-    const savedChatScroll = await thread(page).evaluate(el => el.scrollTop);
-    expect(savedChatScroll).toBeGreaterThan(50);
-
-    // 2. Navigate to Documents: test loading -> error -> empty -> real sample data
-    let releaseLoading!: () => void;
-    const loadingGate = new Promise<void>(resolve => { releaseLoading = resolve; });
-    let docAttempt = 0;
-    await page.route("**/documents.sample*.json*", async route => {
-      docAttempt += 1;
-      if (docAttempt === 1) {
-        await loadingGate;
-        await route.fulfill({ status: 503, body: "unavailable" });
-      } else if (docAttempt === 2) {
-        await route.fulfill({ status: 200, contentType: "application/json", body: "[]" });
-      } else {
-        await route.continue();
-      }
-    });
-
-    await menuButton(page).tap();
-    await page.getByRole("dialog", { name: "Điều hướng" }).getByRole("link", { name: "Tra cứu văn bản" }).tap();
-    await expect(page.getByText("Đang tải văn bản…")).toBeVisible();
-    releaseLoading();
-    await expect(page.getByRole("alert")).toContainText("Không thể tải văn bản");
-    await page.getByRole("button", { name: "Thử lại" }).tap();
-    await expect(page.getByText("Chưa có văn bản đã phát hành")).toBeVisible();
-    await page.getByRole("button", { name: "Tải lại" }).tap();
-    await expect(page.getByRole("heading", { level: 2, name: "Văn bản đã phát hành" })).toBeVisible();
-
-    // 3. Apply all 5 filters -> open detail -> change date -> return keeps all 5 filters
-    await page.getByLabel("Từ khóa").fill("hội thảo");
-    await page.getByLabel("Số hiệu văn bản").fill("01/");
-    await page.getByLabel("Lĩnh vực").selectOption("Cơ sở vật chất");
-    await page.getByLabel("Tình trạng hiệu lực").selectOption("effective");
-    await page.getByLabel("Ngày xét hiệu lực").fill("2025-06-30");
-    await expect(page.getByRole("status")).toContainText("1 văn bản");
-    await page.screenshot({ path: shot("documents-390"), animations: "disabled" });
-
-    await page.getByRole("button", { name: /Quy định sử dụng phòng hội thảo/ }).tap();
-    await expect(page.getByText("Phiên bản 1")).toBeVisible();
-    await expect(page.locator("blockquote")).toContainText("05 ngày làm việc");
-    await page.screenshot({ path: shot("detail-390"), animations: "disabled" });
-
-    // Change lookup date inside detail -> version 2
-    await page.getByLabel("Ngày xét hiệu lực").fill("2025-07-01");
-    await expect(page.getByText("Phiên bản 2")).toBeVisible();
-    await expect(page.locator("blockquote")).toContainText("03 ngày làm việc");
-
-    // Return keeps all 5 filters including original search date 2025-06-30
-    await page.getByRole("button", { name: "Quay lại kết quả" }).tap();
-    await expect(page.getByLabel("Từ khóa")).toHaveValue("hội thảo");
-    await expect(page.getByLabel("Số hiệu văn bản")).toHaveValue("01/");
-    await expect(page.getByLabel("Lĩnh vực")).toHaveValue("Cơ sở vật chất");
-    await expect(page.getByLabel("Tình trạng hiệu lực")).toHaveValue("effective");
-    await expect(page.getByLabel("Ngày xét hiệu lực")).toHaveValue("2025-06-30");
-
-    // Missing source file state (03/HD-MẪU)
-    await page.getByRole("button", { name: "Bỏ lọc" }).tap();
-    await page.getByLabel("Ngày xét hiệu lực").fill("2024-06-01");
-    await page.getByRole("button", { name: /Hướng dẫn đăng ký đề tài/ }).tap();
-    await expect(page.getByText("Chưa có tệp gốc để đối chiếu nguyên văn.")).toBeVisible();
-    await expect(page.locator(".file-link")).toHaveCount(0);
-
-    // 4. Citation tap in landscape 844×390 -> opens exact version -> return restores reading scroll position & independent date
-    await page.setViewportSize({ width: 844, height: 390 });
-    await page.getByRole("button", { name: "Quay lại kết quả" }).tap();
-    await page.getByRole("link", { name: "Xem trích dẫn mẫu" }).tap();
-    await expect(page.getByRole("heading", { level: 2, name: "Hội thoại minh họa" })).toBeVisible();
-    await expect(page.getByText("Căn cứ tại ngày 15/03/2025")).toBeVisible();
-
-    const shellPage = page.locator(".shell-page");
-    await page.locator(".citation-link").scrollIntoViewIfNeeded();
-    await page.waitForTimeout(80);
-    const citationScroll = await shellPage.evaluate(el => el.scrollTop);
-    expect(citationScroll).toBeGreaterThan(80);
-    await page.screenshot({ path: shot("citation-844x390"), animations: "disabled" });
-
-    await page.locator(".citation-link").tap();
-    await expect(page.getByText("Phiên bản 1")).toBeVisible();
-    await expect(page.locator("blockquote")).toContainText("05 ngày làm việc");
-    expect(await shellPage.evaluate(el => el.scrollTop)).toBe(0);
-
-    // Change date inside detail opened from citation -> return still shows original 15/03/2025 & restores reading position
-    await page.getByLabel("Ngày xét hiệu lực").fill("2025-07-01");
-    await expect(page.getByText("Phiên bản 2")).toBeVisible();
-    await page.getByRole("button", { name: "Quay lại trích dẫn" }).tap();
-    await expect(page.getByText("Căn cứ tại ngày 15/03/2025")).toBeVisible();
-    await expect(page.locator(".citation-link")).toContainText("05 ngày làm việc");
-    const restoredCitationScroll = await shellPage.evaluate(el => el.scrollTop);
-    expect(Math.abs(restoredCitationScroll - citationScroll)).toBeLessThanOrEqual(4);
-
-    // 5. Return to Chat restores exact conversation and reading scroll position
-    await page.setViewportSize({ width: 390, height: 844 });
-    await menuButton(page).tap();
-    await page.getByRole("dialog", { name: "Điều hướng" }).getByRole("link", { name: "Hỏi đáp" }).tap();
-    await expect(thread(page)).toContainText("Quy định công tác phí lượt 1");
-    const restoredChatScroll = await thread(page).evaluate(el => el.scrollTop);
-    expect(Math.abs(restoredChatScroll - savedChatScroll)).toBeLessThanOrEqual(4);
-
-    // Zero extra API write requests during all preview browsing
-    expect(apiWrites.length).toBe(writeCountBeforePreview);
-  });
-
-  test("Nhóm 3–5 · Tình huống trả lời mẫu, Lịch sử, Feedback khi mở bàn phím, Hồ sơ, Memory, Địa chỉ Backend và đổi tài khoản", async ({ page }) => {
-    await enableNativeMobileChannel(page);
-    await installVisualViewportHarness(page);
-    await page.setViewportSize({ width: 390, height: 844 });
-    const firstUser = await signInMobile(page, "USER");
-
-    await askByTap(page, "Trợ lý làm được gì?", "Đại học Cần Thơ");
-    await askByTap(page, "Tôi đi công tác 3 ngày. Tôi là giảng viên. Trả lời ngắn gọn.", "chưa thể kiểm tra căn cứ");
-
-    const previewWrites: string[] = [];
-    page.on("request", request => {
-      const url = request.url();
-      if (
-        url.includes("assistant.ctu.example") ||
-        url.includes("api.ctu.example") ||
-        url.includes("evil.example") ||
-        (url.includes("/api/") && request.method() !== "GET" && !url.endsWith("/auth/refresh") && !url.endsWith("/auth/logout"))
-      ) {
-        previewWrites.push(`${request.method()} ${url}`);
-      }
-    });
-
-    // 1. Feedback J5 with virtual keyboard open: scrollable content, Cancel reachable, no note leakage between turns
-    const reports = thread(page).getByRole("button", { name: "Báo sai" });
-    await expect(reports).toHaveCount(2);
-    await reports.first().tap();
-    const dialog = page.getByRole("dialog", { name: /Phản hồi/ });
-    await expect(dialog).toBeVisible();
-    await expect(dialog).toContainText("Trợ lý làm được gì?");
-    await expect(dialog).not.toContainText("công tác 3 ngày");
-    await dialog.getByLabel("Ghi chú").fill("Ghi chú riêng của lượt 1");
-
-    // Simulate overlay keyboard open (height 380px on 390×844)
-    await page.evaluate(() => {
-      (window as unknown as { __setMockVisualViewport: (h: number | null, o?: number) => void }).__setMockVisualViewport(380, 0);
-    });
-    const contentScrollable = await dialog.locator(".preview-content").evaluate(el => el.scrollHeight > el.clientHeight);
-    expect(contentScrollable).toBe(true);
-    await expect.soft(dialog.getByLabel("Ghi chú")).toBeInViewport({ ratio: 0.95 });
-    const cancelBtn = dialog.getByRole("button", { name: "Hủy" });
-    const cancelBox = await expectTouchTarget(cancelBtn, "feedback cancel above keyboard");
-    await expectBoxInside(cancelBox, { left: 0, top: 0, right: 390, bottom: 380 }, "feedback cancel above keyboard");
-    await expect(dialog.getByRole("button", { name: "Gửi phản hồi" })).toBeDisabled();
-    await page.screenshot({ path: shot("feedback-keyboard-390"), animations: "disabled" });
-
-    await cancelBtn.tap();
-    await expect(dialog).toHaveCount(0);
-    await expect(reports.first()).toBeFocused();
-
-    await page.evaluate(() => {
-      (window as unknown as { __setMockVisualViewport: (h: number | null, o?: number) => void }).__setMockVisualViewport(null, 0);
-    });
-
-    // Open Feedback on turn 2 -> previous note cleared, exact Q&A pair
-    await reports.last().tap();
-    await expect(dialog).toContainText("Tôi đi công tác 3 ngày");
-    await expect(dialog).not.toContainText("Trợ lý làm được gì?");
-    await expect(dialog.getByLabel("Ghi chú")).toHaveValue("");
-    await dialog.getByLabel("Loại phản hồi").selectOption("Thiếu căn cứ");
-    for (const [key, result] of [["found", "Đã tìm đủ"], ["missing", "Chưa đủ"], ["error", "Không đọc được"]]) {
-      await dialog.getByLabel("Tìm lại căn cứ").selectOption(key);
-      await expect(dialog.getByRole("status")).toContainText(result);
-    }
-    await dialog.getByRole("button", { name: "Hủy" }).tap();
-
-    // 2. History page + all 12 ScenarioPreview states (CLARIFY, PARTIAL, conflict, procedure, etc.)
-    await menuButton(page).tap();
-    await page.getByRole("dialog", { name: "Điều hướng" }).getByRole("link", { name: "Lịch sử" }).tap();
-    await expect(page.getByRole("heading", { level: 1, name: "Lịch sử" })).toBeVisible();
-    const search = page.getByRole("searchbox", { name: "Tìm theo tiêu đề" });
-    await search.tap();
-    await search.fill("Không khớp");
-    await page.getByRole("button", { name: "Bỏ lọc" }).tap();
-    expect(previewWrites.splice(0)).toEqual(["POST https://localhost:9443/api/v1/conversations/search"]);
-    await expect(page.getByRole("button", { name: /Trợ lý làm được gì/ })).toBeVisible();
-    for (const name of ["Đổi tên", "Xuất", "Xóa"]) {
-      const opener = page.getByRole("button", { name, exact: true });
-      await opener.tap();
-      const sample = page.getByRole("dialog", { name: name + " hội thoại" });
-      if (name === "Đổi tên") await sample.getByLabel("Tên mới").fill("Tên nhập thử");
-      if (name === "Xuất") await sample.getByLabel("Phạm vi").selectOption("Toàn bộ lịch sử");
-      await expect(sample.getByRole("button", { name, exact: true })).toBeDisabled();
-      await sample.getByRole("button", { name: "Hủy" }).tap();
-      await expect(opener).toBeFocused();
-    }
-    await page.getByText("Thử tình huống hỏi đáp").tap();
-    const scenarioSelect = page.getByRole("combobox", { name: "Tình huống", exact: true });
-    const scenario = page.getByRole("region", { name: "Tình huống mẫu" });
-    for (const key of ["waiting", "overload", "offline", "stopped", "clarify", "expired", "answered",
-      "partial", "conflict", "procedure", "abstain", "unavailable"]) {
-      await scenarioSelect.selectOption(key);
-      await expect(scenario.getByRole("status")).toHaveText(await scenarioSelect.locator("option:checked").innerText());
-      if (key === "answered") {
-        for (const [mode, text] of [["assigned", "Đơn vị được giao"], ["suggested", "Đầu mối gợi ý"], ["unknown", "Chưa xác định đơn vị"]]) {
-          await scenario.getByLabel("Thông tin liên hệ").selectOption(mode);
-          await expect(scenario).toContainText(text);
-        }
-      }
-      if (key === "clarify") {
-        await page.getByRole("button", { name: "Đơn vị khác" }).tap();
-        await page.getByRole("button", { name: "Xem trước bổ sung" }).tap();
-        await expect(page.getByText("Nội dung bổ sung · Đơn vị khác")).toBeVisible();
-      }
-      if (key === "partial") {
-        await expect(page.getByText(/Vế 1.*Vế 2/)).toBeVisible();
-      }
-      if (key === "procedure") {
-        await expect(page.getByText(/Hồ sơ chưa đầy đủ/)).toBeVisible();
-      }
-    }
-
-    // 3. Account + SettingsPreview + Memory + Nhóm 5 Backend URL proposal
-    const personalReads: string[] = [];
-    page.on("request", request => {
-      const path = new URL(request.url()).pathname;
-      if (path.startsWith("/api/v1/me/") && request.method() === "GET") personalReads.push(path);
-    });
-    await menuButton(page).tap();
-    await page.getByRole("dialog", { name: "Điều hướng" }).getByRole("link", { name: "Tài khoản" }).tap();
-    await expect(page.getByRole("main").getByText(firstUser)).toBeVisible();
-    await page.getByLabel("Đơn vị công tác").tap();
-    await page.getByLabel("Đơn vị công tác").fill("Đơn vị thử");
-    await page.getByLabel("Chức danh").fill("Giảng viên");
-    await page.getByLabel("Cách xưng hô").selectOption("Thầy/Cô");
-    await expect(page.getByRole("button", { name: "Lưu thay đổi" })).toBeDisabled();
-    await page.getByRole("checkbox").first().tap();
-    await page.getByRole("button", { name: "Xóa 1 mục" }).tap();
-    await expect(page.getByRole("button", { name: "Xóa 1 mục" })).toBeDisabled();
-    await page.getByRole("region", { name: "Bộ nhớ dài hạn" }).getByRole("button", { name: "Hủy" }).tap();
-    await page.getByRole("button", { name: "Chọn tất cả" }).tap();
-    await page.getByRole("button", { name: "Xóa 2 mục" }).tap();
-    await expect(page.getByRole("button", { name: "Xóa 2 mục" })).toBeDisabled();
-    await page.getByRole("region", { name: "Bộ nhớ dài hạn" }).getByRole("button", { name: "Hủy" }).tap();
-
-    const backendCard = page.locator(".backend-url-settings");
-    await expect(backendCard).toBeVisible();
-    await expect(backendCard).toContainText("Dữ liệu mẫu · Đề xuất vị trí");
-    const urlInput = backendCard.getByLabel("Địa chỉ máy chủ mẫu");
-    await expect(urlInput).toHaveValue("https://assistant.ctu.example");
-    await expect(backendCard.getByRole("button", { name: "Áp dụng địa chỉ" })).toBeDisabled();
-
-    // Invalid URL validation (non-https and embedded credentials)
-    await urlInput.fill("http://evil.example");
-    await expect(backendCard.getByRole("alert")).toContainText("https://");
-    await urlInput.fill("https://user:pass@evil.example");
-    await expect(backendCard.getByRole("alert")).toContainText("không hợp lệ");
-    await urlInput.fill("https:evil.example");
-    await expect.soft(backendCard.getByRole("alert")).toContainText("https://");
-
-    // Valid sample URL + error sample status + cancel edit resets cleanly
-    await urlInput.fill("https://api.ctu.example");
-    await backendCard.getByLabel("Trạng thái kết nối mẫu").selectOption("error");
-    await expect(backendCard.getByRole("status")).toContainText("Không kết nối được tới máy chủ mẫu");
-    await backendCard.scrollIntoViewIfNeeded();
-    await page.screenshot({ path: shot("account-390"), animations: "disabled" });
-
-    await backendCard.getByRole("button", { name: "Hủy chỉnh sửa" }).tap();
-    await expect(urlInput).toHaveValue("https://assistant.ctu.example");
-    await expect(backendCard.getByLabel("Trạng thái kết nối mẫu")).toHaveValue("disconnected");
-    await expect(urlInput).toBeFocused();
-    await expectNoHorizontalOverflow(page, 390);
-
-    expect(personalReads).toEqual(["/api/v1/me/memories"]);
-    expect(previewWrites).toEqual([]);
-
-    // 4. Sign out and switch to a second account on Mobile -> clean isolation
-    await page.getByRole("button", { name: "Đăng xuất" }).tap();
-    await expect(signIn(page)).toBeVisible();
-    const secondUser = provision("USER");
-    await enterAndAccept(page, secondUser);
-    await expect(page.locator(".shell")).toHaveAttribute("data-channel", "mobile");
-    await expect(page.getByText("Xin chào Anh/Chị!")).toBeVisible();
-    await expect(thread(page)).toHaveCount(0);
-    await menuButton(page).tap();
-    await expect(page.getByRole("dialog", { name: "Điều hướng" })).toContainText("Chưa có hội thoại nào.");
-    await expect(page.getByRole("dialog", { name: "Điều hướng" })).not.toContainText("công tác 3 ngày");
-  });
-
   test("AC6 · Hộp thoại trong vùng nhìn khi bàn phím đẩy trang hoặc giảm chiều cao chưa tới 100px", async ({ page }) => {
     await enableNativeMobileChannel(page);
     await installVisualViewportHarness(page);
@@ -955,7 +574,7 @@ test.describe("Mobile · Giao diện cảm ứng và năm nhóm UI", () => {
     await signInMobile(page);
     await askByTap(page, "Trợ lý làm được gì?", "Đại học Cần Thơ");
     await thread(page).getByRole("button", { name: "Báo sai" }).tap();
-    const dialog = page.getByRole("dialog", { name: /Phản hồi/ });
+    const dialog = page.getByRole("dialog", { name: "Báo sai câu trả lời" });
     const note = dialog.getByLabel("Ghi chú");
     await note.fill("Ghi chú nhiều dòng\nDòng hai\nDòng ba");
     await resizeVisualViewport(page, 460, 350);
@@ -987,7 +606,7 @@ test.describe("Mobile · Giao diện cảm ứng và năm nhóm UI", () => {
   test("AC6 · Kiểm hình học, vùng chạm >= 44px và không chồng lấn ở 320×640, 390×844 và 844×390", async ({ page }) => {
     await enableNativeMobileChannel(page);
     await page.setViewportSize({ width: 390, height: 844 });
-    await signInMobile(page, "USER");
+    await signInMobile(page);
     await askByTap(page, "Trợ lý làm được gì?", "Đại học Cần Thơ");
 
     for (const [width, height] of [[320, 640], [390, 844], [844, 390]] as const) {
@@ -1009,14 +628,6 @@ test.describe("Mobile · Giao diện cảm ứng và năm nhóm UI", () => {
       const closeBox = await expectTouchTarget(drawer.getByRole("button", { name: "Đóng điều hướng" }), `drawer close ${width}×${height}`);
       await expectBoxInside(closeBox, { left: 0, top: 0, right: width, bottom: height }, `drawer close ${width}×${height}`);
       await drawer.getByRole("button", { name: "Đóng điều hướng" }).tap();
-
-      // Document detail back button touch target check
-      await page.goto("/#/documents/phong-hop");
-      await expect(page.getByRole("heading", { level: 2, name: /Quy định sử dụng phòng hội thảo/ })).toBeVisible();
-      await expectNoHorizontalOverflow(page, width);
-      const backBtn = page.getByRole("button", { name: "Quay lại kết quả" });
-      const backBox = await expectTouchTarget(backBtn, `detail back ${width}×${height}`);
-      await expectBoxInside(backBox, { left: 0, top: 0, right: width, bottom: height }, `detail back ${width}×${height}`);
 
       await page.goto("/#/chat");
       await expect(input(page)).toBeVisible();

@@ -340,14 +340,14 @@ test("Responsive 320–1440, thu gọn sidebar, ngăn kéo, bàn phím, focus v�
   await expect(shellColumn).not.toHaveAttribute("inert", "");
   await expect(page.getByRole("textbox", { name: "Câu hỏi" })).toBeFocused();
 
-  // Phone navigation must not mount administrative content, even through a deep link.
+  // A narrow desktop window retains the authenticated desktop role.
   await menuBtn.click();
-  await expect(drawer.getByRole("link", { name: /Quản lý|Nhật ký thao tác/ })).toHaveCount(0);
+  await expect(drawer.getByRole("link", { name: "Quản lý AI" })).toHaveCount(1);
   await drawer.getByRole("link", { name: "Lịch sử" }).click();
   await expect(drawer).toHaveCount(0);
   await expect(menuBtn).toBeFocused();
-  await page.goto("/#/legal");
-  await expect(page.getByRole("heading", { level: 1, name: "Chỉ dùng trên máy tính" })).toBeVisible();
+  await page.goto("/#/unknown");
+  await expect(page.getByRole("heading", { level: 1, name: "Không tìm thấy khu vực" })).toBeVisible();
   await expect(page.locator(".state-view")).toHaveCSS("padding-top", "20px");
   await expect(page.locator(".state-view")).toHaveCSS("padding-left", "8px");
 

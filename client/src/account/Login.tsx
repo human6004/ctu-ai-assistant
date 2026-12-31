@@ -1,6 +1,6 @@
 import { ArrowRight, CircleHelp, Eye, EyeOff, LoaderCircle, LockKeyhole, Mail } from "lucide-react";
 import { useState, type SubmitEvent } from "react";
-import { passwordRules, ProfileUnavailable, signIn, type UserProfile } from "../transport/session";
+import { isMobileClient, passwordRules, ProfileUnavailable, signIn, type UserProfile } from "../transport/session";
 
 export function PasswordField({ label, name, fresh = false }: {
   label: string; name: string; fresh?: boolean;
@@ -50,7 +50,9 @@ export function Login({ onLogin, message }: {
   return (
     <form onSubmit={submit} aria-busy={pending}>
       <h2>Đăng nhập</h2>
-      <p className="intro">Sử dụng tài khoản được cấp để tiếp tục.</p>
+      <p className="intro">{isMobileClient
+        ? "Điện thoại chỉ hỗ trợ tài khoản Người dùng. Vui lòng dùng máy tính để đăng nhập với vai trò khác."
+        : "Sử dụng tài khoản được cấp để tiếp tục."}</p>
       {message && !error && !pending && (
         <p className="notice" role={message.success ? "status" : "alert"}>{message.text}</p>
       )}

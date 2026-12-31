@@ -25,7 +25,7 @@ export function BackendUrl({ cancel }: { cancel?: () => void }) {
     <h2>Kết nối máy chủ</h2>
     <p className="intro">Chỉ dùng địa chỉ do đơn vị quản lý cung cấp. Khi đổi máy chủ, ứng dụng sẽ xóa phiên cũ trên máy này.</p>
     <div className="field">
-      <label htmlFor="mobile-backend-url">Địa chỉ máy chủ Backend</label>
+      <label htmlFor="mobile-backend-url">Địa chỉ máy chủ</label>
       <div className="input"><Server />
         <input id="mobile-backend-url" type="url" inputMode="url" autoComplete="off" spellCheck={false}
           placeholder="https://" value={value} disabled={busy} aria-invalid={!!error}

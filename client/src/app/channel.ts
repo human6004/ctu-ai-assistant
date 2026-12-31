@@ -12,24 +12,26 @@ type RuntimeWithBridge = typeof globalThis & {
 export function detectChannel(options: {
   nativeBridge?: NativeBridge;
   buildChannel?: string;
-  previewChannel?: AppChannel;
+  browser?: Pick<Navigator, "userAgent" | "platform" | "maxTouchPoints"> & {
+    userAgentData?: { mobile?: boolean; platform?: string };
+  };
+  touchOnly?: boolean;
 }): AppChannel {
-  const { nativeBridge, buildChannel, previewChannel } = options;
+  const { nativeBridge, buildChannel } = options;
   if (nativeBridge?.isNativePlatform?.() === true) return "mobile";
   const platform = nativeBridge?.getPlatform?.();
   if (platform === "android" || platform === "ios") return "mobile";
   if (buildChannel === "mobile") return "mobile";
-  if (previewChannel === "mobile") return "mobile";
+  const browser = options.browser;
+  if (browser) {
+    const hints = browser.userAgentData;
+    if (hints?.mobile || /^(Android|iOS)$/i.test(hints?.platform ?? "")) return "mobile";
+    if (/Android|iPhone|iPad|iPod|Mobile/i.test(browser.userAgent)) return "mobile";
+    // iPadOS can identify itself as a Mac, including with a keyboard attached.
+    if (browser.maxTouchPoints > 1 && (browser.platform === "MacIntel" ||
+      (options.touchOnly && !/^Win/.test(browser.platform)))) return "mobile";
+  }
   return "web";
-}
-
-export function parsePreviewChannel(search: string, previewEnabled: boolean): AppChannel | undefined {
-  if (!previewEnabled || !search) return undefined;
-  return new URLSearchParams(search).get("channel") === "mobile" ? "mobile" : undefined;
-}
-
-export function previewChannelSearch(search: string, previewEnabled: boolean): string {
-  return parsePreviewChannel(search, previewEnabled) === "mobile" ? "?channel=mobile" : "";
 }
 
 export function readNativeBridge(): NativeBridge | undefined {

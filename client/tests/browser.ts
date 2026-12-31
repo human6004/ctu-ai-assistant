@@ -1,4 +1,4 @@
-import { expect, test as base, type Locator, type Page } from "@playwright/test";
+import { test as base, type Locator, type Page } from "@playwright/test";
 import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 
@@ -62,33 +62,4 @@ export async function enterAndAccept(page: Page, email: string) {
 export async function signInAndAccept(page: Page, email: string) {
   await page.goto("/");
   await enterAndAccept(page, email);
-}
-
-// Capture events as they happen. A late page.requests() snapshot may omit earlier requests.
-export function checkPreviewTraffic() {
-  const checks = new WeakMap<Page, () => void>();
-  test.beforeEach(({ page }) => {
-    const traffic: string[] = [];
-    let navigations = 0;
-    page.on("request", request => {
-      if (request.isNavigationRequest()) navigations++;
-      const url = new URL(request.url());
-      if (url.origin !== "https://localhost:9443" || url.pathname.startsWith("/api/") || request.method() !== "GET") {
-        const allowed = url.origin === "https://localhost:9443" && !url.search &&
-          /^\/api\/v1\/(auth\/(login|refresh)|me(\/(terms|session-key))?|conversations)$/.test(url.pathname);
-        traffic.push(allowed ? request.method() + " " + url.pathname : "unexpected");
-      }
-    });
-    // Keep the request listener across reloads. Only the existing session may write.
-    page.on("pageerror", error => traffic.push("pageerror " + error.name));
-    checks.set(page, () => {
-      expect(traffic.filter(entry => entry === "GET /api/v1/me/session-key")).toHaveLength(
-        traffic.filter(entry => entry === "GET /api/v1/me").length,
-      );
-      expect(traffic.filter(item => item === "POST /api/v1/auth/refresh").length).toBeLessThanOrEqual(navigations);
-      expect(traffic.filter(item => !["POST /api/v1/auth/refresh", "GET /api/v1/me", "GET /api/v1/me/session-key", "GET /api/v1/conversations"].includes(item)))
-        .toEqual(["POST /api/v1/auth/login", "POST /api/v1/me/terms"]);
-    });
-  });
-  test.afterEach(({ page }) => checks.get(page)!());
 }

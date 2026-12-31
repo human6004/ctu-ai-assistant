@@ -28,11 +28,20 @@ from starlette.exceptions import HTTPException
 from starlette.middleware.base import RequestResponseEndpoint
 from starlette.middleware.cors import CORSMiddleware
 
-from ctu_assistant import endpoints, registry
+from ctu_assistant import endpoints, model_config, registry
 from ctu_assistant.ai import long_term, memory
 from ctu_assistant.ai.retrieval import BudgetConfig, RetrievalConfig
 from ctu_assistant.ai.runtime import DEFAULT_MODEL_TIMEOUT, Runtime
-from ctu_assistant.backend import accounts, conversations, identity, knowledge, operations, releases
+from ctu_assistant.backend import (
+    accounts,
+    conversations,
+    feedback,
+    identity,
+    knowledge,
+    model_settings,
+    operations,
+    releases,
+)
 from ctu_assistant.backend.events import DEFAULT_HEARTBEAT_SECONDS, Problem
 from ctu_assistant.backend.limits import Limits
 from ctu_assistant.graph.control import credentials
@@ -43,6 +52,7 @@ logger = logging.getLogger("ctu.requests")
 API_PREFIX = "/api/v1"
 AUDITED = {API_PREFIX + path: name for path, name in identity.AUDITED.items()}
 AUDITED[API_PREFIX + releases.JOBS] = "create_build"
+AUDITED[API_PREFIX + model_settings.PATH] = "change_config"
 
 ANDROID_ORIGIN = "https://ctu.localhost"
 NATIVE_AUTH = {"/auth/login", "/auth/refresh", "/auth/logout", "/me/session-key"}
@@ -79,7 +89,7 @@ def check_channel(request: Request, web_origin: str) -> None:
         raise HTTPException(403, "Yêu cầu Android không hợp lệ.")
     if "x-ctu-refresh" in headers or (
         request.method not in {"GET", "HEAD", "OPTIONS"}
-        and (origin != web_origin or headers.get("x-ctu-client") != "web")
+        and (origin != web_origin or headers.get("x-ctu-client") not in {"web", "mobile-web"})
     ):
         raise HTTPException(403, "Yêu cầu không đến từ trang của hệ thống.")
 
@@ -114,6 +124,7 @@ def create_app(
     *,
     message_key: bytes,
     session_key: bytes,
+    model_cipher: AESGCM | None = None,
     origin: str = "https://localhost:8443",
     source_root: Path | None = None,
     automatic_memory: bool = False,
@@ -206,15 +217,13 @@ def create_app(
                     memory.open_checkpointer(dsn, message_key=message_key) as checkpointer,
                     asyncio.TaskGroup() as tasks,
                 ):
-                    app.state.memories = long_term.Memories(
-                        pool, app.state.cipher, model, model_timeout, memory_journal
-                    )
-                    app.state.runs = conversations.Runs(
-                        pool,
-                        app.state.cipher,
-                        Runtime(
-                            model,
-                            embeddings=embeddings,
+
+                    def make_runtime(
+                        chat: ChatModelPort | None, port: EmbeddingPort | None
+                    ) -> Runtime:
+                        return Runtime(
+                            chat,
+                            embeddings=port,
                             graphs=resolved_graphs,
                             reranker=reranker,
                             retrieval_config=retrieval_config,
@@ -225,16 +234,33 @@ def create_app(
                             if source_root
                             else None,
                             memories=app.state.memories
-                            if automatic_memory and getattr(model, "is_local", False) is True
+                            if automatic_memory and getattr(chat, "is_local", False) is True
                             else None,
                             read_turn=lambda run, prior: conversations.read_turn(
                                 pool,
                                 app.state.cipher,
                                 run,
                                 prior,
-                                include_units=isinstance(model, ToolModel),
+                                include_units=isinstance(chat, ToolModel),
                             ),
-                        ),
+                        )
+
+                    app.state.model_cipher = model_cipher
+                    app.state.make_runtime = make_runtime
+                    chat, port = model, embeddings
+                    if model_cipher:
+                        with pool.connection() as db:
+                            config, _ = model_config.current(db, model_cipher, "chat")
+                            chat = endpoints.Chat("LLM", config) if config.base_url else None
+                            vector, _ = model_config.current(db, model_cipher, "embedding")
+                            port = endpoints.Embeddings(vector) if vector.base_url else None
+                    app.state.memories = long_term.Memories(
+                        pool, app.state.cipher, chat, model_timeout, memory_journal
+                    )
+                    app.state.runs = conversations.Runs(
+                        pool,
+                        app.state.cipher,
+                        make_runtime(chat, port),
                         tasks,
                         event_ttl,
                         heartbeat_seconds,
@@ -308,6 +334,13 @@ def create_app(
             )
         ):
             action = match[1] + "_release"
+        path = request.url.path.removeprefix(API_PREFIX)
+        if request.method == "POST" and re.fullmatch(r"/runs/[^/]+/feedback", path):
+            action = "submit_feedback"
+        elif request.method == "PATCH" and re.fullmatch(r"/feedback/[^/]+", path):
+            action = "review_feedback"
+        elif request.method == "DELETE" and re.fullmatch(r"/conversations/[^/]+", path):
+            action = "delete_conversation"
         if action and response.status_code >= 400:
             try:
                 await run_in_threadpool(identity.audit_failure, request, action)
@@ -336,7 +369,9 @@ def create_app(
         identity.router,
         accounts.router,
         conversations.router,
+        feedback.router,
         operations.router,
+        model_settings.router,
         releases.router,
         knowledge.router,
     ):
@@ -355,12 +390,14 @@ def from_env(
     logger.addHandler(logging.StreamHandler())
     logger.setLevel(logging.INFO)
     password = Path("/run/secrets/api_password").read_text().strip()
+    model_cipher = model_config.cipher() if model is None and embeddings is None else None
     return create_app(
         make_conninfo(host="postgres", dbname="ctu", user="ctu_api", password=password),
         source_root=Path("/var/lib/ctu-files"),
-        model=model or endpoints.chat(),
+        model_cipher=model_cipher,
+        model=model if model_cipher else model or endpoints.chat(),
         automatic_memory=automatic_memory,
-        embeddings=embeddings or endpoints.embeddings(),
+        embeddings=embeddings if model_cipher else embeddings or endpoints.embeddings(),
         graphs=graphs,
         origin=os.environ["WEB_ORIGIN"],
         concurrency=int(os.environ.get("RUN_CONCURRENCY", "1")),

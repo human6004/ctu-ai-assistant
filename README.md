@@ -10,10 +10,12 @@ Có thể dùng [Colab T4 và XGrammar qua terminal](docs/OPERATIONS.md#colab-v�
 
 | Thành phần | Đã có | Giới hạn |
 | --- | --- | --- |
-| Web và API | Đăng nhập, đồng ý xử lý dữ liệu, hồ sơ, hỏi đáp theo mẫu, xem tiến trình, dừng và nối lại. Có thể tìm, đổi tên và xuất hội thoại. ADMIN quản lý tài khoản và xem nhật ký. | Chưa có chức năng xóa toàn bộ hội thoại cùng checkpoint của các lượt hỏi. |
+| USER | Hỏi tiếp, dừng, mở nguồn, tìm, đổi tên, xuất và xóa hội thoại. Báo sai chia sẻ đúng lượt đã chọn và căn cứ. | Xóa hội thoại xóa cả checkpoint, phản hồi và mục nhớ liên quan. Lịch sử chưa tự xóa theo thời hạn. |
+| LEGAL_OFFICER | Có quyền cá nhân, xử lý phản hồi về nội dung và căn cứ, duyệt tài liệu và chuẩn bị bản cập nhật. | Chỉ trên Web máy tính. ADMIN áp dụng hoặc khôi phục. |
+| ADMIN | Thêm tổng quan, [cấu hình AI](docs/OPERATIONS.md#đổi-model-hoặc-nơi-chạy), mọi loại phản hồi, tài khoản và nhật ký. | Chỉ trên Web máy tính. Không được đọc lịch sử riêng của tài khoản khác. |
 | Tri thức và AI | Agent chọn công cụ, kiểm hiệu lực và trích dẫn. Web mở lại đoạn đã duyệt sau khi tải lại. | Mở vùng trang cho PDF, ảnh và bản đọc Word nhập từ Web, mở bản trích cho nguồn nhập thủ công. Câu nhiều ý có thể chỉ trả phần đã kiểm. |
 | Quản lý tài liệu | Web chạy với `-AI` có **Quản trị → Quản lý tài liệu** trên máy tính để [nhập lô PDF, DOCX, ảnh, Markdown kèm nguồn hoặc bản trích JSON](docs/KNOWLEDGE_GRAPH.md#từ-tệp-gốc-đến-nội-dung-đã-duyệt), đối chiếu, xác nhận sửa đổi, duyệt từng tài liệu và phát hành theo đợt. ADMIN áp dụng cập nhật và khôi phục. Điện thoại chỉ phục vụ hỏi đáp, xem lại hội thoại, nguồn và thiết lập cá nhân. | Cần kiểm chữ, bảng và phạm vi sửa đổi. Word hiển thị theo đoạn và hàng. Không tự ghép các sửa đổi phức tạp. |
-| Android | Đã thử đăng nhập và hỏi đáp trên giả lập với APK dùng chung giao diện React qua Capacitor. | Chưa kiểm trên máy thật hoặc xác nhận đồng bộ đầy đủ giữa Web và Android. |
+| Android | Android và Web điện thoại chỉ cấp phiên USER. APK dùng chung giao diện React, cùng tài khoản và lịch sử trên máy chủ. | Đã thử trên giả lập. [Nhận diện trình duyệt](docs/OPERATIONS.md#phiên-quyền-và-dữ-liệu-riêng) có giới hạn. |
 
 ## Chạy Web trên Windows
 
@@ -33,9 +35,9 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\deploy\start.ps1
 | Tôi được nghỉ phép bao nhiêu ngày? | `UNAVAILABLE` vì chưa có bản tri thức đang phục vụ |
 | Hôm nay thời tiết thế nào? | `ABSTAINED` vì ngoài phạm vi |
 
-Chọn **Dừng** để hủy lượt. Đóng tab vẫn để máy chủ xử lý. Nếu mất phản hồi, chọn **Tải lại hội thoại** để kiểm tra bản lưu trước khi gửi lại. Trong **Lịch sử**, tìm theo tiêu đề, đổi tên hoặc tải JSON từng hội thoại. **Tài khoản** cho phép xuất toàn bộ lịch sử. Tệp xuất chứa nội dung riêng tư ở dạng đọc được.
+Chọn **Dừng** để hủy lượt. Đóng tab vẫn để máy chủ xử lý. Nếu mất phản hồi, chọn **Tải lại hội thoại** để kiểm tra bản lưu trước khi gửi lại. Trong **Lịch sử**, tìm theo tiêu đề, đổi tên, xóa hoặc tải JSON từng hội thoại. **Tài khoản** cho phép xuất toàn bộ lịch sử. Tệp xuất chứa nội dung riêng tư ở dạng đọc được.
 
-ADMIN vào **Quản trị** để cấp tài khoản `USER` hoặc `LEGAL_OFFICER` và mở **Audit Log** để tra thao tác. Chuyển sang giao diện USER vẫn giữ quyền API của tài khoản hiện tại.
+ADMIN vào **Quản trị** để cấp tài khoản `USER` hoặc `LEGAL_OFFICER` và mở **Nhật ký hoạt động** để tra thao tác. Chuyển sang giao diện USER vẫn giữ quyền API của tài khoản hiện tại.
 
 Dừng bằng lệnh sau để giữ các volume. Khi chạy lại, dùng cùng thư mục `.secrets/` và cùng project Compose. Script không đặt lại mật khẩu ADMIN đã đổi.
 

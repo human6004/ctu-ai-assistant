@@ -50,7 +50,7 @@ test("29 · ghi thành công nhưng transaction bị hủy thì không POST tạ
 
 // browser.ts restricts this suite to its disposable Compose project, with one worker.
 function modelCalls() {
-  if (process.env.VITE_UI_PREVIEW !== "1") return;
+  if (process.env.CTU_TEST_MODEL !== "1") return;
   const lines = execFileSync("docker", ["logs", process.env.COMPOSE_PROJECT_NAME + "-api-1"],
     {encoding:"utf8",stdio:["ignore","pipe","ignore"]});
   return lines.split("\n").filter(line => line.trim() === "test-model:call").length;

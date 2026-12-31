@@ -14,8 +14,8 @@
 
 ## Cụm 4 — AI Agent
 
-**Tiếp tục từ vòng lặp cơ bản của Cụm 2.** Nâng cấp Agent để tách và kiểm chứng nhiều ý, tìm thêm căn cứ, hỏi lại và dùng ngữ cảnh đúng người trong hội thoại. Mỗi kết luận có nguồn đã kiểm về hiệu lực và điều kiện áp dụng. Phần thiếu được nêu rõ, kết luận phụ thuộc bị giữ lại.
+**Tạm hoãn để nâng chất lượng AI sau Cụm 5.** Nâng cấp Agent để tách và kiểm chứng nhiều ý, tìm thêm căn cứ, hỏi lại và dùng ngữ cảnh đúng người trong hội thoại. Mỗi kết luận có nguồn đã kiểm về hiệu lực và điều kiện áp dụng. Phần thiếu được nêu rõ, kết luận phụ thuộc bị giữ lại.
 
 ## Cụm 5 — Hoàn thiện sản phẩm
 
-**Chưa hoàn tất.** Nối các màn hình còn dùng mẫu với API, kiểm tra Web và Android trên cùng hội thoại, hoàn thiện quản trị, phản hồi và quyền riêng tư. Người dùng kiểm soát được dữ liệu cả sau khôi phục. Dọn mã dư thừa khi đã kiểm tra đường thay thế.
+**Đã triển khai 5A, 5B và 5C.** Ba vai trò trên Web máy tính, chỉ USER trên Web điện thoại và Android. Chat, lịch sử và phản hồi dùng chung API. Pháp chế xử lý nội dung và chuẩn bị tri thức. ADMIN quản lý phát hành, cấu hình AI, tài khoản và nhật ký. [Vận hành](docs/OPERATIONS.md) gồm nâng cấp, quyền gửi dữ liệu và phục hồi sau xóa.

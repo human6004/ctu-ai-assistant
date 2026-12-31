@@ -95,7 +95,7 @@ def browser(url: str) -> Iterator[http.Client]:
         yield client
 
 
-def sign_in(web: http.Client, owner: str, role: str) -> None:
+def create_account(owner: str, role: str) -> str:
     email = f"{uuid4()}@example.org"
     with psycopg.connect(owner) as db:
         db.execute(
@@ -103,6 +103,11 @@ def sign_in(web: http.Client, owner: str, role: str) -> None:
                SELECT %s, password_hash, %s FROM app.users WHERE email='admin@example.org'""",
             (email, role),
         )
+    return email
+
+
+def sign_in(web: http.Client, owner: str, role: str) -> None:
+    email = create_account(owner, role)
     response = web.post("auth/login", json={"email": email, "password": PASSWORD})
     assert response.status_code == 200
     web.headers["Authorization"] = "Bearer " + response.json()["access_token"]
@@ -1535,15 +1540,30 @@ def test_admin_audit_via_proxy_survives_rollback_without_private_data(
             pytest.fail("Private data in audit, error response or application log")
 
 
-@pytest.mark.parametrize("role", ["USER", "LEGAL_OFFICER", "ADMIN"])
-def test_android_personal_routes_through_proxy(
+@pytest.mark.parametrize("role", ["LEGAL_OFFICER", "ADMIN"])
+def test_phone_rejects_privileged_login_through_proxy(
     stack: tuple[str, str, DockerContainer], role: str
+) -> None:
+    url, owner, _ = stack
+    email = create_account(owner, role)
+    with browser(url) as phone:
+        for channel in ("mobile-web", "android"):
+            phone.headers["X-CTU-Client"] = channel
+            if channel == "android":
+                del phone.headers["Origin"]
+            response = phone.post("auth/login", json={"email": email, "password": PASSWORD})
+            assert response.status_code == 403 and "access_token" not in response.json()
+            assert "set-cookie" not in response.headers and "x-ctu-refresh" not in response.headers
+
+
+def test_android_personal_routes_through_proxy(
+    stack: tuple[str, str, DockerContainer],
 ) -> None:
     url, owner, _ = stack
     with browser(url) as phone:
         del phone.headers["Origin"]
         phone.headers["X-CTU-Client"] = "android"
-        sign_in(phone, owner, role)
+        sign_in(phone, owner, "USER")
         phone.headers["Origin"] = "https://ctu.localhost"
         assert phone.post("me/terms", json={"accepted": True}).is_success
         cid = create(phone)

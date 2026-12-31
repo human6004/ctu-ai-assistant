@@ -1,7 +1,6 @@
 import {
   useEffect,
   useLayoutEffect,
-  useMemo,
   useRef,
   useState,
   type MouseEvent,
@@ -9,7 +8,9 @@ import {
 } from "react";
 import {
   ArrowLeft,
-  BookOpen,
+  LayoutDashboard,
+  MessageSquareWarning,
+  SlidersHorizontal,
   ChevronRight,
   Clock,
   Eye,
@@ -26,18 +27,17 @@ import {
 } from "lucide-react";
 import { Account, roles, type AccountProps } from "../account/Account";
 import { isApk, server } from "../transport/android";
-import { BackendUrlPreview } from "../account/BackendUrlPreview";
+import { Overview } from "../admin/Overview";
 import { Settings } from "../account/Settings";
 import { Audit } from "../admin/Audit";
 import { Accounts } from "../admin/Accounts";
 import { MemorySettings } from "../account/MemorySettings";
-import { SettingsPreview } from "../account/SettingsPreview";
+import { Models } from "../admin/Models";
 import { ChatMain, sourceLabel, ChatRecents, useChat } from "../chat/Chat";
-import { ExportHistory, HistoryPage, HistoryPreview } from "../chat/HistoryPage";
+import { ExportHistory, HistoryPage } from "../chat/HistoryPage";
 import { Knowledge } from "../legal/Knowledge";
-import { Documents, createDocumentViews } from "../documents/Documents";
+import { FeedbackPage } from "../chat/FeedbackPage";
 import type { AppChannel } from "./channel";
-import { uiPreview } from "./preview";
 import {
   groupedNavItems,
   normalizeHashPath,
@@ -52,7 +52,9 @@ import "./user.css";
 const ROUTE_ICONS: Record<RouteId, ReactNode> = {
   chat: <MessageSquare />,
   history: <Clock />,
-  documents: <BookOpen />,
+  overview: <LayoutDashboard />,
+  feedback: <MessageSquareWarning />,
+  models: <SlidersHorizontal />,
   account: <UserRound />,
   legal: <Files />,
   audit: <ScrollText />,
@@ -77,7 +79,6 @@ export function AppShell(props: AccountProps & { channel?: AppChannel }) {
   const accountProps: AccountProps = { user, onChange, onExit };
   const isMobile = channel === "mobile";
   const [desktop, setDesktop] = useState(() => matchMedia("(min-width: 901px) and (hover: hover)").matches);
-  const navChannel = desktop ? channel : "mobile";
   const [hash, setHash] = useState(() => window.location.hash);
   const [collapsed, setCollapsed] = useState(false);
   const [viewAsUser, setViewAsUser] = useState(() => history.state?.viewAsUser === true);
@@ -98,14 +99,10 @@ export function AppShell(props: AccountProps & { channel?: AppChannel }) {
   const userMode = isUserModeActive(user.role, viewAsUser, channel);
   const userModeRef = useRef(userMode);
   userModeRef.current = userMode;
-  const resolution = resolveRoute(hash, user.role, userMode, navChannel);
+  const resolution = resolveRoute(hash, user.role, userMode, channel);
   const activeRouteId = resolution.kind === "allowed" ? resolution.item.id : null;
   const isChat = activeRouteId === "chat";
-  const groups = groupedNavItems(user.role, userMode, navChannel);
-  if (!uiPreview) {
-    const personal = groups.find(g => g.group === "user");
-    if (personal) personal.items = personal.items.filter(i => i.id !== "documents");
-  }
+  const groups = groupedNavItems(user.role, userMode, channel);
   const avatar = <span className="avatar" role="img" aria-label="Hồ sơ cá nhân">{user.email[0].toUpperCase()}</span>;
 
   function syncUserModeState() {
@@ -117,9 +114,6 @@ export function AppShell(props: AccountProps & { channel?: AppChannel }) {
     history.replaceState(state, "");
   }
 
-  const documentViews = useMemo(() => createDocumentViews(user.login_session_id), [user.login_session_id]);
-  const lastDocument = useRef<string | undefined>(undefined);
-  useEffect(() => () => documentViews.invalidate(), [documentViews]);
   const chatView = isChat || activeRouteId === "history" ? activeRouteId : null;
   const chatController = useChat(accountProps, chatView, focusTarget => {
     if (activeModal === "drawer") {
@@ -204,10 +198,8 @@ export function AppShell(props: AccountProps & { channel?: AppChannel }) {
   function navigate(path: string, replace = false) {
     const nextHash = `#${path}`;
     if (window.location.hash !== nextHash) {
-      if (history.state?.documentView) lastDocument.current = history.state.documentView;
       const state = isChat && path === "/chat" ? history.state : {
         ...(userMode && { viewAsUser: true }),
-        ...(path.startsWith("/documents") && { documentView: lastDocument.current }),
       };
       if (replace) history.replaceState(state, "", nextHash);
       else history.pushState(state, "", nextHash);
@@ -347,17 +339,6 @@ export function AppShell(props: AccountProps & { channel?: AppChannel }) {
       if (item.id === "history") {
         return <HistoryPage controller={chatController} onChat={() => navigate("/chat")} />;
       }
-      if (item.id === "documents") {
-        return uiPreview ? <Documents views={documentViews} hash={hash} navigate={navigate} /> : (
-          <div className="shell-page">
-            <section className="shell-card">
-              <StateView kind="empty" title="Chưa kết nối nguồn văn bản cho màn hình tra cứu" icon={<BookOpen />}
-                description="Bạn có thể mở từng đoạn nguồn từ trích dẫn trong Hỏi đáp."
-                actions={<button type="button" className="btn-secondary" onClick={() => navigate("/chat")}>Về Hỏi đáp</button>} />
-            </section>
-          </div>
-        );
-      }
       if (item.id === "account") {
         return (
           <div className="shell-page">
@@ -369,14 +350,12 @@ export function AppShell(props: AccountProps & { channel?: AppChannel }) {
                   <ExportHistory sessionId={user.login_session_id} />
                 </div>
               </section>
-              {uiPreview ? <SettingsPreview /> : <Settings {...accountProps} />}
+              <Settings {...accountProps} />
               <MemorySettings key={user.login_session_id} {...accountProps} />
-              {uiPreview && isMobile && <BackendUrlPreview />}
               {isApk && <section className="shell-card backend-url-settings">
-                <h3>Địa chỉ máy chủ Backend</h3><p className="server-choice">{server}</p>
+                <h3>Địa chỉ máy chủ</h3><p className="server-choice">{server}</p>
                 <p>Đăng xuất để đổi máy chủ.</p>
               </section>}
-              {uiPreview && <HistoryPreview account />}
             </div>
           </div>
         );
@@ -385,6 +364,9 @@ export function AppShell(props: AccountProps & { channel?: AppChannel }) {
         return <Knowledge key={user.login_session_id + hash} sid={user.login_session_id}
           path={normalizeHashPath(hash)} admin={user.role === "ADMIN"} />;
       }
+      if (item.id === "overview") return <Overview {...accountProps} />;
+      if (item.id === "models") return <Models {...accountProps} />;
+      if (item.id === "feedback") return <FeedbackPage sessionId={user.login_session_id} />;
       if (item.id === "audit") {
         return <Audit {...accountProps} />;
       }
@@ -482,7 +464,7 @@ export function AppShell(props: AccountProps & { channel?: AppChannel }) {
             title="Không tìm thấy khu vực"
             description="Liên kết này không còn khả dụng."
             actions={
-              <button type="button" className="btn-primary" onClick={() => navigate("/chat")}>
+              <button type="button" className="btn-secondary" onClick={() => navigate("/chat")}>
                 Về Hỏi đáp
               </button>
             }

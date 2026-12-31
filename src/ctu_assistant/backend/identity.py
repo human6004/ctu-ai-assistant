@@ -84,6 +84,7 @@ class SessionKey(BaseModel):
 
 class UserProfile(BaseModel):
     login_session_id: UUID
+    full_name: str | None = None
     unit: AccountUnit | None
     position: str | None
     form_of_address: Address
@@ -134,7 +135,7 @@ def verify_password(
 
 
 PROFILE_COLUMNS = """
-    u.id, u.email, u.role, u.version, u.position,
+    u.id, u.email, u.full_name, u.role, u.version, u.position,
     CASE WHEN a.id IS NOT NULL THEN
         json_build_object('id', a.id, 'name', a.name, 'account_only', true) END AS unit"""
 
@@ -144,9 +145,10 @@ def session_profile(db: DB, token: str, *, lock: bool = False) -> UserProfile | 
         f"""SELECT {PROFILE_COLUMNS}, s.login_session_id, u.terms_accepted_at, u.form_of_address
            FROM app.users u JOIN app.sessions s ON u.id = s.user_id
            LEFT JOIN app.account_units a ON a.id = u.unit_id
-           WHERE NOT u.locked AND s.access_hash = %s AND s.access_expires_at > clock_timestamp()"""
+           WHERE NOT u.locked AND s.access_hash = %s AND s.access_expires_at > clock_timestamp()
+             AND (u.role='USER' OR NOT (s.mobile OR %s))"""
         + (" FOR UPDATE OF u,s" if lock else ""),
-        (digest(token),),
+        (digest(token), token.startswith("apk.")),  # Also cover APK sessions issued before 018.
     ).fetchone()
     return UserProfile(**row) if row else None
 
@@ -160,6 +162,7 @@ def active_session_role(
             SELECT u.role, s.access_expires_at, s.refresh_expires_at
             FROM app.users u JOIN app.sessions s ON u.id=s.user_id
             WHERE u.id=%s AND s.login_session_id=%s AND NOT u.locked
+              AND (u.role='USER' OR NOT s.mobile)
               AND u.terms_accepted_at IS NOT NULL"""
         + (" FOR SHARE OF u,s" if lock else "")
         + """) SELECT role FROM live WHERE access_expires_at>clock_timestamp()
@@ -206,8 +209,24 @@ def is_android(request: Request) -> bool:
     return request.headers.get("x-ctu-client") == "android"
 
 
+def channel_prefix(request: Request) -> str:
+    if is_android(request):
+        return "apk."
+    headers = request.headers
+    agent = headers.get("user-agent", "").lower()
+    if (
+        headers.get("x-ctu-client") == "mobile-web"
+        or headers.get("sec-ch-ua-mobile") == "?1"
+        or headers.get("sec-ch-ua-platform", "").strip('"').lower() in {"android", "ios"}
+        or any(marker in agent for marker in ("android", "iphone", "ipad", "ipod", "mobile"))
+    ):
+        return "mobile."
+    return ""
+
+
 def matches_channel(request: Request, token: str) -> bool:
-    return token.startswith("apk.") == is_android(request)
+    prefix = channel_prefix(request)
+    return token.startswith(prefix) if prefix else "." not in token
 
 
 def refresh_secret(request: Request, *, strict: bool = True) -> str:
@@ -227,22 +246,31 @@ def issue_session(
     db: DB, user_id: UUID, request: Request, response: Response, *, previous: bytes | None = None
 ) -> Token:
     # The channel prefix is part of the hashed credential. Relabelling it invalidates it.
-    prefix = "apk." if is_android(request) else ""
+    prefix = channel_prefix(request)
     access, refresh = prefix + token_urlsafe(), prefix + token_urlsafe()
     if previous is None:
         db.execute(
             """INSERT INTO app.sessions
-               (access_hash,user_id,access_expires_at,refresh_hash,refresh_expires_at)
-               VALUES (%s,%s,now()+interval '10 minutes',%s,now()+make_interval(secs => %s))""",
-            (digest(access), user_id, digest(refresh), REFRESH_SECONDS),
+               (access_hash,user_id,access_expires_at,refresh_hash,refresh_expires_at,mobile)
+               VALUES (%s,%s,now()+interval '10 minutes',%s,now()+make_interval(secs => %s),%s)""",
+            (digest(access), user_id, digest(refresh), REFRESH_SECONDS, bool(prefix)),
         )
     else:
         # Rotate in place. A concurrent logout can still delete the original login by UUID.
         rotated = db.execute(
             """UPDATE app.sessions SET access_hash=%s,access_expires_at=now()+interval '10 minutes',
-               refresh_hash=%s,refresh_expires_at=now()+make_interval(secs => %s)
-               WHERE user_id=%s AND refresh_hash=%s AND refresh_expires_at>clock_timestamp()""",
-            (digest(access), digest(refresh), REFRESH_SECONDS, user_id, previous),
+               refresh_hash=%s,refresh_expires_at=now()+make_interval(secs => %s),mobile=%s
+               WHERE user_id=%s AND refresh_hash=%s AND refresh_expires_at>clock_timestamp()
+               AND (NOT mobile OR %s)""",
+            (
+                digest(access),
+                digest(refresh),
+                REFRESH_SECONDS,
+                bool(prefix),
+                user_id,
+                previous,
+                bool(prefix),
+            ),
         )
         if not rotated.rowcount:
             raise HTTPException(401, "Phiên đã hết hạn. Vui lòng đăng nhập lại.")
@@ -269,7 +297,7 @@ def login(request: Request, response: Response, body: Credentials) -> Token:
         ).fetchone()
         check_account(db, email, limits)
         user = db.execute(
-            "SELECT id, password_hash FROM app.users WHERE email = %s AND NOT locked FOR UPDATE",
+            "SELECT id, role, password_hash FROM app.users WHERE email = %s AND NOT locked FOR UPDATE",
             (email,),
         ).fetchone()
         verify_password(
@@ -281,6 +309,9 @@ def login(request: Request, response: Response, body: Credentials) -> Token:
             HTTPException(401, "Email hoặc mật khẩu không đúng."),
         )
         assert user
+        if channel_prefix(request) and user["role"] != "USER":
+            db.commit()  # Keep quota counters even though the password was correct.
+            raise HTTPException(403, "Tài khoản này chỉ đăng nhập được trên máy tính.")
         db.execute(
             "DELETE FROM app.sessions WHERE refresh_expires_at <= now() OR login_session_id=%s",
             (previous["login_session_id"] if previous else None,),
@@ -311,7 +342,9 @@ def refresh(request: Request, response: Response) -> Token:
             raise denied
         check_account(db, user["email"], request.app.state.limits)
         if not db.execute(
-            "SELECT id FROM app.users WHERE id=%s AND NOT locked FOR UPDATE", (user["id"],)
+            """SELECT id FROM app.users WHERE id=%s AND NOT locked
+               AND (role='USER' OR NOT %s) FOR UPDATE""",
+            (user["id"], bool(channel_prefix(request))),
         ).fetchone():
             raise denied
         return issue_session(db, user["id"], request, response, previous=cookie_hash)

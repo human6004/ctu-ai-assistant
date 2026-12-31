@@ -4,7 +4,7 @@ $ErrorActionPreference = 'Stop'
 $run = 'check-' + [guid]::NewGuid().ToString('N')
 $env:COMPOSE_PROJECT_NAME = "ctu01-$run"
 $env:CTU_PORT = '9443'
-$env:VITE_UI_PREVIEW = if ($Production) { '0' } else { '1' }
+$env:CTU_TEST_MODEL = if ($Production) { '0' } else { '1' }
 $env:CTU_SECRET_DIR = "../.secrets/$run"
 $env:ADMIN_EMAIL = 'admin@example.org'
 # Four browser suites share one loopback IP, including repeated reloads in Ticket 52.
@@ -19,11 +19,11 @@ try {
     & (Join-Path $PSScriptRoot 'start.ps1')
     $client = Join-Path $PSScriptRoot '../client'
     if ($Production) {
-        npm.cmd --prefix $client test -- accounts29.spec.ts audit38.spec.ts production04.spec.ts shell.spec.ts
+        npm.cmd --prefix $client test -- production04.spec.ts shell.spec.ts accounts29.spec.ts audit38.spec.ts
     } else {
         docker compose -f $compose -f (Join-Path $PSScriptRoot '../tests/fakes/compose.yaml') up --detach --wait
         if ($LASTEXITCODE -ne 0) { throw 'Test adapter failed.' }
-        npm.cmd --prefix $client test -- '.*\.spec\.ts$'
+        npm.cmd --prefix $client test -- chat.spec.ts identity.spec.ts mobile.spec.ts models.spec.ts session29.spec.ts user.spec.ts
     }
     if ($LASTEXITCODE -ne 0) { throw 'Playwright failed.' }
 } finally {

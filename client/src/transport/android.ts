@@ -49,7 +49,9 @@ export async function startAndroid() {
   const { App } = await import("@capacitor/app");
   await App.addListener("backButton", ({ canGoBack }) => {
     const modal = document.querySelector<HTMLDialogElement>("dialog[open]");
-    if (modal) modal.close();
+    if (modal) {
+      if (modal.dispatchEvent(new Event("cancel", { cancelable: true }))) modal.close();
+    }
     else if (canGoBack && document.querySelector(".shell")) history.back();
     else void App.minimizeApp();
   });

@@ -361,10 +361,21 @@ def test_citation_source_bound_to_owner_and_immutable_file(
         file.write_bytes((root / file.name).read_bytes())
         assert web.get(path).json() == citation["quote"]
         assert web.get(f"runs/{run}/sources/unknown").status_code == 404
-        file.write_bytes(b"changed")
-        assert web.get(path).status_code == 503
+        assert web.post(f"runs/{run}/feedback", json={"reason": "citation"}).status_code == 204
         login(web, "ADMIN")
         assert web.get(path).status_code == 404
+        report = "feedback/" + web.get("feedback").json()[0]["feedback_id"]
+        detail = web.get(report).json()
+        assert (
+            detail["citations"] == [citation] and detail["release_id"] == history[1]["release_id"]
+        )
+        source_path = report + "/sources/" + source["fragment_id"]
+        assert web.get(source_path).status_code == 200
+        assert web.get(report + "/sources/unknown").status_code == 404
+        file.write_bytes(b"changed")
+        assert web.get(source_path).status_code == 503
+        login(web, "USER")
+        assert web.get(path).status_code == 503
 
 
 def test_exact_uses_version_label_and_preserves_long_quote(
