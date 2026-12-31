@@ -145,7 +145,7 @@ public class SessionTest {
             evaluate("q('.send').click()");
             waitFor("SSE", "q('.pending')?.textContent.includes('Đang ')");
             waitFor("answer", "q('article.assistant .answer-actions')");
-            assertTrue(evaluate("return q('article.assistant details ol')?.children.length === 3"));
+            assertTrue(evaluate("return q('article.assistant .answer-actions button')?.innerText.includes('Báo sai')"));
             assertTrue(evaluate("return q('article.assistant').innerText.includes('Đại học Cần Thơ') && document.querySelectorAll('article.user').length===1"));
             assertTrue(evaluate("return !/apk\\./.test(JSON.stringify([localStorage,sessionStorage,history.state]))"));
             if (config.optBoolean("interrupt")) assertTrue(evaluate("return window.resumed"));

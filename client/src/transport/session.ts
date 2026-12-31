@@ -1,4 +1,5 @@
 import { forgetAndroidSession, isApk, server } from "./android";
+import { detectChannel, readNativeBridge } from "../app/channel";
 import { fingerprint, SessionVault } from "./sessionVault";
 import * as api from "./generated";
 import { client } from "./generated/client.gen";
@@ -6,6 +7,12 @@ import { PasswordChangeSchema } from "./generated/schemas.gen";
 
 export type { UserProfile } from "./generated";
 export const passwordRules = PasswordChangeSchema.properties;
+export const isMobileClient = isApk || detectChannel({
+  nativeBridge: readNativeBridge(),
+  buildChannel: import.meta.env.VITE_APP_CHANNEL,
+  browser: navigator,
+  touchOnly: matchMedia("(pointer: coarse) and (hover: none)").matches,
+}) === "mobile";
 
 let session: { sid: string; auth: string } | undefined;
 let vault: SessionVault | undefined;
@@ -78,7 +85,7 @@ export function watchSession(update: (signedIn: boolean) => void, failed: typeof
 if (!isApk) client.setConfig({
   baseUrl: window.location.origin,
   credentials: "same-origin",
-  headers: { "X-CTU-Client": "web" },
+  headers: { "X-CTU-Client": isMobileClient ? "mobile-web" : "web" },
 });
 
 export function requestError(error: unknown, response?: Response) {
@@ -108,10 +115,18 @@ export class ProfileUnavailable extends Error {
   }
 }
 
+async function readProfile(auth: string) {
+  const { data } = await api.getProfile({ auth, signal: AbortSignal.timeout(10_000), throwOnError: true });
+  if (isMobileClient && data.role !== "USER") {
+    throw new Unauthorized("Tài khoản này chỉ đăng nhập được trên máy tính.");
+  }
+  return data;
+}
+
 async function openProfile(epoch: number, token: api.Token, expected?: ExpectedUser) {
   checkGeneration(epoch);
   const auth = token.access_token;
-  const { data: profile } = await api.getProfile({ auth, signal: AbortSignal.timeout(10_000), throwOnError: true }).catch((error: Error) => {
+  const profile = await readProfile(auth).catch((error: Error) => {
     if (error instanceof Unauthorized) throw error;
     throw new ProfileUnavailable(error.message, expected);
   });
@@ -235,7 +250,7 @@ export function observeAccess(sid: string, invalid: (error: Unauthorized | Profi
     checking = true;
     const epoch = generation;
     try {
-      await authorizedChat(sid, auth => api.getProfile({auth, signal: AbortSignal.timeout(8000), throwOnError: true}));
+      await authorizedChat(sid, readProfile);
     } catch (error) {
       if (!active || generation !== epoch) return;
       if (error instanceof Unauthorized || error instanceof ProfileUnavailable) invalid(error);

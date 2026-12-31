@@ -25,30 +25,27 @@ function Filter({ label, value, options, onChange }: {
 }
 
 const actionLabels = {
-  lock: "Khóa", unlock: "Mở khóa", role: "Đổi vai trò", assignment: "Sửa công tác", create: "Cấp tài khoản",
+  lock: "Khóa", unlock: "Mở khóa", role: "Đổi vai trò", assignment: "Sửa hồ sơ", create: "Cấp tài khoản",
 };
 type Action = "lock" | "unlock" | "role";
 type Change = { account: AdminUser; action: Action | "assignment" };
-type Row = { email: string; role: keyof typeof roles; unit: string; locked: boolean; position?: string | null };
-
-function AccountList<T extends Row>({ items, label, change, edit }: {
-  items: T[];
-  label: string;
-  change: (event: { account: T; action: Action }) => void;
-  edit?: (account: T) => void;
+function AccountList({ items, change }: {
+  items: AdminUser[];
+  change: (event: Change) => void;
 }) {
   if (!items.length) return <StateView kind="empty" compact title="Không có tài khoản phù hợp" />;
-  return <ul className="result-list admin-accounts" aria-label={label}>
+  return <ul className="result-list admin-accounts" aria-label="Tài khoản">
     {items.map(account => {
       const action = account.locked ? "unlock" : "lock";
       return <li key={account.email}>
         <div>
-          <strong>{account.email}</strong>
-          <small>{[roles[account.role], account.unit, account.position].filter(Boolean).join(" · ")}</small>
+          <strong>{account.full_name || account.email}</strong>
+          {account.full_name && <small>{account.email}</small>}
+          <small>{[roles[account.role], account.unit?.name, account.position].filter(Boolean).join(" · ")}</small>
         </div>
         <span className="state-badge">{status(account.locked)}</span>
         {account.role !== "ADMIN" && <div className="action-row">
-          {edit && <button type="button" className="btn-secondary" onClick={() => edit(account)}>Sửa công tác</button>}
+          <button type="button" className="btn-secondary" onClick={() => change({ account, action: "assignment" })}>{actionLabels.assignment}</button>
           <button type="button" className="btn-secondary" onClick={() => change({ account, action: "role" })}>{actionLabels.role}</button>
           <button type="button" className="btn-secondary" onClick={() => change({ account, action })}>{actionLabels[action]}</button>
         </div>}
@@ -60,6 +57,9 @@ function AccountList<T extends Row>({ items, label, change, edit }: {
 function Assignment({ offices, account }: { offices: AccountUnit[]; account?: AdminUser }) {
   const [unit, setUnit] = useState(account?.unit?.id ?? "");
   return <>
+    <label>Họ và tên
+      <input name="full_name" className="control" maxLength={150} defaultValue={account?.full_name ?? ""} autoComplete="off" />
+    </label>
     <label>Đơn vị
       <select className="control" required name="unit" value={unit} onChange={event => setUnit(event.target.value)}>
         <option value="">Chọn đơn vị</option>
@@ -108,6 +108,7 @@ function AccountDialog({ props, change, close }: {
     const unit = data.get("unit");
     if ((!account || action === "assignment") && !unit) return;
     const assignment = {
+      full_name: String(data.get("full_name")).trim() || null,
       position: String(data.get("position")).trim(),
       ...(unit === "new" ? { unit_name: String(data.get("unit_name")).trim() } : { unit_id: String(unit) }),
     };
@@ -157,7 +158,7 @@ function AccountDialog({ props, change, close }: {
       {error instanceof Conflict && account ?
         <button type="button" className="btn-primary" onClick={() => close(undefined, true)}>Tải lại danh sách</button> :
         <button form="account-action" type="submit" className="btn-primary" disabled={pending || !!state}>
-          {pending ? "Đang lưu…" : !account ? "Xác nhận cấp" : action === "assignment" ? "Lưu công tác" : "Xác nhận"}
+          {pending ? "Đang lưu…" : !account ? "Xác nhận cấp" : action === "assignment" ? "Lưu hồ sơ" : "Xác nhận"}
         </button>}
     </div>
   </dialog>;
@@ -169,13 +170,13 @@ function status(locked: boolean) {
 
 export function Accounts(props: AccountProps) {
   const [query, search] = useState<UserSearch>({});
-  const [email, setEmail] = useState("");
+  const [keyword, setKeyword] = useState("");
   const [dialog, setDialog] = useState<"create" | Change>();
   const [notice, setNotice] = useState("");
   const { value, state } = useAccountData(props, searchUsers, query);
   function filter(filters: UserSearch) {
     setNotice("");
-    search({ email: email.trim(), role: query.role, locked: query.locked, ...filters });
+    search({ query: keyword.trim(), role: query.role, locked: query.locked, ...filters });
   }
 
   function close(saved?: AdminUser, reload?: boolean) {
@@ -183,8 +184,8 @@ export function Accounts(props: AccountProps) {
     if (saved) {
       setNotice((dialog === "create" ? "Đã cấp tài khoản " : "Đã cập nhật ") + saved.email + ".");
       if (dialog === "create") {
-        setEmail(saved.email);
-        search({ email: saved.email });
+        setKeyword(saved.email);
+        search({ query: saved.email });
       } else search({ ...query });
     } else if (reload) search({ ...query });
   }
@@ -196,8 +197,8 @@ export function Accounts(props: AccountProps) {
         <button type="button" className="btn-primary" onClick={() => setDialog("create")}><UserPlus />Cấp tài khoản</button>
       </div>
       <form className="admin-grid" onSubmit={event => { event.preventDefault(); filter({}); }}>
-        <label>Tìm theo email
-          <input type="search" className="control" autoComplete="off" maxLength={254} value={email} onChange={event => setEmail(event.target.value)} />
+        <label>Tìm theo email hoặc họ tên
+          <input type="search" className="control" autoComplete="off" maxLength={254} value={keyword} onChange={event => setKeyword(event.target.value)} />
         </label>
         <Filter label="Vai trò" options={["USER", "LEGAL_OFFICER", "ADMIN"]} value={query.role ?? ""}
           onChange={value => filter({ role: (value || null) as UserSearch["role"] })} />
@@ -205,15 +206,12 @@ export function Accounts(props: AccountProps) {
           onChange={value => filter({ locked: value ? value === status(true) : null })} />
         <div className="action-row">
           <button type="submit" className="btn-secondary">Tìm</button>
-          {(email || query.email || query.role || query.locked != null) &&
-            <button type="button" className="btn-secondary" onClick={() => { setEmail(""); setNotice(""); search({}); }}>Bỏ lọc</button>}
+          {(keyword || query.query || query.role || query.locked != null) &&
+            <button type="button" className="btn-secondary" onClick={() => { setKeyword(""); setNotice(""); search({}); }}>Bỏ lọc</button>}
         </div>
       </form>
       {notice && <p role="status">{notice}</p>}
-      {state ?? <AccountList label="Tài khoản" items={(value?.items ?? []).map(user => ({
-        ...user, original: user, unit: user.unit?.name ?? "",
-      }))} change={({ account, action }) => setDialog({ account: account.original, action })}
-        edit={account => setDialog({ account: account.original, action: "assignment" })} />}
+      {state ?? <AccountList items={value?.items ?? []} change={setDialog} />}
       {(query.cursor || value?.next_cursor) && <div className="action-row">
         {query.cursor && <button type="button" className="btn-secondary" onClick={() => search({ ...query, cursor: null })}>Trang đầu</button>}
         {value?.next_cursor && <button type="button" className="btn-secondary"

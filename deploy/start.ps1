@@ -6,7 +6,7 @@ New-Item -ItemType Directory -Path $secrets -Force | Out-Null
 $random = [Security.Cryptography.RandomNumberGenerator]::Create()
 try {
     $names = 'pg_password', 'api_password', 'admin_password', 'message_key', 'session_key'
-    if ($AI) { $names += 'blue_auth', 'green_auth', 'builder_password' }
+    if ($AI) { $names += 'blue_auth', 'green_auth', 'builder_password', 'model_key' }
     foreach ($name in $names) {
         $file = Join-Path $secrets $name
         if (-not (Test-Path -LiteralPath $file)) {

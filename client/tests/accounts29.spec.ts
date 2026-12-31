@@ -8,7 +8,7 @@ async function capture(page: Page, name: string) {
   }
 }
 
-if (process.env.VITE_UI_PREVIEW === "0") {
+test.describe("Tài khoản và hồ sơ", () => {
   test("29 · bỏ PATCH hồ sơ muộn khi kiểm tra phiên trả 429", async ({page,email})=>{
     const errors: Error[]=[];
     page.on("pageerror",error=>errors.push(error));
@@ -71,13 +71,13 @@ if (process.env.VITE_UI_PREVIEW === "0") {
     await expect(search).toBeVisible();
   });
 
-  for (const channel of ["web", "mobile"]) {
-    const role = channel === "web" ? "USER" : "LEGAL_OFFICER";
+  for (const [channel, role] of [["web", "USER"], ["web", "LEGAL_OFFICER"], ["mobile", "USER"]] as const) {
     test("Cấp " + role + " · đăng nhập, sửa hồ sơ và F5 trên " + channel, async ({ page, email, browser }) => {
       const initial = crypto.randomUUID();
       const suffix = crypto.randomUUID().slice(0, 8);
       const target = "ctu-" + suffix + "@example.org";
       const unit = "Đơn vị thử " + suffix;
+      const name = "Nguyễn An " + suffix;
       await page.setViewportSize({ width: 1440, height: 960 });
       await signInAndAccept(page, email);
       await page.getByRole("link", { name: "Quản lý tài khoản" }).click();
@@ -91,6 +91,7 @@ if (process.env.VITE_UI_PREVIEW === "0") {
       async function submit(email: string) {
         await create.click();
         await dialog.getByLabel("Email").fill(email);
+        await dialog.getByLabel("Họ và tên").fill(name);
         await dialog.getByLabel("Vai trò cấp").selectOption(role);
         const office = dialog.getByRole("combobox", { name: "Đơn vị", exact: true });
         if (email === target) {
@@ -105,6 +106,14 @@ if (process.env.VITE_UI_PREVIEW === "0") {
       const row = page.getByRole("listitem").filter({ hasText: target });
       await expect(row).toContainText(role === "USER" ? "Người dùng" : "Người duyệt tài liệu");
       await expect(row).toContainText(unit);
+      const search = page.getByLabel("Tìm theo email hoặc họ tên");
+      await search.fill(name.toUpperCase());
+      const filtered = page.waitForResponse("**/admin/users/search");
+      await search.press("Enter");
+      expect((await filtered).status()).toBe(200);
+      await expect(row).toContainText(name);
+      await search.fill(target);
+      await search.press("Enter");
       await capture(page, "accounts-web");
       if (channel === "web") {
         await submit(target.toUpperCase());
@@ -115,11 +124,8 @@ if (process.env.VITE_UI_PREVIEW === "0") {
       const owner = await browser.newPage({ ignoreHTTPSErrors: true, viewport: channel === "mobile"
         ? { width: 390, height: 844 } : { width: 1280, height: 900 } });
       try {
-        if (channel === "mobile") {
-          await owner.addInitScript(() => {
-            Object.assign(window, { Capacitor: { getPlatform: () => "android", isNativePlatform: () => true } });
-          });
-        }
+        if (channel === "mobile") await owner.addInitScript(() =>
+          Object.defineProperty(navigator, "userAgentData", { value: { mobile: true } }));
         await owner.goto(new URL("/", page.url()).href);
         await enterAccount(owner, target, initial);
         await owner.getByRole("button",{name:"Tôi đồng ý", exact:true}).click();
@@ -128,6 +134,8 @@ if (process.env.VITE_UI_PREVIEW === "0") {
         await expect(owner.getByRole("main")).toContainText("Không có quyền");
         await owner.evaluate(() => { location.hash = "/account"; });
         const position = owner.getByLabel("Chức danh");
+        const fullName = owner.getByLabel("Họ và tên");
+        await expect(fullName).toHaveValue(name);
         const address = owner.getByLabel("Cách xưng hô");
         const office = owner.getByLabel("Đơn vị công tác");
         await expect(position).toHaveValue("Giảng viên");
@@ -138,19 +146,22 @@ if (process.env.VITE_UI_PREVIEW === "0") {
           const refreshed = page.waitForResponse(response => response.url().endsWith("/admin/users/search"));
           await page.getByRole("button", { name: "Tìm", exact: true }).click();
           await refreshed;
-          await row.getByRole("button", { name: "Sửa công tác" }).click();
+          await row.getByRole("button", { name: "Sửa hồ sơ" }).click();
+          await dialog.getByLabel("Họ và tên").fill("Hồ sơ " + suffix);
           await dialog.getByLabel("Chức danh").fill("Trưởng phòng");
           await dialog.getByRole("combobox", { name: "Đơn vị", exact: true }).selectOption("new");
           await dialog.getByLabel("Tên đơn vị mới").fill(unit + " B");
-          await dialog.getByRole("button", { name: "Lưu công tác" }).click();
+          await dialog.getByRole("button", { name: "Lưu hồ sơ" }).click();
           await expect(row).toContainText("Trưởng phòng");
           await position.fill("Cũ");
           await owner.getByRole("button", { name: "Lưu thay đổi" }).click();
           await expect(owner.getByRole("alert")).toContainText("Hồ sơ đã thay đổi");
           await owner.getByRole("button", { name: "Tải lại hồ sơ" }).click();
           await expect(position).toHaveValue("Trưởng phòng");
+          await expect(fullName).toHaveValue("Hồ sơ " + suffix);
           await office.selectOption({ label: unit });
         }
+        await fullName.fill("Lê An " + suffix);
         await position.fill("Chuyên viên");
         await address.selectOption("Thầy/Cô");
         await expect(owner.getByRole("alert")).toHaveCount(0);
@@ -158,6 +169,7 @@ if (process.env.VITE_UI_PREVIEW === "0") {
         await owner.getByRole("button", { name: "Lưu thay đổi" }).click();
         await expect(owner.getByText("Đã lưu hồ sơ.")).toBeVisible();
         await owner.reload();
+        await expect(fullName).toHaveValue("Lê An " + suffix);
         await expect(position).toHaveValue("Chuyên viên");
         await expect(address).toHaveValue("Thầy/Cô");
         await expect(office.locator("option:checked")).toHaveText(unit);
@@ -165,7 +177,7 @@ if (process.env.VITE_UI_PREVIEW === "0") {
         await capture(owner, "profile-" + channel);
         await owner.evaluate(() => { location.hash = "/chat"; });
         await expect(owner.getByRole("heading", { name: "Xin chào Thầy/Cô!" })).toBeVisible();
-        if (channel === "web") {
+        if (role === "USER") {
           await row.getByRole("button", { name: "Đổi vai trò" }).click();
           await expect(dialog).toContainText("Người duyệt tài liệu");
           await dialog.getByRole("button", { name: "Xác nhận" }).click();
@@ -181,6 +193,12 @@ if (process.env.VITE_UI_PREVIEW === "0") {
             if (action === "Đổi vai trò") {
               await owner.reload();
               await expect(owner.getByRole("button", { name: "Đăng nhập" })).toBeVisible();
+              if (channel === "mobile") {
+                await enterAccount(owner, target, initial);
+                await expect(owner.getByRole("alert")).toContainText("chỉ đăng nhập được trên máy tính");
+                await owner.reload();
+                await expect(owner.getByRole("button", { name: "Đăng nhập" })).toBeVisible();
+              }
             }
             if (action === "Khóa") {
               await page.getByLabel("Trạng thái").selectOption("Đang hoạt động");
@@ -199,9 +217,6 @@ if (process.env.VITE_UI_PREVIEW === "0") {
       }
     });
   }
-}
-
-if (process.env.VITE_UI_PREVIEW === "0") {
   for (const status of [401, 429]) test("29 · rời hồ sơ trước khi refresh trả "+status, async ({page,email})=>{
     await signInAndAccept(page,email);
     await expect(page.getByRole("textbox",{name:"Câu hỏi"})).toBeEditable();
@@ -220,4 +235,4 @@ if (process.env.VITE_UI_PREVIEW === "0") {
     await expect(page.getByRole("button",{name:status===401 ? "Đăng nhập" : "Thử tải lại hồ sơ",exact:true})).toBeVisible();
     await expect(page.getByText(email)).toHaveCount(0);
   });
-}
+});

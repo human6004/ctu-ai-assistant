@@ -6,48 +6,38 @@ import logging
 import math
 import os
 from collections.abc import Sequence
-from pathlib import Path
 from typing import Any
-from urllib.parse import urlsplit
 from uuid import UUID
 
 import httpx
 
 from .files import unique_fields
+from .model_config import Config, environment, grants, valid_url
 from .models import ChatMessage, EmbeddingProfile
 
 
 class Endpoint:
-    def __init__(self, prefix: str):
-        self.url = os.environ.get(prefix + "_BASE_URL", "").rstrip("/")
-        secret = Path("/run/secrets") / (prefix.lower() + "_api_key")
-        self.key = (
-            secret.read_text().strip()
-            if secret.is_file()
-            else os.getenv(prefix + "_API_KEY", "").strip()
-        )
-        access = os.getenv(prefix + "_ACCESS", "")
-        self.trusted = access == "trusted@" + self.url
-        self.public_release = (
-            os.getenv("AI_PUBLIC_RELEASE") if access == "public-test@" + self.url else None
-        )
+    def __init__(self, prefix: str, config: Config | None = None):
+        config = config or environment(prefix)
+        self.url = config.base_url
+        self.key = config.key
+        self.effort = config.effort
+        access = grants(prefix).get(self.url)
+        self.trusted = access == "trusted"
+        self.public_release = os.getenv("AI_PUBLIC_RELEASE") if access == "public-test" else None
         inputs = json.loads(os.getenv("AI_PUBLIC_INPUTS") or "[]") if self.public_release else []
         if not isinstance(inputs, list) or not all(isinstance(s, str) for s in inputs):
             raise ValueError("AI_PUBLIC_INPUTS phải là danh sách chuỗi JSON.")
         self.public_inputs = frozenset(inputs)
-        self.model = os.getenv(prefix + "_MODEL", "")
+        self.model = config.model_id
         self.timeout = float(os.getenv("MODEL_TIMEOUT_SECONDS", "30"))
-        parts = urlsplit(self.url)
-        loopback = parts.hostname in {"localhost", "127.0.0.1", "::1", "host.docker.internal"}
         if (
-            not parts.hostname
-            or parts.username is not None
-            or parts.query
-            or parts.fragment
+            not valid_url(self.url)
             or not 0 < self.timeout < float("inf")
-            or (parts.scheme != "https" and not (parts.scheme == "http" and loopback))
             or not self.model.strip()
+            or not self.model.isprintable()
             or not self.key.isascii()
+            or not self.key.isprintable()
             or any(c.isspace() for c in self.key)
         ):
             raise ValueError(f"Cấu hình {prefix} không hợp lệ.")
@@ -95,8 +85,8 @@ class Chat(Endpoint):
     async def complete(
         self, messages: list[dict[str, Any]], max_tokens: int, **options: Any
     ) -> dict[str, Any]:
-        if effort := os.getenv("LLM_REASONING_EFFORT"):
-            options["reasoning_effort"] = effort
+        if self.effort:
+            options["reasoning_effort"] = self.effort
         result = await asyncio.to_thread(
             self.post,
             "/chat/completions",
@@ -127,11 +117,12 @@ class Chat(Endpoint):
 
 
 class Embeddings(Endpoint):
-    def __init__(self) -> None:
-        super().__init__("EMBEDDING")
+    def __init__(self, config: Config | None = None) -> None:
+        config = config or environment("EMBEDDING")
+        super().__init__("EMBEDDING", config)
         self.profile = EmbeddingProfile(
             model_id=self.model,
-            dimension=int(os.environ["EMBEDDING_DIMENSION"]),
+            dimension=config.dimension or 0,
             normalization="l2",
         )
 

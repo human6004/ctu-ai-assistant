@@ -7,13 +7,14 @@ import { StateView } from "../app/StateView";
 import { auditDetail, searchAudit, type AuditEvent, type AuditSearch } from "../transport/audit";
 
 const actions = {
+  submit_feedback: "Gửi phản hồi", review_feedback: "Xử lý phản hồi", delete_conversation: "Xóa hội thoại",
   upload_document: "Tải văn bản", edit_document: "Sửa bản trích", approve_document: "Duyệt văn bản",
   create_build: "Chuẩn bị bản cập nhật", approve_release: "Duyệt bản cập nhật",
   activate_release: "Áp dụng bản cập nhật", rollback_release: "Khôi phục bản trước",
   login: "Đăng nhập", change_password: "Đổi mật khẩu", update_preferences: "Cập nhật hồ sơ",
   search_users: "Tìm tài khoản", get_user: "Xem tài khoản", create_user: "Cấp tài khoản",
   update_user: "Sửa tài khoản", change_role: "Đổi vai trò", lock_user: "Khóa tài khoản",
-  unlock_user: "Mở khóa tài khoản", change_assignment: "Sửa công tác", change_config: "Đổi cấu hình",
+  unlock_user: "Mở khóa tài khoản", change_assignment: "Sửa hồ sơ", change_config: "Đổi cấu hình",
 } satisfies Record<NonNullable<AuditEvent["action"]>, string>;
 
 const targets: Record<string, string> = {
@@ -22,6 +23,8 @@ const targets: Record<string, string> = {
 
 const timeZone = "Asia/Ho_Chi_Minh";
 const hidden = "Đã ẩn";
+const uuid = "[a-fA-F0-9]{8}(-[a-fA-F0-9]{4}){3}-[a-fA-F0-9]{12}";
+const isId = new RegExp("^" + uuid + "$");
 function display(event: AuditEvent) {
   const at = new Date(event.occurred_at);
   return {
@@ -51,13 +54,14 @@ function Detail({ account, id }: { account: AccountProps; id: string }) {
 
 function Entry({ event, account }: { event: Row; account: AccountProps }) {
   const [open, setOpen] = useState(false);
+  const actor = event.actor === account.user.id ? "Tôi" : isId.test(event.actor) ? "Tài khoản khác" : event.actor;
   const result = event.result === "failure" ? "Thất bại" : "Thành công";
   return <li>
     <details className="admin-event" onToggle={e => setOpen(e.currentTarget.open)}>
       <summary>
-        <span>{event.action} · {event.target}</span>
+        <span>{event.action}{!isId.test(event.target) && ` · ${event.target}`}</span>
         <span className="state-badge" data-status={result}>{result}</span>
-        <small>{event.actor} · {event.time} · {formatDate(event.date)}</small>
+        <small>{actor} · {event.time} · {formatDate(event.date)}</small>
       </summary>
       {open && <Detail account={account} id={event.request_id} />}
     </details>
@@ -65,7 +69,7 @@ function Entry({ event, account }: { event: Row; account: AccountProps }) {
 }
 
 function AuditList({ events, account }: { events: Row[]; account: AccountProps }) {
-  return events.length ? <ul className="result-list" aria-label="Nhật ký thao tác">
+  return events.length ? <ul className="result-list" aria-label="Nhật ký hoạt động">
     {events.map(event => <Entry key={event.request_id} event={event} account={account} />)}
   </ul> : <StateView kind="empty" compact title="Không có sự kiện phù hợp" />;
 }
@@ -94,7 +98,6 @@ function Results({ account, search, change }: {
   </>;
 }
 
-const uuid = "[a-fA-F0-9]{8}(-[a-fA-F0-9]{4}){3}-[a-fA-F0-9]{12}";
 const initial: Search = { filters: {}, cursors: [] };
 
 export function Audit(account: AccountProps) {
@@ -125,7 +128,7 @@ export function Audit(account: AccountProps) {
       </div>
       <section className="shell-card admin-flow">
         <div className="page-tools">
-          <h3>Nhật ký thao tác · Chỉ đọc</h3>
+          <h2>Nhật ký hoạt động · Chỉ đọc</h2>
           <small>Giờ Việt Nam (UTC+7)</small>
         </div>
         <form className="admin-grid" onSubmit={submit} autoComplete="off"
@@ -137,7 +140,7 @@ export function Audit(account: AccountProps) {
             <option value="">Tất cả</option>
             {Object.entries(actions).map(([key, label]) => <option key={key} value={key}>{label}</option>)}
           </select></label>
-          <label>Đối tượng<input className="control" name="target" list="targets" placeholder="UUID hoặc loại đối tượng"
+          <label>Đối tượng<input className="control" name="target" list="targets" placeholder="Mã hoặc loại đối tượng"
             pattern={[uuid, ...Object.keys(targets)].join("|")} maxLength={36} /></label>
           <datalist id="targets">
             {Object.entries(targets).map(([key, label]) => <option key={key} value={key}>{label}</option>)}

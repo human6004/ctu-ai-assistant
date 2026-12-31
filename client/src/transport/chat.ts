@@ -62,6 +62,12 @@ export function readSource(owner: string, run_id: string, fragment_id: string) {
   });
 }
 
+export function deleteConversation(owner: string, conversation_id: string) {
+  return authorized(owner, auth => api.deleteConversation({
+    auth, path: { conversation_id }, signal: AbortSignal.timeout(15_000), throwOnError: true,
+  }));
+}
+
 export function renameConversation(owner: string, conversation_id: string, title: string) {
   return authorized(owner, async auth => (await api.renameConversation({
     auth, path: { conversation_id }, body: { title }, signal: AbortSignal.timeout(10_000), throwOnError: true,

@@ -509,6 +509,7 @@ def library(request: Request, credentials: Bearer) -> dict[str, Any]:
             ORDER BY r.document_id,r.sequence DESC""").fetchall()
         jobs = db.execute("""
             SELECT j.release_id,j.created_at,j.state,t.job_id IS NOT NULL AS available,
+            j.embedding IS DISTINCT FROM (SELECT embedding FROM app.build_settings) AS incompatible,
             j.staging->'diff'->>'base_release_id' AS base,
             j.report->'errors' AS errors,
             (SELECT jsonb_object_agg(r.document_id,jsonb_build_object(
@@ -614,7 +615,8 @@ def prepare(request: Request, credentials: Bearer, body: Prepare) -> registry.Bu
             )
             if db.execute(
                 """SELECT 1 FROM app.build_jobs j JOIN app.graph_targets t USING(job_id,target)
-                WHERE snapshot_hash=%s AND state NOT IN ('Failed','Retired')""",
+                WHERE snapshot_hash=%s AND state NOT IN ('Failed','Retired')
+                AND j.embedding IS NOT DISTINCT FROM (SELECT embedding FROM app.build_settings)""",
                 (digest,),
             ).fetchone():
                 raise HTTPException(409, "Đã có bản này. Chưa có thay đổi mới.")

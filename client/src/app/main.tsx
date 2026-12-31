@@ -12,28 +12,16 @@ import { Account } from "../account/Account";
 import { Login } from "../account/Login";
 import { AppShell } from "./AppShell";
 import { visitHistoryEntry } from "./navigation";
-import { detectChannel, parsePreviewChannel, previewChannelSearch, readNativeBridge } from "./channel";
-import { uiPreview } from "./preview";
 import { Stars } from "./Stars";
 import { bindVisualViewport } from "./viewport";
-import { clearSession, observeAccess, ProfileUnavailable, restore, Unauthorized, watchSession, type UserProfile } from "../transport/session";
-
-function currentChannel() {
-  if (isApk) return "mobile" as const;
-  return detectChannel({
-    nativeBridge: readNativeBridge(),
-    buildChannel: import.meta.env.VITE_APP_CHANNEL,
-    previewChannel: uiPreview ? parsePreviewChannel(window.location.search, true) : undefined,
-  });
-}
+import { isMobileClient, clearSession, observeAccess, ProfileUnavailable, restore, Unauthorized, watchSession, type UserProfile } from "../transport/session";
 
 function resetLocationState() {
-  const keepSearch = uiPreview ? previewChannelSearch(window.location.search, true) : "";
-  history.replaceState(null, "", window.location.pathname + keepSearch);
+  history.replaceState(null, "", window.location.pathname);
 }
 
 function App() {
-  const channel = currentChannel();
+  const channel = isMobileClient ? "mobile" : "web";
   const [editing, setEditing] = useState(isApk && !server);
   const [user, setUser] = useState<UserProfile | ProfileUnavailable | null>();
   const [message, setMessage] = useState<{ text: string; success: boolean }>();
@@ -58,7 +46,7 @@ function App() {
       if (error instanceof ProfileUnavailable) return setUser(error);
       // Preserve opaque view references through a transient initial refresh failure.
       const state = history.state;
-      if (!(error instanceof Unauthorized) && (state?.creationKey || state?.chatView || state?.documentView)) {
+      if (!(error instanceof Unauthorized) && (state?.creationKey || state?.chatView)) {
         return setUser(new ProfileUnavailable(error.message));
       }
       if (retry || !(error instanceof Unauthorized)) setMessage({ text: error.message, success: false });

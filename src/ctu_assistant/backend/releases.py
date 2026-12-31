@@ -64,9 +64,9 @@ def enqueue(db: DB, request: Request, actor: UserProfile, body: BuildRequest) ->
     try:
         job = registry.enqueue(db, body.snapshot_id)
     except UniqueViolation as exc:
-        raise HTTPException(409, "Đích staging đang bận.") from exc
+        raise HTTPException(409, "Đang chuẩn bị bản cập nhật khác.") from exc
     if not job:
-        raise HTTPException(404, "Không tìm thấy snapshot sẵn sàng để dựng.")
+        raise HTTPException(404, "Không tìm thấy dữ liệu đã duyệt để dựng bản cập nhật.")
     target = db.execute(
         "SELECT target,database_id FROM app.graph_targets WHERE job_id=%s", (job.job_id,)
     ).fetchone()
@@ -75,7 +75,7 @@ def enqueue(db: DB, request: Request, actor: UserProfile, body: BuildRequest) ->
         and "CTU_GRAPH_CONTROL" in os.environ
         and control(target["target"], "start") != [target["database_id"]]
     ):
-        raise HTTPException(409, "Sai đích staging.")
+        raise HTTPException(409, "Hãy kiểm tra kho dành cho bản cập nhật.")
     audit.record(
         db, request.state.request_id, actor.id, "create_build", "success", target=job.job_id
     )
@@ -98,6 +98,15 @@ def get_build(request: Request, credentials: Bearer, job_id: UUID) -> registry.B
 def require_current(db: DB, release: UUID | None = None) -> None:
     """A Markdown correction invalidates even an already staged copy. Keep explicit restores."""
     db.execute("SELECT pg_advisory_xact_lock(709)")
+    if (
+        release
+        and db.execute(
+            """SELECT 1 FROM app.build_jobs j CROSS JOIN app.build_settings b
+           WHERE j.release_id=%s AND j.embedding IS DISTINCT FROM b.embedding""",
+            (release,),
+        ).fetchone()
+    ):
+        raise HTTPException(409, "Cấu hình tìm kiếm đã thay đổi. Hãy chuẩn bị lại bản cập nhật.")
     if db.execute(
         """
         WITH chosen AS (
@@ -130,8 +139,8 @@ def approve_release(request: Request, credentials: Bearer, release_id: UUID) -> 
             if not db.execute(
                 "SELECT 1 FROM app.build_jobs WHERE release_id=%s", (release_id,)
             ).fetchone():
-                raise HTTPException(404, "Không tìm thấy Graph Release.")
-            raise HTTPException(409, "Chỉ xác nhận được bản Verified còn trên staging.")
+                raise HTTPException(404, "Không tìm thấy bản tri thức.")
+            raise HTTPException(409, "Chỉ xác nhận được bản đã kiểm tra và chưa bị thay thế.")
         audit.record(
             db, request.state.request_id, actor.id, "approve_release", "success", target=release_id
         )
@@ -171,19 +180,19 @@ def switch(
         try:
             row = registry.candidate(db, release_id, rollback)
         except LookupError as exc:
-            raise HTTPException(404, "Không tìm thấy Graph Release.") from exc
+            raise HTTPException(404, "Không tìm thấy bản tri thức.") from exc
         if not row:
             raise HTTPException(
                 409,
                 "Đích đang bận hoặc trạng thái không hợp lệ. Thử lại sau. "
-                "Nếu đích đã ghi đè hoặc release thiếu hash đồ thị, dựng và xác minh lại từ snapshot.",
+                "Nếu bản này đã bị thay thế, hãy dựng lại từ dữ liệu đã lưu.",
             )
         request.state.restart_pending = rollback
         if control(row["target"], "rollback" if rollback else "inspect") != [
             row["database_id"],
             row["graph_hash"],
         ]:
-            raise HTTPException(409, "Đích không khớp descriptor đã xác minh.")
+            raise HTTPException(409, "Nội dung trong kho không khớp bản đã kiểm tra.")
         # Neo4j loses its query plans on restart. Prepare them before moving the pointer.
         request.app.state.warm_reads(row["target"], str(release_id))
         # Shared session locks are compatible with a question pinning the outgoing release.
@@ -191,10 +200,10 @@ def switch(
         if role is None:
             raise HTTPException(401, "Phiên đăng nhập đã thay đổi.")
         if role != "ADMIN":
-            raise HTTPException(403, "Chỉ ADMIN được đổi Graph Release.")
+            raise HTTPException(403, "Chỉ quản trị viên được áp dụng hoặc khôi phục bản tri thức.")
         job = registry.switch(db, release_id, actor.id, rollback)
         if not job:
-            raise HTTPException(409, "Chưa thể đổi Graph Release.")
+            raise HTTPException(409, "Chưa thể đổi bản tri thức.")
         action = "rollback_release" if rollback else "activate_release"
         audit.record(db, request.state.request_id, actor.id, action, "success", target=release_id)
         identity.guard_write(db, actor.id, actor.login_session_id)

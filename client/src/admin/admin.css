@@ -64,3 +64,19 @@
 .admin-event small { margin-top: 4px; }
 .admin-event summary { padding-block: 2px; }
 .admin-event[open] > summary { margin-bottom: var(--space-3); }
+.overview .shell-card { margin: 0; min-width: 0; }
+.overview .shell-card h3, .overview li span { display: flex; align-items: center; gap: var(--space-2); }
+.overview .shell-card h3 { margin-bottom: var(--space-3); }
+.overview strong { font-size: var(--text-title); font-variant-numeric: tabular-nums; }
+.overview a { display: flex; justify-content: space-between; border-top: 1px solid var(--divider); }
+.overview li span { color: var(--warning-ink); }
+.overview li [data-ready=true] { color: var(--success); }
+
+.admin input[type="checkbox"] {
+  flex: none;
+  width: 18px;
+  height: 18px;
+  accent-color: var(--ctu-blue);
+  vertical-align: middle;
+}
+.admin input[type="checkbox"]:focus-visible { outline: var(--focus-outline); }

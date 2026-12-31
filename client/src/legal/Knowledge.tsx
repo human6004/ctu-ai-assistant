@@ -96,6 +96,9 @@ export function Knowledge({ sid, path, admin }: {sid: string; path: string; admi
   const polling=!id && (pending || imports.some(f=>f.state!=="failed"));
   const [uploading,setUploading]=useState("");
   const docs = library?.documents ?? [];
+  const staged = jobs.filter(j => j.available && ["Verified","Approved"].includes(j.state));
+  const rebuild = !staged.some(j => !j.incompatible) &&
+    jobs.some(j => j.incompatible && (j.state === "Active" || staged.includes(j)));
   const backup = jobs.find(j => j.state === "Retired" && j.available);
   const historical = doc && doc.revision !== doc.history[0].revision;
   const dirty = !!doc && (doc.content !== draft || !!edited);
@@ -418,8 +421,8 @@ export function Knowledge({ sid, path, admin }: {sid: string; path: string; admi
     </section>}
     {library && !id && docs.length > 0 && <>
       <div className="kg-tools"><h2 id="updates">Cập nhật và khôi phục</h2>
-        {!pending && (jobs[0]?.state === "Failed" || docs.some(d => d.reviewed_at && d.published !== d.revision &&
-          !jobs.some(j=>j.available && ["Verified","Approved"].includes(j.state) && j.revisions?.[d.id]?.id===d.revision))) &&
+        {!pending && (rebuild || jobs[0]?.state === "Failed" || docs.some(d => d.reviewed_at && d.published !== d.revision &&
+          !staged.some(j=> !j.incompatible && j.revisions?.[d.id]?.id===d.revision))) &&
           <button className="btn-secondary" disabled={busy} onClick={() => {if (confirmBackup()) void run(() => prepare());}}>Chuẩn bị cập nhật</button>}
       </div>
       {!jobs.length && <small>Chỉ nội dung đã duyệt và được áp dụng mới dùng cho câu trả lời.</small>}
@@ -455,7 +458,9 @@ export function Knowledge({ sid, path, admin }: {sid: string; path: string; admi
         </details>}
         {Object.entries(prior).map(([key,v]) =>
             !j.revisions?.[key] && <p className="kg-warning" key={key}>Không còn trong bản này · {v.number} · {v.title}</p>)}
-        {j.available && (j.state==="Verified" || (admin && j.state==="Approved")) &&
+        {j.incompatible && (j.state==="Active" || staged.includes(j)) &&
+          <p className="kg-warning">Cấu hình tìm kiếm đã thay đổi. Cần dựng lại bản cập nhật để tìm theo nghĩa.</p>}
+        {j.available && !j.incompatible && (j.state==="Verified" || (admin && j.state==="Approved")) &&
           <button className="btn-primary" disabled={busy} onClick={() => {
             if (!window.confirm(admin ? "Áp dụng các thay đổi này cho câu hỏi mới?" : "Xác nhận các thay đổi để quản trị viên áp dụng?")) return;
             void run(async () => {

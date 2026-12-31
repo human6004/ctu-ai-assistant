@@ -11,7 +11,7 @@ docker compose -f deploy/compose.yaml cp proxy:/data/caddy/pki/authorities/local
 Chỉ tin cậy CA sau khi xác minh đúng môi trường. Không chia sẻ khóa riêng. Khi nâng cấp, sao lưu trước rồi chạy lại `deploy/start.ps1` với đúng project, volume và thư mục bí mật. Các worktree dùng cùng tên project mặc định `ctu-ai-assistant`. Muốn cài độc lập, đặt riêng tên project, cổng và thư mục bí mật trước lần chạy đầu.
 
 - Giữ `pg_password` và `api_password` khớp cơ sở dữ liệu. `admin_password` chỉ dùng khi tạo ADMIN đầu tiên. Không đưa `.secrets/` vào Git.
-- Mất `message_key` làm mất khả năng giải mã dữ liệu cũ, gồm tin nhắn và checkpoint. Mất `session_key` làm mất khả năng đọc trạng thái Web đã mã hóa. Không để script tạo khóa khác cho một kho dữ liệu cũ.
+- Khi nâng cấp, setup áp dụng migration 017–019. Với `-AI`, lưu riêng `model_key` để giải mã cấu hình model trong PostgreSQL. Mất `message_key` làm mất khả năng giải mã dữ liệu cũ, gồm tin nhắn và checkpoint. Mất `session_key` làm mất khả năng đọc trạng thái Web đã mã hóa. Không để script tạo khóa khác cho một kho dữ liệu cũ.
 - Giữ cả ba volume `pgdata`, `deletions` và `certs`. Khi dừng, không dùng `--volumes` vì tùy chọn này xóa cả dữ liệu của project. Nếu khởi động lỗi, xem `docker compose -f deploy/compose.yaml ps -a` và kiểm tra `setup` trước API. `setup` phải kết thúc thành công.
 
 ## Cấu hình hiện tại
@@ -30,10 +30,11 @@ Chỉ tin cậy CA sau khi xác minh đúng môi trường. Không chia sẻ kh�
 ## Phiên, quyền và dữ liệu riêng
 
 - [Backend](../src/ctu_assistant/backend/identity.py) kiểm phiên, đồng ý xử lý dữ liệu, chủ sở hữu và quyền. Mật khẩu mới dài 15–256 ký tự. Access token có hạn 10 phút, refresh token 7 ngày và được xoay khi làm mới. Đăng xuất kết thúc phiên hiện tại. Đổi mật khẩu, đổi vai trò hoặc khóa tài khoản sẽ thu hồi mọi phiên của tài khoản đó.
+- Web máy tính hỗ trợ cả ba vai trò. Android và Web điện thoại chỉ cấp phiên USER. API ràng buộc kênh vào token, kiểm vai trò khi đăng nhập, xoay phiên và truy cập. Web kết hợp tín hiệu nền tảng, cảm ứng, Client Hints và User-Agent. Trình duyệt che hoặc giả toàn bộ tín hiệu có thể được nhận là máy tính. Thu hẹp cửa sổ chỉ đổi bố cục.
 - Web dùng cookie refresh `HttpOnly`, `Secure`, `SameSite=Strict` và kiểm nguồn yêu cầu. [IndexedDB](../client/src/transport/sessionVault.ts) giữ biên nhận chống trùng đã mã hóa theo phiên. Khóa giải mã chỉ ở RAM. Nếu lưu biên nhận thất bại, sửa quyền lưu trước khi gửi. Mất phản hồi xoay cookie có thể buộc đăng nhập lại.
 - [Plugin Android](../client/android/app/src/main/java/vn/edu/ctu/assistant/) giữ refresh token ở native, mã hóa bằng khóa trong Android Keystore và gắn với máy chủ. Không chuyển refresh token cho JavaScript. Đăng xuất trước khi đổi máy chủ.
-- Chỉ chủ tài khoản được đọc, đổi tên và xuất hội thoại của mình. Xóa mục nhớ không xóa hội thoại gốc. Quyền pháp chế hay ADMIN không cho phép đọc hội thoại riêng của người khác. Hồ sơ tự khai hỗ trợ xét điều kiện, không cấp quyền. Quyền duyệt và đổi bản nằm trong [quy trình phát hành](KNOWLEDGE_GRAPH.md#dựng-và-phát-hành-an-toàn).
-- Dùng `X-Request-ID` để tra sự cố. ADMIN có thể lọc **Audit Log** theo mã yêu cầu, người thao tác, đối tượng, hành động, kết quả và ngày Việt Nam. Không ghi token, câu hỏi, prompt hay nội dung riêng vào log kỹ thuật. Không dùng hội thoại thật để huấn luyện hoặc làm dữ liệu thử. Khi tích hợp phản hồi, cho người gửi xem và đồng ý chia sẻ đúng lượt được chọn.
+- Chỉ chủ tài khoản được đọc, đổi tên, xóa và xuất hội thoại của mình. Xóa mục nhớ không xóa hội thoại gốc. Quyền pháp chế hay ADMIN không cho phép đọc hội thoại riêng của người khác. Hồ sơ tự khai hỗ trợ xét điều kiện, không cấp quyền. Quyền duyệt và đổi bản nằm trong [quy trình phát hành](KNOWLEDGE_GRAPH.md#dựng-và-phát-hành-an-toàn).
+- Dùng `X-Request-ID` để tra sự cố. ADMIN có thể lọc **Nhật ký hoạt động** theo mã yêu cầu, người thao tác, đối tượng, hành động, kết quả và ngày Việt Nam. Không ghi token, câu hỏi, prompt hay nội dung riêng vào log kỹ thuật. Không dùng hội thoại thật để huấn luyện hoặc làm dữ liệu thử. Báo sai chỉ chia sẻ lượt đã chọn, ghi chú và căn cứ theo bản tri thức gắn với lượt. Pháp chế nhận lỗi nội dung và căn cứ. ADMIN nhận thêm lỗi hệ thống và góp ý khác.
 
 ## Model và kho tri thức
 
@@ -57,7 +58,6 @@ ollama pull qwen3.5:4b
 ollama pull qwen3-embedding:0.6b
 $env:COMPOSE_PROJECT_NAME='ctu-c2-lab'
 $env:CTU_PORT='9463'
-$env:VITE_UI_PREVIEW='0'
 New-Item -ItemType Directory -Force -Path .secrets | Out-Null
 if (-not (Test-Path -LiteralPath .secrets/ai.env)) {
     Copy-Item -LiteralPath deploy/ai.env.example -Destination .secrets/ai.env
@@ -101,7 +101,11 @@ API dùng `EXPLAIN` để chuẩn bị truy vấn nguồn, liên kết và hiệ
 
 ### Đổi model hoặc nơi chạy
 
-Chỉnh bản sao [ai.env.example](../deploy/ai.env.example) trong `.secrets/ai.env`. Giao thức chung là OpenAI-compatible. Ollama, vLLM, llama.cpp hay dịch vụ ngoài đều cần kiểm đúng model và tính năng. Không có lựa chọn nhà cung cấp dự phòng.
+Khởi tạo từ [ai.env.example](../deploy/ai.env.example) trong `.secrets/ai.env`. ADMIN vào **Quản lý AI**, chọn đích được phép, kiểm tra rồi áp dụng. Từng mục đã lưu dùng bản mã hóa trong PostgreSQL thay cho giá trị khởi tạo. API và worker dùng cấu hình mới từ lượt hoặc việc tiếp theo. Sao chép chatbot sang phân tích tài liệu là sao chép một lần, cần quyền riêng ở `DOCUMENT_LLM_ACCESS`. Khi đổi URL phải nhập lại khóa hoặc chọn không dùng khóa.
+
+Quyền gửi dữ liệu vẫn do máy chủ quản lý. Mỗi biến `*_ACCESS` có thể liệt kê nhiều đích cách nhau bằng khoảng trắng. Khi thay quyền, chờ xử lý xong và chạy lại `deploy/start.ps1 -AI` để nạp môi trường. Chế độ thử công khai chỉ kiểm danh mục model khi lưu. Với đích tin cậy, chatbot phải gọi được công cụ và trả đúng JSON Schema. Tesseract kiểm ngôn ngữ và phân vùng trên ảnh thử.
+
+ Giao thức chung là OpenAI-compatible. Ollama, vLLM, llama.cpp hay dịch vụ ngoài đều cần kiểm đúng model và tính năng. Không có lựa chọn nhà cung cấp dự phòng.
 
 | Cấu hình | Cách đặt |
 | --- | --- |
@@ -111,16 +115,10 @@ Chỉnh bản sao [ai.env.example](../deploy/ai.env.example) trong `.secrets/ai.
 | `MODEL_TIMEOUT_SECONDS`, `LLM_REASONING_EFFORT` | Ngân sách thời gian mỗi lượt, mẫu 90 giây. Chỉ đặt effort khi model hỗ trợ. Mẫu dùng `none` cho model đã thử, xóa giá trị khi đổi model. |
 
 - **Môi trường riêng.** Chỉ dùng `trusted@URL` với máy tự vận hành đã kiểm đường xử lý và được phép nhận toàn bộ dữ liệu tương ứng. Builder chỉ gửi văn bản tới đích embedding tin cậy. Được để trống khóa nếu máy chủ nội bộ không yêu cầu. Địa chỉ loopback hoặc `host.docker.internal` cho phép dùng HTTP trong máy, không xác nhận nơi xử lý. Các địa chỉ khác cần HTTPS. Không đặt quyền tin cậy cho proxy chỉ vì proxy ở localhost.
-- **Thử công khai.** Dùng project riêng chỉ chứa câu hỏi tự tạo và nguồn đã cho phép gửi. Đặt `LLM_ACCESS=public-test@URL`, khóa riêng và `AI_PUBLIC_RELEASE` bằng UUID bản đã duyệt. Khai báo từng câu được phép gửi trong `AI_PUBLIC_INPUTS='["Giờ làm việc ban đêm tính từ mấy giờ?"]'`. Kiểm khớp cả câu hỏi và từng câu bổ sung. Mặc định danh sách rỗng sẽ chặn gửi. Giữ embedding trên laptop. Nếu embedding cũng ở chế độ thử công khai, truy vấn gửi tới nó phải thuộc cùng danh sách. Quyền bao gồm câu hỏi hiện tại, bổ sung trong lượt, ngày xét, nhãn nguồn cùng bản, truy vấn do model sinh, kết quả và nhận định cần kiểm. Không chuyển hồ sơ, nội dung hội thoại cũ hoặc bộ nhớ tài khoản. Không nhập dữ liệu riêng vào môi trường này. Hệ thống không tự phân loại thông tin cá nhân trong câu mới.
+- **Thử công khai.** Dùng project riêng chỉ chứa câu hỏi tự tạo và nguồn đã cho phép gửi. Đặt `LLM_ACCESS=public-test@URL`, khóa riêng và `AI_PUBLIC_RELEASE` bằng UUID bản đã duyệt. Khai báo từng câu được phép gửi trong `AI_PUBLIC_INPUTS='["Giờ làm việc ban đêm tính từ mấy giờ?"]'`. Kiểm khớp cả câu hỏi và từng câu bổ sung. Mặc định danh sách rỗng sẽ chặn gửi. Giữ embedding trên laptop. Quyền bao gồm câu hỏi hiện tại, bổ sung trong lượt, ngày xét, nhãn nguồn cùng bản, truy vấn do model sinh, kết quả và nhận định cần kiểm. Không chuyển hồ sơ, nội dung hội thoại cũ hoặc bộ nhớ tài khoản. Không nhập dữ liệu riêng vào môi trường này. Hệ thống không tự phân loại thông tin cá nhân trong câu mới.
 - **Bí mật.** Giữ cả ba dòng `*_API_KEY=` kể cả khi rỗng. Soạn trực tiếp trong file, dùng nháy đơn nếu khóa có ký tự nội suy. Kiểm tra biến shell ghi đè trước khi đổi đích và bỏ khóa cũ. [Compose secrets](https://docs.docker.com/compose/how-tos/use-secrets/) cấp tệp cho dịch vụ cần dùng. Không in môi trường, ghi khóa vào URL, lệnh, log hoặc notebook. Hạn chế quyền đọc thư mục bí mật và Docker.
 
-Khi không còn lượt đang chạy, đổi LLM bằng lệnh sau với cùng project, cổng và `$dc` ở trên. Dùng `--force-recreate` để nạp cả thay đổi chỉ có khóa. Không cần build lại.
-
-```powershell
-docker @dc up -d --no-build --no-deps --force-recreate --wait api
-```
-
-Nếu đổi embedding, chạy `docker @dc up -d --no-build --force-recreate --wait setup worker api` khi không có việc dựng hoặc lượt hỏi. Đổi ID, số chiều hoặc chuẩn hóa cần dựng, kiểm, duyệt rồi kích hoạt bản mới. Không tái dùng cùng ID cho trọng số khác. Khi cấu hình không khớp bản đang đọc, Agent bỏ vector và vẫn có thể dùng các kênh khác.
+Đổi ID, số chiều hoặc chuẩn hóa cần dựng, kiểm, duyệt rồi kích hoạt bản mới. Không tái dùng cùng ID cho trọng số khác. Khi cấu hình không khớp bản đang đọc, Agent bỏ vector và vẫn có thể dùng các kênh khác.
 
 Thử `GET /models` nếu có, sau đó hỏi một câu tự tạo cần tìm nguồn. Xem log tên tool và kết quả đã kiểm. Model cần `POST /chat/completions`, một lệnh hàm mỗi bước, nhận lại kết quả vai trò `tool` và hỗ trợ `response_format=json_schema` cho verifier. Kiểm tra HTTP 401/403 ở khóa và quyền, 400 ở tham số hoặc schema. Thiếu `tool_calls` hoặc không xác minh được thì báo không khả dụng. Không tự chuyển model hay dùng văn bản tự do thay kết quả kiểm. Tra nguyên văn rõ số hiệu và điều khoản vẫn hoạt động khi nguồn còn đủ.
 
@@ -128,7 +126,7 @@ Thử `GET /models` nếu có, sau đó hỏi một câu tự tạo cần tìm n
 
 Khi nâng cấp, thêm `DOCUMENT_LLM_API_KEY=` vào `.secrets/ai.env` kể cả khi để trống. Xem [mẫu](../deploy/ai.env.example). Dựng lại với `-AI` để cài libvips, Tesseract, dữ liệu tiếng Việt và phông xem Word. `OCR_LANGUAGE=vie`, `OCR_PSM=6` là mặc định. Có thể đổi sang ngôn ngữ đã cài và chế độ phân vùng khác. Cache OCR dùng ảnh trang, ngôn ngữ và chế độ phân vùng. Khi thay trọng số cùng tên cần vô hiệu hóa cache tương ứng.
 
-Worker dùng `DOCUMENT_LLM_BASE_URL`, `DOCUMENT_LLM_MODEL`, `DOCUMENT_LLM_ACCESS`, `DOCUMENT_LLM_API_KEY` và `DOCUMENT_LLM_REASONING_EFFORT` riêng. Để dùng laptop, sao chép URL, tên model, effort và quyền `trusted@URL` của LLM tự vận hành đã kiểm. Để trống URL sẽ tắt đề xuất. Model cần hỗ trợ JSON Schema. Lỗi model vẫn giữ nháp để đối chiếu thủ công. Không tự đổi đích. Với API ngoài chỉ thử nội dung công khai qua `public-test@URL`, khóa, bản đang phục vụ trong `AI_PUBLIC_RELEASE` và từng khối gửi đi trong `AI_PUBLIC_INPUTS`. Embedding vẫn dùng đích nội bộ. Sau khi đổi cấu hình, chờ worker rảnh rồi tạo lại worker bằng `docker @dc up -d --no-build --no-deps --force-recreate --wait worker`.
+Worker dùng `DOCUMENT_LLM_BASE_URL`, `DOCUMENT_LLM_MODEL`, `DOCUMENT_LLM_ACCESS`, `DOCUMENT_LLM_API_KEY` và `DOCUMENT_LLM_REASONING_EFFORT` riêng. Để dùng laptop, sao chép URL, tên model, effort và quyền `trusted@URL` của LLM tự vận hành đã kiểm. Để trống URL sẽ tắt đề xuất. Model cần hỗ trợ JSON Schema. Lỗi model vẫn giữ nháp để đối chiếu thủ công. Không tự đổi đích. Với API ngoài chỉ thử nội dung công khai qua `public-test@URL`, khóa, bản đang phục vụ trong `AI_PUBLIC_RELEASE` và từng khối gửi đi trong `AI_PUBLIC_INPUTS`. Embedding vẫn dùng đích nội bộ.
 
 Khi đổi bộ OCR, thay phần đọc ảnh trong [pdf.py](../src/ctu_assistant/pdf.py) và đổi phiên bản khóa cache. Giữ thứ tự khối, `text`, `page` và `bounds`. Worker tạo Markdown từ chữ gốc, gửi bản đang biên tập theo ID khối và dựng nguyên văn từ nội dung đã bỏ định dạng. Cache đề xuất phụ thuộc nhóm nội dung, endpoint, model, chế độ suy luận, chỉ dẫn và schema.
 
@@ -189,11 +187,11 @@ Các đường dẫn sau có tiền tố `/api/v1`. SDK được sinh từ [Open
 
 ## Sao lưu và phục hồi
 
-**Đã có** nhật ký xóa mục nhớ ở `/var/lib/ctu-deletions/memory.jsonl` trên volume `deletions`, tách khỏi bản sao PostgreSQL. Khi kho đã có `ai.store` mà thiếu nhật ký, bootstrap dừng với lỗi `Thiếu nhật ký xóa bộ nhớ hiện hành.` Không tạo tệp rỗng để bỏ qua lỗi.
+**Đã có** nhật ký xóa hội thoại và mục nhớ ở `/var/lib/ctu-deletions/memory.jsonl` trên volume `deletions`, tách khỏi bản sao PostgreSQL. Khi kho đã có `ai.store` mà thiếu nhật ký, bootstrap dừng với lỗi `Thiếu nhật ký xóa bộ nhớ hiện hành.` Không tạo tệp rỗng để bỏ qua lỗi.
 
 **Mục tiêu vận hành chưa tự động hóa.** Sao lưu PostgreSQL bằng `pg_dump -Fc` mỗi ngày, giữ 7 bản mã hóa ngoài volume đang chạy và bảo quản khóa riêng biệt. Giữ snapshot, tệp nguồn, bản trích, cấu hình và hash của các bản còn được hội thoại tham chiếu, kể cả khi đã qua vòng 7 bản. Dựng lại Neo4j từ các nguồn này.
 
-Khi phục hồi, dừng nhận yêu cầu và dừng worker. Phục hồi vào cơ sở dữ liệu cô lập, giữ nhật ký xóa mới nhất và dùng đúng khóa. Chạy [`replay_deletions(dsn, message_key, journal)`](../src/ctu_assistant/ai/long_term.py) trước khi mở truy cập. Hàm chỉ xử lý mục nhớ. Nếu thiếu nhật ký hoặc không xác minh được phạm vi xóa, tiếp tục cách ly. Kiểm dữ liệu đã xóa, quyền, hash nguồn và khả năng dựng lại trước khi cho phép sử dụng.
+Khi phục hồi, dừng nhận yêu cầu và dừng worker. Phục hồi vào cơ sở dữ liệu cô lập, giữ nhật ký xóa mới nhất và dùng đúng khóa. Chạy [`replay_deletions(dsn, message_key, journal)`](../src/ctu_assistant/ai/long_term.py) trước khi mở truy cập. Chạy migration trước khi phát lại. Dấu xóa hội thoại áp dụng cho tin nhắn, lượt, checkpoint, phản hồi và mục nhớ liên quan. Nếu thiếu nhật ký hoặc không xác minh được phạm vi xóa, tiếp tục cách ly. Kiểm dữ liệu đã xóa, quyền, hash nguồn và khả năng dựng lại trước khi cho phép sử dụng.
 
 Chưa có quy trình hoàn chỉnh cho xóa hội thoại cùng checkpoint, dọn theo hạn và phục hồi toàn hệ thống. Mốc thiết kế là 180 ngày từ hoạt động cuối cho hội thoại và checkpoint, 365 ngày từ cập nhật cuối cho mục nhớ, 90 ngày cho vết lượt hỏi và 365 ngày cho audit. Khi triển khai, phải xử lý yêu cầu xóa ngay và ngăn dữ liệu xuất hiện lại sau phục hồi.
 
@@ -213,21 +211,9 @@ Chạy `uv run --locked pytest -q tests/rules` để kiểm luật thuần. Thay
 
 [CI](../.github/workflows/ci.yml) chạy trên pull request và khi đẩy vào `master`, gồm Ruff, mypy, lint, sinh SDK, build, Node, ba nhóm pytest và kiểm dependency. Playwright và APK chạy riêng.
 
-### Xem trước và kiểm Web
+### Kiểm Web
 
-Mở PowerShell riêng và dùng hồ sơ trình duyệt thử. Các biến sau tách cổng, volume và bí mật. Bản thường dùng `VITE_UI_PREVIEW=0`. Vite dev và script kiểm Web bật dữ liệu mẫu.
-
-```powershell
-$env:COMPOSE_PROJECT_NAME = 'ctu-ui-preview'
-$env:CTU_SECRET_DIR = '../.secrets/preview'
-$env:CTU_PORT = '9444'
-$env:VITE_UI_PREVIEW = '1'
-powershell -NoProfile -ExecutionPolicy Bypass -File .\deploy\start.ps1
-```
-
-Mở [Web](https://localhost:9444/) hoặc [giao diện di động trên trình duyệt](https://localhost:9444/?channel=mobile). Mật khẩu ban đầu ở `.secrets/preview/admin_password`. Đăng nhập và chat vẫn gọi API. Dừng bằng `docker compose -f deploy/compose.yaml down` trong cùng cửa sổ, rồi đóng cửa sổ đó.
-
-Để chạy Playwright, mở PowerShell mới. [Script kiểm Web](../deploy/test-web.ps1) tạo project tạm trên cổng 9443, chỉ gắn adapter thử ở chế độ preview và xóa volume thử sau khi chạy. Chạy lần lượt hai lệnh. Production kiểm đăng nhập, quản trị, nhật ký và vỏ ứng dụng với preview tắt. Không dùng cấu hình thử để xác nhận kết nối AI thật.
+[Script kiểm Web](../deploy/test-web.ps1) dùng bản Web production, project và dữ liệu tạm trên cổng 9443. Lần đầu dùng adapter AI thử để kiểm hội thoại và các tình huống lỗi. Lần sau dùng API mặc định để kiểm phiên, điều hướng và quản trị. Kiểm model thật riêng trong project `-AI`.
 
 ```powershell
 $env:PLAYWRIGHT_SKIP_BROWSER_GC = '1'
@@ -238,6 +224,6 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\deploy\test-web.ps1 -Produ
 
 ### Android
 
-Sau khi sinh SDK, chuẩn bị JDK và Android SDK theo [môi trường đã thử](../.scratch/ctu-ai-assistant-mvp/evidence/30/build.md). Chạy `npm --prefix client run android:sync`, vào `client/android` rồi chạy `.\gradlew.bat :app:assembleDebug`. Bản debug ở `app/build/outputs/apk/debug/app-debug.apk` tính từ thư mục đó.
+Trên Windows, dùng thư mục build có đường dẫn không dấu nếu Gradle từ chối đường dẫn Unicode. Sau khi sinh SDK, chuẩn bị JDK và Android SDK theo [môi trường đã thử](../.scratch/ctu-ai-assistant-mvp/evidence/30/build.md). Chạy `npm --prefix client run android:sync`, vào `client/android` rồi chạy `.\gradlew.bat :app:assembleDebug`. Bản debug ở `app/build/outputs/apk/debug/app-debug.apk` tính từ thư mục đó.
 
 Nhập địa chỉ HTTPS của máy chủ không kèm đường dẫn. `localhost` trên Android là chính thiết bị. Khi thử qua USB hoặc giả lập cần chuyển tiếp cổng và cấu hình CA đúng cho bản debug. Giữ xác minh TLS. [Kết quả trên giả lập](../.scratch/ctu-ai-assistant-mvp/evidence/30/README.md) ghi rõ phạm vi đã kiểm.

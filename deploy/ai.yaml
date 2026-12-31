@@ -5,10 +5,16 @@ x-graph: &graph
   AI_PUBLIC_RELEASE: ${AI_PUBLIC_RELEASE:-}
   AI_PUBLIC_INPUTS: ${AI_PUBLIC_INPUTS:-}
   EMBEDDING_ACCESS: ${EMBEDDING_ACCESS:-}
-  EMBEDDING_BASE_URL: ${EMBEDDING_BASE_URL:?}
-  EMBEDDING_MODEL: ${EMBEDDING_MODEL:?}
-  EMBEDDING_DIMENSION: ${EMBEDDING_DIMENSION:?}
+  EMBEDDING_BASE_URL: ${EMBEDDING_BASE_URL:-}
+  EMBEDDING_MODEL: ${EMBEDDING_MODEL:-}
+  EMBEDDING_DIMENSION: ${EMBEDDING_DIMENSION:-}
   MODEL_TIMEOUT_SECONDS: ${MODEL_TIMEOUT_SECONDS:-90}
+  OCR_LANGUAGE: ${OCR_LANGUAGE:-vie}
+  OCR_PSM: ${OCR_PSM:-6}
+  DOCUMENT_LLM_BASE_URL: ${DOCUMENT_LLM_BASE_URL:-}
+  DOCUMENT_LLM_MODEL: ${DOCUMENT_LLM_MODEL:-}
+  DOCUMENT_LLM_ACCESS: ${DOCUMENT_LLM_ACCESS:-}
+  DOCUMENT_LLM_REASONING_EFFORT: ${DOCUMENT_LLM_REASONING_EFFORT:-}
 
 x-neo4j: &neo4j
   image: neo4j:5.26-community
@@ -44,18 +50,11 @@ services:
     image: ${COMPOSE_PROJECT_NAME}-api
     pull_policy: never
     command: ["python", "-m", "ctu_assistant.worker"]
-    environment:
-      <<: *graph
-      OCR_LANGUAGE: ${OCR_LANGUAGE:-vie}
-      OCR_PSM: ${OCR_PSM:-6}
-      DOCUMENT_LLM_BASE_URL: ${DOCUMENT_LLM_BASE_URL:-}
-      DOCUMENT_LLM_MODEL: ${DOCUMENT_LLM_MODEL:-}
-      DOCUMENT_LLM_ACCESS: ${DOCUMENT_LLM_ACCESS:-}
-      LLM_REASONING_EFFORT: ${DOCUMENT_LLM_REASONING_EFFORT:-}
+    environment: *graph
     depends_on:
       setup: {condition: service_completed_successfully}
     restart: on-failure:3
-    secrets: [blue_auth, green_auth, builder_password, embedding_api_key, document_llm_api_key]
+    secrets: [blue_auth, green_auth, builder_password, embedding_api_key, document_llm_api_key, model_key]
     networks: [database, edge]
     volumes: [sources:/var/lib/ctu-files]
   api:
@@ -66,7 +65,7 @@ services:
       LLM_REASONING_EFFORT: ${LLM_REASONING_EFFORT:-}
       LLM_BASE_URL: ${LLM_BASE_URL:-}
       LLM_MODEL: ${LLM_MODEL:-}
-    secrets: [blue_auth, green_auth, llm_api_key, embedding_api_key]
+    secrets: [blue_auth, green_auth, llm_api_key, embedding_api_key, document_llm_api_key, model_key]
     volumes: [sources:/var/lib/ctu-files]
 
 volumes:
@@ -75,6 +74,8 @@ volumes:
   sources:
 
 secrets:
+  model_key:
+    file: ${CTU_SECRET_DIR:-../.secrets}/model_key
   document_llm_api_key:
     environment: DOCUMENT_LLM_API_KEY
   llm_api_key:

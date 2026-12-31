@@ -1,4 +1,4 @@
-"""Read-only administrative audit queries."""
+"""Read-only administration and audit queries."""
 
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -23,7 +23,7 @@ from .accounts import admin_profile
 from .identity import DB, Bearer, Pool, active_session_role
 from .limits import check_ip
 
-router = APIRouter(prefix="/admin/audit", dependencies=[Depends(check_ip)])
+router = APIRouter(prefix="/admin", dependencies=[Depends(check_ip)])
 SELECT = "SELECT request_id, occurred_at, actor, action, target, result FROM app.audit_log"
 
 
@@ -88,7 +88,7 @@ class AuditPage(BaseModel):
 
 
 @contextmanager
-def audit_reader(request: Request, credentials: Bearer) -> Iterator[DB]:
+def admin_reader(request: Request, credentials: Bearer) -> Iterator[DB]:
     pool: Pool = request.app.state.pool
     with pool.connection() as db:
         actor = admin_profile(db, request, credentials, lock=False)
@@ -103,14 +103,14 @@ def audit_reader(request: Request, credentials: Bearer) -> Iterator[DB]:
         if role is None:
             raise HTTPException(401, "Phiên đăng nhập đã thay đổi.")
         if role != "ADMIN":
-            raise HTTPException(403, "Chỉ ADMIN được tra cứu nhật ký.")
+            raise HTTPException(403, "Chỉ quản trị viên được xem thông tin này.")
         if failure is not None:
             raise failure
 
 
-@router.post("/search", operation_id="searchAudit")
+@router.post("/audit/search", operation_id="searchAudit")
 def search_audit(request: Request, credentials: Bearer, body: AuditSearch) -> AuditPage:
-    with audit_reader(request, credentials) as db:
+    with admin_reader(request, credentials) as db:
         before = None
         if body.cursor:
             anchor = db.execute(
@@ -139,10 +139,53 @@ def search_audit(request: Request, credentials: Bearer, body: AuditSearch) -> Au
         )
 
 
-@router.get("/{request_id}", operation_id="getAuditEvent")
+@router.get("/audit/{request_id}", operation_id="getAuditEvent")
 def get_audit_event(request: Request, credentials: Bearer, request_id: UUID) -> AuditEvent:
-    with audit_reader(request, credentials) as db:
+    with admin_reader(request, credentials) as db:
         row = db.execute(SELECT + " WHERE request_id=%s", (request_id,)).fetchone()
         if not row:
             raise HTTPException(404, "Không tìm thấy sự kiện.")
         return AuditEvent(**row)
+
+
+class Overview(BaseModel):
+    users: int
+    documents: int
+    questions: int
+    pending: int
+    feedback: int
+    failed_imports: int
+    failed_build: bool
+    worker: bool
+    active: bool
+    model: str | None
+
+
+@router.get("/overview", operation_id="getOverview")
+def overview(request: Request, credentials: Bearer) -> Overview:
+    with admin_reader(request, credentials) as db:
+        # The worker holds advisory lock 708 on its dedicated connection while serving.
+        row = db.execute("""
+            WITH latest AS (
+                SELECT DISTINCT ON (document_id) id FROM app.revisions
+                ORDER BY document_id, sequence DESC
+            )
+            SELECT (SELECT count(*) FROM app.users) AS users,
+                (SELECT count(*) FROM app.documents) AS documents,
+                (SELECT count(*) FROM app.runs) AS questions,
+                (SELECT count(*) FROM latest l LEFT JOIN app.approvals a ON a.revision=l.id
+                    WHERE a.revision IS NULL) +
+                (SELECT count(*) FROM app.imports i WHERE state IN ('queued','reading','suggesting')
+                    AND NOT EXISTS (SELECT FROM app.documents d WHERE d.id=i.id)) AS pending,
+                (SELECT count(*) FROM app.feedback WHERE status <> 'resolved') AS feedback,
+                (SELECT count(*) FROM app.imports WHERE state='failed') AS failed_imports,
+                coalesce((SELECT state='Failed' FROM app.build_jobs ORDER BY created_at DESC LIMIT 1),
+                    false) AS failed_build,
+                EXISTS (SELECT FROM pg_locks WHERE locktype='advisory' AND granted
+                    AND database=(SELECT oid FROM pg_database WHERE datname=current_database())
+                    AND classid=0 AND objid=708 AND objsubid=1 AND mode='ExclusiveLock') AS worker,
+                EXISTS (SELECT FROM app.build_jobs WHERE state='Active') AS active
+        """).fetchone()
+        assert row is not None
+        model = request.app.state.runs.ai.model
+        return Overview(**row, model=model.profile if model else None)

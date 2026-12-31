@@ -31,17 +31,6 @@ export function useAccountData<T, Q>(props: AccountProps, read: (sid: string, qu
   return { value: result.value };
 }
 
-export function WorkFields({ position, address }: { position: string; address: string }) {
-  return <>
-    <label>Chức danh<input className="control" name="position" defaultValue={position} maxLength={150} autoComplete="off" /></label>
-    <label>Cách xưng hô
-      <select className="control" name="address" defaultValue={address}>
-        <option>Anh/Chị</option><option>Thầy/Cô</option><option>Trung tính</option>
-      </select>
-    </label>
-  </>;
-}
-
 async function loadSettings(sid: string) {
   const user = await profile(sid);
   return { user, offices: await units(sid) };
@@ -65,6 +54,7 @@ export function Settings(props: AccountProps) {
     try {
       const updated = await saveProfile(user.login_session_id, {
         version: user.version, unit_id: String(data.get("unit")) || null,
+        full_name: String(data.get("full_name")).trim() || null,
         position: String(data.get("position")).trim() || null,
         form_of_address: data.get("address") as Preferences["form_of_address"],
       });
@@ -78,16 +68,26 @@ export function Settings(props: AccountProps) {
   }
 
   return <section className="shell-card work-settings">
-    <h2>Thông tin công tác và xưng hô</h2>
+    <h2>Thông tin cá nhân và công tác</h2>
     <p className="intro">Đơn vị chỉ dùng cho tài khoản. Thông tin công tác gợi ý ngữ cảnh, không cấp quyền.</p>
     {state ?? <form key={user.version} onSubmit={submit} inert={pending} aria-busy={pending} onChange={() => setSaved(false)}>
+      <label>Họ và tên
+        <input className="control" name="full_name" defaultValue={user.full_name ?? ""} maxLength={150} autoComplete="name" />
+      </label>
       <label>Đơn vị công tác
         <select className="control" name="unit" defaultValue={user.unit?.id ?? ""}>
           <option value="">Chưa chọn</option>
           {value?.offices.map(unit => <option key={unit.id} value={unit.id}>{unit.name}</option>)}
         </select>
       </label>
-      <WorkFields position={user.position ?? ""} address={user.form_of_address} />
+      <label>Chức danh
+        <input className="control" name="position" defaultValue={user.position ?? ""} maxLength={150} autoComplete="off" />
+      </label>
+      <label>Cách xưng hô
+        <select className="control" name="address" defaultValue={user.form_of_address}>
+          <option>Anh/Chị</option><option>Thầy/Cô</option><option>Trung tính</option>
+        </select>
+      </label>
       {error && <p role="alert">{error.message}</p>}
       {saved && <p role="status">Đã lưu hồ sơ.</p>}
       <div className="preview-actions">

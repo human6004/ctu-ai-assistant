@@ -475,12 +475,13 @@ def test_upgrade_preserves_003_and_rolls_back_failed_ddl(empty_database: str) ->
     install(owner, DB_PASSWORD, ADMIN, PASSWORD)
     with psycopg.connect(owner) as db:
         upgraded = db.execute("TABLE app.sessions ORDER BY access_hash").fetchall()
-        assert [row[:-1] for row in upgraded] == sessions
-        assert upgraded[0][-1] and upgraded[0][-1] != upgraded[1][-1]
+        assert [row[:-2] for row in upgraded] == sessions
+        assert all(row[-1] is False for row in upgraded)
+        assert upgraded[0][-2] and upgraded[0][-2] != upgraded[1][-2]
         with pytest.raises(psycopg.errors.ForeignKeyViolation), db.transaction():
             db.execute("UPDATE app.users SET unit_id = gen_random_uuid()")
         with pytest.raises(psycopg.errors.UniqueViolation), db.transaction():
-            db.execute("UPDATE app.sessions SET login_session_id = %s", (upgraded[0][-1],))
+            db.execute("UPDATE app.sessions SET login_session_id = %s", (upgraded[0][-2],))
     install(owner, DB_PASSWORD, ADMIN, token_urlsafe())
     with psycopg.connect(owner) as db:
         assert db.execute("TABLE app.sessions ORDER BY access_hash").fetchall() == upgraded
@@ -589,7 +590,16 @@ def test_admin_create_and_search_accounts_and_deny_non_admin(database: str, role
         created = admin.post(USERS, json=payload)
         assert created.status_code == 201
         user = created.json()
-        assert set(user) == {"id", "email", "role", "version", "unit", "locked", "position"}
+        assert set(user) == {
+            "id",
+            "email",
+            "full_name",
+            "role",
+            "version",
+            "unit",
+            "locked",
+            "position",
+        }
         assert user["version"] == 1 and not user["locked"] and user["role"] == role
         assert user["unit"]["name"] == CREATE["unit_name"] and user["unit"]["account_only"] is True
         assert user["email"] == CREATE["email"] and user["position"] == CREATE["position"]
@@ -634,6 +644,29 @@ def test_admin_create_and_search_accounts_and_deny_non_admin(database: str, role
         assert web.post(USERS + "/search", json={}).status_code == 403
         assert web.get(f"{USERS}/{actor}").status_code == 403
         assert web.patch(f"{USERS}/{actor}", json={"version": 1, "locked": True}).status_code == 403
+
+
+def test_full_name_search_and_profile_updates_preserve_omitted_fields(database: str) -> None:
+    with browser(database) as admin, browser(database) as web:
+        consent(admin)
+        created = admin.post(USERS, json={**CREATE, "full_name": "  Nguyễn An  "}).json()
+        assert created["full_name"] == "Nguyễn An"
+        path = f"{USERS}/{created['id']}"
+        assert admin.post(USERS + "/search", json={"query": "NGUYỄN"}).json()["items"] == [created]
+        assert admin.post(USERS + "/search", json={"query": "NEW@"}).json()["items"] == [created]
+        assert admin.post(USERS + "/search", json={"email": "nguyễn"}).json()["items"] == []
+        assignment = {"version": 1, "position": "Chuyên viên", "unit_id": created["unit"]["id"]}
+        assert admin.patch(path, json=assignment).json()["full_name"] == "Nguyễn An"
+        changed = admin.patch(path, json={**assignment, "version": 2, "full_name": "Lê An"})
+        assert changed.json()["full_name"] == "Lê An"
+        me = consent(web, CREATE["email"])
+        assert me["full_name"] == "Lê An"
+        prefs = {**assignment, "version": me["version"], "form_of_address": "Thầy/Cô"}
+        assert web.patch("me/preferences", json={**prefs, "full_name": "a\nb"}).status_code == 422
+        assert web.patch("me/preferences", json=prefs).json()["full_name"] == "Lê An"
+        prefs["version"] += 1
+        assert web.patch("me/preferences", json={**prefs, "full_name": None}).status_code == 200
+        assert admin.get(path).json()["full_name"] is None
 
 
 def test_profile_ownership_and_admin_optimistic_updates(database: str, owner: str) -> None:
@@ -972,6 +1005,29 @@ def test_expiry_during_profile_update_rolls_back(database: str, owner: str) -> N
         assert web.get("me").json() == before
 
 
+def test_overview_only_returns_aggregates_to_admin(database: str) -> None:
+    with browser(database) as web:
+        assert web.get("admin/overview").status_code == 401
+        for email in ("user@example.org", "legal_officer@example.org"):
+            consent(web, email)
+            assert web.get("admin/overview").status_code == 403
+        consent(web)
+        details = web.get("admin/overview")
+        assert details.status_code == 200
+        assert details.json() == {
+            "users": 3,
+            "documents": 0,
+            "questions": 0,
+            "pending": 0,
+            "feedback": 0,
+            "failed_imports": 0,
+            "failed_build": False,
+            "worker": False,
+            "active": False,
+            "model": None,
+        }
+
+
 def test_audit_admin_can_find_login_and_account_by_request(database: str) -> None:
     with browser(database) as admin:
         actor = consent(admin)["id"]
@@ -1302,11 +1358,78 @@ def test_audit_expiry_while_waiting_for_session_lock(
         assert read.result(timeout=5).status_code == 401
 
 
+@pytest.mark.parametrize("email", [ADMIN, "legal_officer@example.org"])
+def test_mobile_rejects_privileged_accounts_without_issuing_credentials(
+    database: str, email: str
+) -> None:
+    with browser(database) as phone:
+        for headers in (
+            {"X-CTU-Client": "mobile-web"},
+            {"Sec-CH-UA-Mobile": "?1"},
+            {"Sec-CH-UA-Platform": '"Android"'},
+            {"User-Agent": "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X)"},
+            {"X-CTU-Client": "android"},
+        ):
+            if headers.get("X-CTU-Client") == "android":
+                del phone.headers["Origin"]
+            result = phone.post(
+                "auth/login", headers=headers, json={"email": email, "password": PASSWORD}
+            )
+            assert result.status_code == 403 and "máy tính" in result.json()["detail"]
+            assert "set-cookie" not in result.headers and "x-ctu-refresh" not in result.headers
+            assert "access_token" not in result.json()
+        assert (
+            phone.post(
+                "auth/login",
+                headers={"X-CTU-Client": "android"},
+                json={"email": email, "password": "wrong"},
+            ).status_code
+            == 401
+        )
+
+
+def test_mobile_web_credentials_are_bound_and_new_role_ends_all_sessions(database: str) -> None:
+    with browser(database) as phone, browser(database) as web:
+        consent(web)
+        mobile = {"X-CTU-Client": "mobile-web"}
+        assert web.get("me", headers=mobile).status_code == 401
+        assert web.post("auth/refresh", headers={"Sec-CH-UA-Mobile": "?1"}).status_code == 401
+        assert web.post(USERS + "/search", headers=mobile, json={}).status_code in (401, 403)
+        phone.headers.update(mobile)
+        user = consent(phone, "user@example.org")
+        assert user["role"] == "USER"
+        assert phone.post("auth/refresh", headers={"X-CTU-Client": "web"}).status_code == 401
+        rotated = phone.post("auth/refresh")
+        phone.headers["Authorization"] = "Bearer " + rotated.json()["access_token"]
+        assert phone.get("me").json()["login_session_id"] == user["login_session_id"]
+        assert phone.get("me", headers={"X-CTU-Client": "web"}).status_code == 401
+        assert phone.post(USERS + "/search", json={}).status_code == 403
+        changed = web.patch(
+            f"{USERS}/{user['id']}", json={"version": user["version"], "role": "LEGAL_OFFICER"}
+        )
+        assert changed.status_code == 200
+        assert phone.get("me").status_code == phone.post("auth/refresh").status_code == 401
+
+
+def test_existing_mobile_session_cannot_acquire_privileges(database: str, owner: str) -> None:
+    with browser(database) as phone, psycopg.connect(owner) as db:
+        phone.headers["X-CTU-Client"] = "mobile-web"
+        user = consent(phone, "user@example.org")
+        db.execute("UPDATE app.users SET role='ADMIN' WHERE id=%s", (user["id"],))
+        db.commit()
+        assert phone.get("me").status_code == phone.post("auth/refresh").status_code == 401
+        assert phone.post(USERS + "/search", json={}).status_code in (401, 403)
+        with psycopg.connect(database, row_factory=dict_row) as api:
+            assert not identity.session_active(
+                api, UUID(user["id"]), UUID(user["login_session_id"])
+            )
+
+
 def test_android_native_login_and_rotation_do_not_use_browser_cookies(database: str) -> None:
     with browser(database) as phone:
         del phone.headers["Origin"]
         phone.headers["X-CTU-Client"] = "android"
-        first = phone.post("auth/login", json={"email": ADMIN, "password": PASSWORD})
+        first = phone.post("auth/login", json={"email": "user@example.org", "password": PASSWORD})
         assert first.status_code == 200
         assert "set-cookie" not in first.headers
         assert set(first.json()) == {"access_token"}
@@ -1329,7 +1452,7 @@ def test_android_binds_session_key_to_native_refresh_and_limits_webview(database
     with browser(database) as phone, browser(database) as web:
         del phone.headers["Origin"]
         phone.headers["X-CTU-Client"] = "android"
-        body = {"email": ADMIN, "password": PASSWORD}
+        body = {"email": "user@example.org", "password": PASSWORD}
         token = phone.post("auth/login", json=body)
         secret = {"X-CTU-Refresh": token.headers["X-CTU-Refresh"]}
         phone.headers["Authorization"] = "Bearer " + token.json()["access_token"]
@@ -1371,7 +1494,9 @@ def test_android_logout_needs_both_credentials(database: str, missing: str) -> N
     with browser(database) as phone:
         del phone.headers["Origin"]
         phone.headers["X-CTU-Client"] = "android"
-        login_response = phone.post("auth/login", json={"email": ADMIN, "password": PASSWORD})
+        login_response = phone.post(
+            "auth/login", json={"email": "user@example.org", "password": PASSWORD}
+        )
         pair = {
             "Authorization": "Bearer " + login_response.json()["access_token"],
             "X-CTU-Refresh": login_response.headers["X-CTU-Refresh"],
@@ -1386,7 +1511,7 @@ def test_android_logout_cannot_revoke_a_web_session_or_the_reverse(database: str
         login(web)
         del phone.headers["Origin"]
         phone.headers["X-CTU-Client"] = "android"
-        result = phone.post("auth/login", json={"email": ADMIN, "password": PASSWORD})
+        result = phone.post("auth/login", json={"email": "user@example.org", "password": PASSWORD})
         native = {"Authorization": "Bearer " + result.json()["access_token"]}
         web_access = {"Authorization": web.headers["Authorization"]}
         assert phone.post("auth/logout", headers=web_access).status_code == 401

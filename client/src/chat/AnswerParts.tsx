@@ -3,7 +3,7 @@ import { readSource, sourceImage } from "../transport/chat";
 import { BookOpen } from "lucide-react";
 import { formatDate } from "../app/date";
 import { Stars } from "../app/Stars";
-import { citationPath } from "../app/navigation";
+import { feedbackSource } from "../transport/feedback";
 import type { Citation, Message } from "../transport/chat";
 
 export function AssistantAuthor() {
@@ -28,16 +28,6 @@ export function AnswerOrigin({ answer }: { answer: Partial<Message> }) {
       Tài liệu đã được cập nhật. Căn cứ bên dưới được giữ theo thời điểm trả lời.
     </small>}
   </>;
-}
-
-export function SampleCitationLink({ navigate }: { navigate?: (path: string) => void }) {
-  return (
-    <a className="user-link" href={`#${citationPath}`} onClick={event => {
-      if (!navigate || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
-      event.preventDefault();
-      navigate(citationPath);
-    }}>Xem trích dẫn mẫu</a>
-  );
 }
 
 export function ContactGuidance({ guidance, citations = [] }: {
@@ -80,17 +70,26 @@ export function ContactGuidance({ guidance, citations = [] }: {
   );
 }
 
-function SourceExcerpt({ sessionId, runId, item }: { sessionId: string; runId?: string; item: Citation }) {
+type SourceProps = { sessionId: string; runId?: string; feedbackId?: string };
+
+function SourceExcerpt({ sessionId, runId, feedbackId, item }: SourceProps & { item: Citation }) {
   const [status, setStatus] = useState<"closed" | "loading" | "open" | "failed">("closed");
   const [image, setImage] = useState<string | null>(null);
+  const [documentPath, setDocumentPath] = useState<string>();
   async function openSource() {
-    if (!runId) return;
+    if (!runId && !feedbackId) return;
     if (status === "open") { setStatus("closed"); return; }
     setStatus("loading");
     try {
-      const source = await readSource(sessionId, runId, item.source.fragment_id);
-      if (source !== item.quote) throw new Error();
-      setImage(await sourceImage(sessionId, runId, item.source.fragment_id).catch(() => ""));
+      if (feedbackId) {
+        const source = await feedbackSource(sessionId, feedbackId, item.source.fragment_id);
+        setImage(source?.image ?? null);
+        setDocumentPath(source ? `#/legal/documents/${source.document_id}/${source.revision}` : undefined);
+      } else if (runId) {
+        const source = await readSource(sessionId, runId, item.source.fragment_id);
+        if (source !== item.quote) throw new Error();
+        setImage(await sourceImage(sessionId, runId, item.source.fragment_id).catch(() => ""));
+      }
       setStatus("open");
     } catch {
       setStatus("failed");
@@ -105,9 +104,11 @@ function SourceExcerpt({ sessionId, runId, item }: { sessionId: string; runId?: 
       </figure>}
       <strong>Bản trích đã duyệt · Trang {item.source.page}</strong>
       <blockquote className="citation-quote">{item.quote}</blockquote>
-      {runId && <button type="button" aria-expanded={status === "open"} disabled={status === "loading"} onClick={openSource}>
+      {status === "open" && image === null && <small>Đã đối chiếu bản trích với tệp nguồn.</small>}
+      {(runId || feedbackId) && <button type="button" aria-expanded={status === "open"} disabled={status === "loading"} onClick={openSource}>
         {status === "loading" ? "Đang đối chiếu…" : status === "open" ? "Đóng đoạn nguồn" : "Xem nguồn"}
       </button>}
+      {status === "open" && documentPath && <a className="user-link" href={documentPath}>Mở phiên bản tài liệu đã trích</a>}
       {status === "failed" && <p role="alert">Không thể đối chiếu tệp nguồn. Vui lòng thử lại sau.</p>}
     </div>
   );
@@ -116,11 +117,10 @@ function SourceExcerpt({ sessionId, runId, item }: { sessionId: string; runId?: 
 export function CitationCards({
   sessionId,
   runId,
+  feedbackId,
   citations,
   asOf,
-}: {
-  sessionId: string;
-  runId?: string;
+}: SourceProps & {
   citations: Citation[];
   asOf?: string;
 }) {
@@ -148,7 +148,7 @@ export function CitationCards({
               </div>
               <div className="citation-doc-title">{item.document.title}</div>
               <div className="citation-issuer">{item.document.issuer}</div>
-              <SourceExcerpt key={`${runId}-${item.source.fragment_id}`} sessionId={sessionId} runId={runId} item={item} />
+              <SourceExcerpt key={`${feedbackId ?? runId}-${item.source.fragment_id}`} sessionId={sessionId} runId={runId} feedbackId={feedbackId} item={item} />
               {item.note && <div className="citation-note">{item.note}</div>}
               {item.parent_article && <small>{item.parent_article}</small>}
             </li>

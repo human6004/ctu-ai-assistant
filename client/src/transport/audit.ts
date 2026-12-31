@@ -15,3 +15,9 @@ export function auditDetail(sid: string, request_id: string) {
     auth, path: { request_id }, signal: AbortSignal.timeout(15000), throwOnError: true,
   })).data);
 }
+
+export function readOverview(sid: string) {
+  return authorizedChat(sid, async auth => (await api.getOverview({
+    auth, signal: AbortSignal.timeout(15000), throwOnError: true,
+  })).data);
+}

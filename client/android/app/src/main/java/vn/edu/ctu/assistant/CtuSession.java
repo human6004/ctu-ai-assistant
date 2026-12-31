@@ -121,6 +121,7 @@ public class CtuSession extends Plugin {
         if (status >= 400 && status <= 599) {
             if (status == 429) result.put("wait", connection.getHeaderField("Retry-After"));
             String detail = status == 401 && LOGIN.equals(path) ? "Email hoặc mật khẩu không đúng."
+                : status == 403 && LOGIN.equals(path) ? "Tài khoản này chỉ đăng nhập được trên máy tính."
                 : status == 401 ? "Phiên đã hết hạn. Vui lòng đăng nhập lại."
                 : "Không thể xác minh phiên. Vui lòng thử lại.";
             return result.put("data", new JSObject().put("detail", detail));

@@ -19,7 +19,7 @@ from langgraph.store.postgres import PostgresStore
 from psycopg import Connection
 from psycopg.rows import DictRow, dict_row
 from psycopg_pool import ConnectionPool
-from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, ValidationError
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, TypeAdapter, ValidationError
 
 from ctu_assistant.models import ChatMessage, ChatModelPort
 
@@ -176,6 +176,13 @@ class Deletion(BaseModel):
     cutoff: AwareDatetime
 
 
+class ConversationDeletion(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    owner: UUID
+    scope: Literal["conversation"]
+    conversation_id: UUID
+
+
 def locked_store(db: Connection[DictRow], owner: UUID) -> PostgresStore:
     db.execute("SET LOCAL search_path=ai")
     db.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s, 24))", (f"user:{owner}",))
@@ -212,6 +219,16 @@ def _apply(cipher: AESGCM, store: PostgresStore, mark: Deletion) -> None:
         store.put(fences, scope, {"cutoff": mark.cutoff.isoformat()})
 
 
+def _purge(db: Connection[DictRow], cipher: AESGCM, mark: ConversationDeletion) -> None:
+    store = locked_store(db, mark.owner)
+    for key, item in _items(cipher, store, mark.owner).items():
+        if item.conversation_id == mark.conversation_id:
+            store.delete((f"user:{mark.owner}",), key)
+    # A local extractor may still be working on a completed, now deleted turn.
+    store.put((f"deleted_chats:{mark.owner}",), str(mark.conversation_id), {})
+    db.execute("SELECT app.purge_conversation(%s,%s)", (mark.owner, mark.conversation_id))
+
+
 class Memories:
     def __init__(
         self,
@@ -242,22 +259,41 @@ class Memories:
             key = next((k for k, v in current.items() if v.id == target), None)
             if key is None:
                 return False
+        mark = Deletion(owner=owner, scope="one" if key else "all", key=key, cutoff=now(db))
+        self._record(db, mark, guard)
+        _apply(self.cipher, store, mark)
+        return True
+
+    def delete_conversation(
+        self, db: Connection[DictRow], owner: UUID, conversation_id: UUID, guard: Callable[[], None]
+    ) -> None:
+        mark = ConversationDeletion(
+            owner=owner, scope="conversation", conversation_id=conversation_id
+        )
+        _purge(db, self.cipher, mark)
+        self._record(db, mark, guard)
+
+    def _record(
+        self,
+        db: Connection[DictRow],
+        mark: Deletion | ConversationDeletion,
+        guard: Callable[[], None],
+    ) -> None:
         # Never recreate a missing journal. Serialize appends across accounts.
         db.execute("SELECT pg_advisory_xact_lock(2401)")
         guard()
-        mark = Deletion(owner=owner, scope="one" if key else "all", key=key, cutoff=now(db))
         with os.fdopen(os.open(self.journal, os.O_APPEND | os.O_WRONLY), "ab") as journal:
             journal.write((mark.model_dump_json() + "\n").encode())
             journal.flush()
             os.fsync(journal.fileno())
-        _apply(self.cipher, store, mark)
-        return True
 
     def save(self, run: Run, source: UUID, sent: datetime, items: list[Candidate]) -> None:
         owner = run.user_context.user_id
         namespace = (f"user:{owner}",)
         with self.pool.connection() as db:
             store = locked_store(db, owner)
+            if store.get((f"deleted_chats:{owner}",), str(run.conversation_id)):
+                return
             existing = _items(self.cipher, store, owner)
             fences = {
                 r.key: datetime.fromisoformat(r.value["cutoff"])
@@ -338,8 +374,12 @@ def replay_deletions(dsn: str, message_key: bytes, journal: Path) -> None:
         journal.open(encoding="utf-8") as records,
         psycopg.connect(dsn, row_factory=dict_row) as db,
     ):
+        parser = TypeAdapter(Deletion | ConversationDeletion)
         for line in records:
-            mark = Deletion.model_validate_json(line)
+            mark = parser.validate_json(line)
+            if isinstance(mark, ConversationDeletion):
+                _purge(db, cipher, mark)
+                continue
             if (mark.scope == "all") != (mark.key is None):
                 raise ValueError("Phạm vi dấu xóa không hợp lệ.")
             _apply(cipher, locked_store(db, mark.owner), mark)

@@ -212,6 +212,10 @@ class PersonalMemory(Protocol):
         self, db: Connection[DictRow], owner: UUID, target: UUID | None, guard: Callable[[], None]
     ) -> bool: ...
 
+    def delete_conversation(
+        self, db: Connection[DictRow], owner: UUID, conversation_id: UUID, guard: Callable[[], None]
+    ) -> None: ...
+
     async def remember(self, run: Run, source: UUID, sent: datetime, text: str) -> None: ...
 
 

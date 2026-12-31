@@ -21,7 +21,12 @@ type Line = tuple[str, list[float]]
 
 
 def parse(
-    data: bytes, page: int = 0, bounds: list[float] | None = None, *, cache: Path | None = None
+    data: bytes,
+    page: int = 0,
+    bounds: list[float] | None = None,
+    *,
+    cache: Path | None = None,
+    ocr_options: tuple[str, int] | None = None,
 ) -> Any:
     if not 0 < len(data) <= 10_000_000:
         raise ValueError
@@ -39,6 +44,8 @@ def parse(
         )
         if k in os.environ
     }
+    if ocr_options:
+        env.update(OCR_LANGUAGE=ocr_options[0], OCR_PSM=str(ocr_options[1]))
     result = subprocess.run(
         [sys.executable, __file__, str(page), json.dumps(bounds), str(cache or "")],
         input=data,

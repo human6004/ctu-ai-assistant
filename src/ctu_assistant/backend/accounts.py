@@ -39,13 +39,14 @@ class Payload(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
 
+type SearchText = Annotated[
+    str, StringConstraints(strip_whitespace=True, max_length=254, pattern=r"^[^\x00]*$")
+]
+
+
 class UserSearch(Payload):
-    email: (
-        Annotated[
-            str, StringConstraints(strip_whitespace=True, max_length=254, pattern=r"^[^\x00]*$")
-        ]
-        | None
-    ) = None
+    email: SearchText | None = None
+    query: SearchText | None = None
     role: identity.Role | None = None
     locked: StrictBool | None = None
     cursor: UUID | None = None
@@ -55,6 +56,7 @@ class UserSearch(Payload):
 class AdminUser(BaseModel):
     id: UUID
     email: str
+    full_name: str | None
     role: identity.Role
     locked: bool
     unit: AccountUnit | None
@@ -68,6 +70,7 @@ class UserPage(BaseModel):
 
 
 class Assignment(Payload):
+    full_name: Label | None = None
     unit_id: UUID | None = None
     unit_name: Label | None = None
     position: Label
@@ -121,6 +124,7 @@ class ChangeLock(Payload):
 
 class Preferences(Payload):
     version: Version
+    full_name: Label | None = None
     unit_id: UUID | None
     position: Label | None
     form_of_address: identity.Address
@@ -221,9 +225,15 @@ def preferences(request: Request, credentials: Bearer, body: Preferences) -> Use
         check_version(user.version, body.version)
         check_unit(db, body.unit_id)
         db.execute(
-            """UPDATE app.users SET unit_id=%s,position=%s,form_of_address=%s,
+            """UPDATE app.users SET unit_id=%s,position=%s,form_of_address=%s,full_name=%s,
                       version=version+1 WHERE id=%s""",
-            (body.unit_id, body.position, body.form_of_address, user.id),
+            (
+                body.unit_id,
+                body.position,
+                body.form_of_address,
+                body.full_name if "full_name" in body.model_fields_set else user.full_name,
+                user.id,
+            ),
         )
         record(db, request, user, "update_preferences", user.id)
         assert credentials
@@ -242,11 +252,17 @@ def search_users(request: Request, credentials: Bearer, body: UserSearch) -> Use
             ADMIN_SELECT
             + """
             WHERE strpos(u.email,%(email)s)>0
+              AND (strpos(u.email,%(query)s)>0 OR strpos(lower(u.full_name),%(query)s)>0)
               AND (%(role)s::text IS NULL OR u.role=%(role)s)
               AND (%(locked)s::boolean IS NULL OR u.locked=%(locked)s)
               AND (%(cursor)s::uuid IS NULL OR u.id>%(cursor)s)
             ORDER BY u.id LIMIT %(limit)s""",
-            {**body.model_dump(), "email": (body.email or "").lower(), "limit": body.limit + 1},
+            {
+                **body.model_dump(),
+                "email": (body.email or "").lower(),
+                "query": (body.query or "").lower(),
+                "limit": body.limit + 1,
+            },
         ).fetchall()
         record(db, request, actor, "search_users", None)
         items = [AdminUser(**row) for row in rows[: body.limit]]
@@ -262,14 +278,15 @@ def create_user(request: Request, credentials: Bearer, body: CreateUser) -> Admi
         request.state.login_email = email
         unit = unit_for(db, body)
         row = db.execute(
-            """INSERT INTO app.users(email,password_hash,role,unit_id,position)
-                          VALUES (%s,%s,%s,%s,%s) ON CONFLICT(email) DO NOTHING RETURNING id""",
+            """INSERT INTO app.users(email,password_hash,role,unit_id,position,full_name)
+                          VALUES (%s,%s,%s,%s,%s,%s) ON CONFLICT(email) DO NOTHING RETURNING id""",
             (
                 email,
                 identity.hasher.hash(body.password.get_secret_value()),
                 body.role,
                 unit,
                 body.position,
+                body.full_name,
             ),
         ).fetchone()
         if not row:
@@ -302,7 +319,7 @@ def update_user(
         # A login switching from ADMIN to the target locks the target before deleting
         # the old session. Use the same order, and never lock another ADMIN here.
         target = db.execute(
-            """SELECT version,role,locked FROM app.users
+            """SELECT version,role,locked,full_name FROM app.users
                            WHERE id=%s AND role<>'ADMIN' FOR UPDATE""",
             (id,),
         ).fetchone()
@@ -332,9 +349,14 @@ def update_user(
             )
         else:
             db.execute(
-                """UPDATE app.users SET unit_id=%s,position=%s,version=version+1
+                """UPDATE app.users SET unit_id=%s,position=%s,full_name=%s,version=version+1
                         WHERE id=%s""",
-                (unit_for(db, body), body.position, id),
+                (
+                    unit_for(db, body),
+                    body.position,
+                    body.full_name if "full_name" in body.model_fields_set else target["full_name"],
+                    id,
+                ),
             )
         if revoke:
             db.execute("DELETE FROM app.sessions WHERE user_id=%s", (id,))

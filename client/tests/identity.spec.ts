@@ -8,7 +8,23 @@ async function openProfile(page: Page) {
   await page.getByRole("button", { name: "Hồ sơ cá nhân" }).click();
 }
 
-test("Đăng nhập trên máy tính, tablet và điện thoại", async ({ page, email }) => {
+test("Web di động không khôi phục phiên quản trị từ máy tính", async ({ page, email }) => {
+  await signInAndAccept(page, email);
+  await expect(page.locator(".shell")).toHaveAttribute("data-channel", "web");
+  await page.addInitScript(() => {
+    Object.defineProperty(navigator, "userAgentData", { value: { mobile: true } });
+  });
+  const refresh = page.waitForResponse("**/auth/refresh");
+  await page.reload();
+  expect((await refresh).status()).toBe(401);
+  await expect(signIn(page)).toBeVisible();
+  await expect(page.locator(".shell")).toHaveCount(0);
+  await enterAccount(page, email);
+  await expect(page.getByRole("alert")).toContainText("chỉ đăng nhập được trên máy tính");
+  await expect(page.locator(".shell")).toHaveCount(0);
+});
+
+test("Bố cục đăng nhập khi thay đổi kích thước cửa sổ máy tính", async ({ page, email }) => {
   await page.goto("/");
   await expect(signIn(page)).toBeVisible();
   await expect(page.getByText("Đăng ký")).toHaveCount(0);

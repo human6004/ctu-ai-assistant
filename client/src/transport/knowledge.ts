@@ -16,7 +16,7 @@ export type Edition = {
 export type Job = {
   release_id: string; state: api.BuildJob["state"]; available: boolean; created_at: string;
   revisions: Record<string, {id: string; title: string; number: string; sequence: number}> | null;
-  base: string | null;
+  base: string | null; incompatible: boolean;
   errors: {code: string; record: number | null}[] | null;
 };
 export type Library = { imports: {id: string; name: string; state: "queued" | "reading" | "suggesting" | "failed"; note?: string}[]; documents: DocumentRow[]; jobs: Job[] };

@@ -254,6 +254,17 @@ def test_exact_pdf_and_old_source_after_update(tmp_path: Path) -> None:
             assert worker.verify_release(dsn, tmp_path, worker.manual, job, graphs)
             release = web.get(f"releases/jobs/{job}").json()["staging"]["release_id"]
             assert web.post(f"releases/{release}/approve").status_code == 200
+            if text == edited:
+                with psycopg.connect(owner) as db:
+                    db.execute("""UPDATE app.build_settings SET embedding =
+                        embedding || '{"model_id":"different"}'::jsonb""")
+                assert web.post(f"releases/{release}/activate").status_code == 409
+                assert web.get("knowledge").json()["jobs"][0]["incompatible"]
+                with psycopg.connect(owner) as db:
+                    db.execute(
+                        "UPDATE app.build_settings SET embedding=%s",
+                        (Jsonb(embedder.profile.model_dump()),),
+                    )
             assert web.post(f"releases/{release}/activate").status_code == 200
             cid, run, events, messages, _ = ask_with_history(
                 web, "Trích nguyên văn Điều 1 của văn bản 01/2026/QĐ-ĐHCT"
@@ -273,6 +284,17 @@ def test_exact_pdf_and_old_source_after_update(tmp_path: Path) -> None:
                 old_text = answer["text"]
                 image = web.get(old_path + "/image").json()
                 assert image.startswith("iVBOR")
+                assert (
+                    web.post(f"runs/{run}/feedback", json={"reason": "citation"}).status_code == 204
+                )
+                report = web.get("feedback").json()[0]["feedback_id"]
+                source = f"feedback/{report}/sources/{citation['source']['fragment_id']}"
+                revision = doc["revision"]
+        assert web.get(source).json() == {
+            "document_id": doc["id"],
+            "revision": revision,
+            "image": image,
+        }
         assert web.get(old_chat).json()[-1]["text"] == old_text
         assert web.get(old_path).json() == edited
         assert web.get(old_path + "/image").json() == image
@@ -283,6 +305,12 @@ def test_exact_pdf_and_old_source_after_update(tmp_path: Path) -> None:
         )
         assert fallback[-1]["text"].startswith("Bản trích đã duyệt")
         assert "Nguyên văn PDF" not in fallback[-1]["text"]
+        jobs = web.get("knowledge").json()["jobs"]
+        backup = next(j["release_id"] for j in jobs if j["state"] == "Retired")
+        with psycopg.connect(owner) as db:
+            db.execute("""UPDATE app.build_settings SET embedding =
+                embedding || '{"model_id":"different"}'::jsonb""")
+        assert web.post("knowledge/prepare", json={"replace_backup": backup}).status_code == 202
 
 
 def test_document_draft_preserves_blocks_and_checks_model_references() -> None:

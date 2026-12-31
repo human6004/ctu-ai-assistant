@@ -49,6 +49,9 @@ def install(
         db.execute(Path("migrations/014_follow_up.sql").read_text(encoding="utf-8"))
         db.execute(Path("migrations/015_knowledge.sql").read_text(encoding="utf-8"))
         db.execute(Path("migrations/016_imports.sql").read_text(encoding="utf-8"))
+        db.execute(Path("migrations/017_model_settings.sql").read_text(encoding="utf-8"))
+        db.execute(Path("migrations/018_account_profile.sql").read_text(encoding="utf-8"))
+        db.execute(Path("migrations/019_feedback.sql").read_text(encoding="utf-8"))
         if not db.execute("SELECT 1 FROM app.users WHERE role = 'ADMIN'").fetchone():
             email = normalized_email(admin_email)
             if email is None:
@@ -78,9 +81,6 @@ def install(
 
 
 def provision(dsn: str, secrets: Path) -> None:
-    port = embeddings()
-    if not port:
-        raise ValueError("Cần cấu hình embedding cho Builder.")
     with psycopg.connect(dsn) as db:
         verifier = db.pgconn.encrypt_password(
             (secrets / "builder_password").read_bytes().strip(), b"ctu_builder"
@@ -106,6 +106,11 @@ def provision(dsn: str, secrets: Path) -> None:
                     is None
                 ):
                     raise ValueError("Sai định danh Neo4j. Kiểm tra volume trước khi tiếp tục.")
+        if db.execute("SELECT 1 FROM app.model_settings WHERE scope='embedding'").fetchone():
+            return
+        port = embeddings()
+        if not port:
+            raise ValueError("Cần cấu hình embedding cho Builder.")
         db.execute(
             """INSERT INTO app.build_settings(version,embedding) VALUES ('manual-v1',%s)
             ON CONFLICT(singleton) DO UPDATE SET version=excluded.version, embedding=excluded.embedding""",

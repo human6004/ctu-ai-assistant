@@ -3,7 +3,6 @@
 import asyncio
 import json
 import logging
-import os
 import subprocess
 import sys
 from contextlib import ExitStack
@@ -20,7 +19,7 @@ from psycopg.conninfo import make_conninfo
 from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 
-from ctu_assistant import endpoints, files, ingestion, pdf, registry
+from ctu_assistant import endpoints, files, ingestion, model_config, pdf, registry
 from ctu_assistant.builder import plan, verify, writer
 from ctu_assistant.builder.intake import Decoder, Document, validate
 from ctu_assistant.graph.control import graph_driver
@@ -211,20 +210,20 @@ def register(dsn: str, root: Path, data: bytes) -> UUID:
 
 
 async def normalize(
+    model: endpoints.Chat,
     root: Path,
     blocks: list[dict[str, Any]],
     release: UUID | None,
     proposals: list[tuple[int, int, ingestion.Suggestion]],
     refresh: bool = False,
 ) -> None:
-    model = endpoints.Chat("DOCUMENT_LLM")
     texts = [b["markdown"] for b in blocks]
     if not model.allowed(release, *texts):
         raise ValueError("Unapproved model input")
     profile = [
         model.url,
         model.profile,
-        os.getenv("LLM_REASONING_EFFORT"),
+        model.effort,
         ingestion.PROMPT,
         ingestion.schema(),
     ]
@@ -266,8 +265,20 @@ def import_once(dsn: str, root: Path) -> bool:
         note = None
         try:
             supplied = job["supplied"] or {}
+            cipher = model_config.cipher()
+            ocr_options = None
+            if cipher:
+                ocr, _ = model_config.current(db, cipher, "ocr", worker=True)
+                ocr_options = (ocr.language, ocr.psm)
             again = "revision" in supplied
             stale = not supplied.get("auto", True)
+            document = None
+            if not stale and "content" not in supplied:
+                document = (
+                    model_config.current(db, cipher, "document", worker=True)[0]
+                    if cipher
+                    else model_config.environment("DOCUMENT_LLM")
+                )
             positions = None
             if again:
                 method = "markdown"
@@ -275,7 +286,9 @@ def import_once(dsn: str, root: Path) -> bool:
             else:
                 data = files.read(root, job["digest"])
                 skip = "content" in supplied or "markdown" in supplied
-                pages, units, scanned = pdf.parse(data, -1 if skip else 0, cache=root)
+                pages, units, scanned = pdf.parse(
+                    data, -1 if skip else 0, cache=root, ocr_options=ocr_options
+                )
                 method = "ocr" if scanned else "pdf" if data.startswith(b"%PDF-") else "docx"
                 if "markdown" in supplied:
                     method = "markdown"
@@ -295,7 +308,7 @@ def import_once(dsn: str, root: Path) -> bool:
                 method = "external"
             else:
                 proposals: list[tuple[int, int, ingestion.Suggestion]] = []
-                if not stale and os.getenv("DOCUMENT_LLM_BASE_URL"):
+                if document and document.base_url:
                     db.execute("UPDATE app.imports SET state='suggesting' WHERE id=%s", (key,))
                     baseline = db.execute(
                         "SELECT active_release FROM app.release_baseline"
@@ -303,6 +316,7 @@ def import_once(dsn: str, root: Path) -> bool:
                     try:
                         asyncio.run(
                             normalize(
+                                endpoints.Chat("DOCUMENT_LLM", document),
                                 root,
                                 units,
                                 baseline["active_release"] if baseline else None,
@@ -355,7 +369,7 @@ def import_once(dsn: str, root: Path) -> bool:
         return True
 
 
-def serve(dsn: str, root: Path, targets: dict[str, Driver], port: EmbeddingPort) -> None:
+def serve(dsn: str, root: Path, targets: dict[str, Driver]) -> None:
     with psycopg.connect(dsn, autocommit=True, row_factory=dict_row) as db:
         lock = db.execute("SELECT pg_try_advisory_lock(708) AS ok").fetchone()
         if not lock or not lock["ok"]:
@@ -364,6 +378,7 @@ def serve(dsn: str, root: Path, targets: dict[str, Driver], port: EmbeddingPort)
             "UPDATE app.build_jobs SET progress='queued' WHERE state='Draft' AND progress='checking'"
         )
         db.execute("UPDATE app.imports SET state='queued' WHERE state IN ('reading','suggesting')")
+        cipher = model_config.cipher()
         while True:
             run_once(dsn, root, manual)
             job = db.execute("""SELECT job_id,state FROM app.build_jobs
@@ -374,8 +389,15 @@ def serve(dsn: str, root: Path, targets: dict[str, Driver], port: EmbeddingPort)
             elif job["state"] == "Readback":
                 if not verify_release(dsn, root, manual, job["job_id"], targets):
                     sleep(2)
-            elif not stage(dsn, root, manual, job["job_id"], targets, port):
-                sleep(2)
+            else:
+                config = (
+                    model_config.current(db, cipher, "embedding", worker=True)[0]
+                    if cipher
+                    else None
+                )
+                port = endpoints.Embeddings(config)
+                if not stage(dsn, root, manual, job["job_id"], targets, port):
+                    sleep(2)
 
 
 if __name__ == "__main__":
@@ -395,16 +417,13 @@ if __name__ == "__main__":
         except (ValueError, KeyError, TypeError, AttributeError, plan.BuildError):
             sys.exit("Bản trích không hợp lệ hoặc chưa được duyệt.")
     else:
-        port = endpoints.embeddings()
-        if not port:
-            sys.exit("Missing embedding configuration")
         with ExitStack() as stack:
             targets = {
                 "neo4j-" + color: stack.enter_context(graph_driver(color))
                 for color in ("blue", "green")
             }
             try:
-                serve(dsn, root, targets, port)
+                serve(dsn, root, targets)
             except Exception:  # noqa: BLE001 - keep data out of crash logs
                 logging.getLogger(__name__).error(
                     "Worker stopped. Check database, graph and file store."
