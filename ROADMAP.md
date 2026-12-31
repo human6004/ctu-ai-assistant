@@ -10,7 +10,7 @@
 
 ## Cụm 3 — Quản lý tri thức
 
-**3A · PDF có chữ.** Quản lý tài liệu trên Web máy tính gộp tải lên, đối chiếu, duyệt, cập nhật và khôi phục khi bật AI. Nguồn gắn với bản đã trả lời. OCR, Word, ảnh và nhập lô thuộc 3B. Xử lý đầy đủ tác động pháp lý và lịch sử liên văn bản thuộc 3C.
+**Đã thử xuyên suốt trên dữ liệu mô phỏng.** Web nhập lô PDF có chữ, scan và hỗn hợp, ảnh, DOCX và JSON kèm bản gốc. Worker đọc văn bản hoặc nhận dạng chữ. Người nhập có thể kèm Markdown, đối chiếu trước hoặc cho AI phân tích ngay. LLM đề xuất thông tin, cấu trúc và liên kết theo JSON Schema. Người duyệt đối chiếu từng tài liệu, xác nhận liên kết và phát hành theo đợt. Đã kiểm sửa một điều theo ngày, giữ điều khác, nguồn cũ và khôi phục. Vẫn cần kiểm bảng, bố cục khó và sửa đổi nhiều tầng bằng tay. Xem [phạm vi hỗ trợ](docs/KNOWLEDGE_GRAPH.md).
 
 ## Cụm 4 — AI Agent
 

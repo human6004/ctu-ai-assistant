@@ -2,7 +2,6 @@ import json
 from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
-from hashlib import sha256
 from pathlib import Path
 from secrets import token_urlsafe
 from threading import Event
@@ -14,7 +13,7 @@ import psycopg
 import pytest
 from fakes.models import Embeddings
 from fastapi.testclient import TestClient
-from fixtures.builder import login, prepare, record, worker_dsn
+from fixtures.builder import document, login, prepare, put, worker_dsn
 from fixtures.intake import decode
 from neo4j import Driver
 from psycopg.rows import dict_row
@@ -45,21 +44,6 @@ def graph() -> Iterator[Driver]:
 def empty_graph(graph: Driver, owner: str) -> None:
     register(owner, graph)
     graph.execute_query("MATCH (n) DETACH DELETE n")
-
-
-def put(root: Path, text: str) -> str:
-    data = text.encode()
-    digest = sha256(data).hexdigest()
-    (root / digest).write_bytes(data)
-    return digest
-
-
-def document(root: Path, number: int, text: str) -> dict[str, Any]:
-    return {
-        **record(number),
-        "source_hash": put(root, text),
-        "units": [{"text": text, "page": 1, "location": "Điều 1", "key": "a", "number": "1"}],
-    }
 
 
 def submit(
@@ -1367,26 +1351,6 @@ def test_verify_descriptor_must_match_job(owner: str, graph: Driver, tmp_path: P
     assert row["state"] == "Failed" and row["report"]["errors"][0]["code"] == "plan_changed"
 
 
-def test_unchecked_release_is_not_approvable(
-    owner: str, graph: Driver, tmp_path: Path, web: TestClient
-) -> None:
-    job = readback(owner, graph, tmp_path, document(tmp_path, 1, "Văn bản thử."))
-    assert worker.verify_release(worker_dsn(owner), tmp_path, decode, job, {"neo4j-green": graph})
-    actor = login(web)
-    with psycopg.connect(owner) as db:
-        db.execute(
-            """UPDATE app.build_jobs SET staging=jsonb_set(staging,
-            '{verification,questions,version,status}', '"unchecked"') WHERE job_id=%s""",
-            (job,),
-        )
-    release = result(owner, job)["release_id"]
-    assert web.post(f"releases/{release}/approve").status_code == 409
-    with psycopg.connect(owner) as db:
-        assert db.execute("SELECT app.approve_release(%s,%s)", (release, actor)).fetchone() == (
-            None,
-        )
-
-
 def test_approval_is_atomic(owner: str, graph: Driver, tmp_path: Path, web: TestClient) -> None:
     job = readback(owner, graph, tmp_path, document(tmp_path, 1, "Hồ sơ."))
     dsn = worker_dsn(owner)
@@ -1400,6 +1364,20 @@ def test_approval_is_atomic(owner: str, graph: Driver, tmp_path: Path, web: Test
     assert web.post(f"releases/{uuid4()}/approve").status_code == 404
     before = web.get(path).json()
     assert before["state"] == "Verified"
+    with psycopg.connect(owner) as db:
+        db.execute(
+            """UPDATE app.build_jobs SET staging=jsonb_set(staging,
+            '{verification,questions,version,status}', '"unchecked"') WHERE job_id=%s""",
+            (job,),
+        )
+    assert web.post(f"releases/{release}/approve").status_code == 409
+    with psycopg.connect(owner) as db:
+        assert db.execute("SELECT app.approve_release(%s,%s)", (release, actor)).fetchone() == (
+            None,
+        )
+        db.execute(
+            "UPDATE app.build_jobs SET staging=%s WHERE job_id=%s", (Jsonb(before["staging"]), job)
+        )
     with psycopg.connect(dsn, autocommit=True) as builder:
         for sql, params in [
             ("UPDATE app.build_jobs SET state='Approved' WHERE job_id=%s", (job,)),

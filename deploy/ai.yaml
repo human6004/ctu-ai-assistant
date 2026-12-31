@@ -44,11 +44,18 @@ services:
     image: ${COMPOSE_PROJECT_NAME}-api
     pull_policy: never
     command: ["python", "-m", "ctu_assistant.worker"]
-    environment: *graph
+    environment:
+      <<: *graph
+      OCR_LANGUAGE: ${OCR_LANGUAGE:-vie}
+      OCR_PSM: ${OCR_PSM:-6}
+      DOCUMENT_LLM_BASE_URL: ${DOCUMENT_LLM_BASE_URL:-}
+      DOCUMENT_LLM_MODEL: ${DOCUMENT_LLM_MODEL:-}
+      DOCUMENT_LLM_ACCESS: ${DOCUMENT_LLM_ACCESS:-}
+      LLM_REASONING_EFFORT: ${DOCUMENT_LLM_REASONING_EFFORT:-}
     depends_on:
       setup: {condition: service_completed_successfully}
     restart: on-failure:3
-    secrets: [blue_auth, green_auth, builder_password, embedding_api_key]
+    secrets: [blue_auth, green_auth, builder_password, embedding_api_key, document_llm_api_key]
     networks: [database, edge]
     volumes: [sources:/var/lib/ctu-files]
   api:
@@ -68,6 +75,8 @@ volumes:
   sources:
 
 secrets:
+  document_llm_api_key:
+    environment: DOCUMENT_LLM_API_KEY
   llm_api_key:
     environment: LLM_API_KEY
   embedding_api_key:

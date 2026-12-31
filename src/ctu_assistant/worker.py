@@ -1,11 +1,16 @@
 """Snapshot registration and the PostgreSQL-backed KG Builder worker."""
 
+import asyncio
 import json
 import logging
+import os
+import subprocess
 import sys
 from contextlib import ExitStack
+from hashlib import sha256
 from pathlib import Path
 from time import sleep
+from typing import Any
 from uuid import UUID, uuid4
 
 import psycopg
@@ -13,8 +18,9 @@ from neo4j import Driver
 from neo4j.exceptions import DriverError, Neo4jError
 from psycopg.conninfo import make_conninfo
 from psycopg.rows import dict_row
+from psycopg.types.json import Jsonb
 
-from ctu_assistant import endpoints, files, registry
+from ctu_assistant import endpoints, files, ingestion, pdf, registry
 from ctu_assistant.builder import plan, verify, writer
 from ctu_assistant.builder.intake import Decoder, Document, validate
 from ctu_assistant.graph.control import graph_driver
@@ -204,6 +210,151 @@ def register(dsn: str, root: Path, data: bytes) -> UUID:
     return snapshot
 
 
+async def normalize(
+    root: Path,
+    blocks: list[dict[str, Any]],
+    release: UUID | None,
+    proposals: list[tuple[int, int, ingestion.Suggestion]],
+    refresh: bool = False,
+) -> None:
+    model = endpoints.Chat("DOCUMENT_LLM")
+    texts = [b["markdown"] for b in blocks]
+    if not model.allowed(release, *texts):
+        raise ValueError("Unapproved model input")
+    profile = [
+        model.url,
+        model.profile,
+        os.getenv("LLM_REASONING_EFFORT"),
+        ingestion.PROMPT,
+        ingestion.schema(),
+    ]
+    start = 0
+    while start < len(blocks):
+        stop = start
+        size = 0
+        while stop < len(blocks) and blocks[stop]["page"] == blocks[start]["page"]:
+            size += len(texts[stop])
+            if size > 6000 and stop > start:
+                break
+            stop += 1
+        batch = [(blocks[i]["id"], texts[i]) for i in range(start, stop)]
+        digest = sha256(json.dumps([profile, batch]).encode()).hexdigest()
+        cache = root / ("suggest-" + digest)
+        proposal = None
+        if not refresh and cache.is_file():
+            try:
+                proposal = ingestion.Suggestion.model_validate_json(cache.read_bytes())
+            except ValueError:
+                pass
+        if proposal is None:
+            proposal = await ingestion.suggest(model, batch)
+            temp = cache.with_suffix(".tmp")
+            temp.write_text(proposal.model_dump_json(), encoding="utf8")
+            temp.replace(cache)
+        proposals.append((start, stop, proposal))
+        start = stop
+
+
+def import_once(dsn: str, root: Path) -> bool:
+    with psycopg.connect(dsn, autocommit=True, row_factory=dict_row) as db:
+        job = db.execute("""UPDATE app.imports SET state='reading',note=NULL
+            WHERE id=(SELECT id FROM app.imports WHERE state='queued'
+            ORDER BY created_at FOR UPDATE SKIP LOCKED LIMIT 1) RETURNING *""").fetchone()
+        if not job:
+            return False
+        key = job["id"]
+        note = None
+        try:
+            supplied = job["supplied"] or {}
+            again = "revision" in supplied
+            stale = not supplied.get("auto", True)
+            positions = None
+            if again:
+                method = "markdown"
+                units = supplied["blocks"]
+            else:
+                data = files.read(root, job["digest"])
+                skip = "content" in supplied or "markdown" in supplied
+                pages, units, scanned = pdf.parse(data, -1 if skip else 0, cache=root)
+                method = "ocr" if scanned else "pdf" if data.startswith(b"%PDF-") else "docx"
+                if "markdown" in supplied:
+                    method = "markdown"
+                    parts = supplied["markdown"].replace("\r\n", "\n").split("<!-- page -->")
+                    if len(parts) != pages:
+                        raise ValueError
+                    units = ingestion.edited_blocks(parts, [])
+                elif not skip:
+                    for i, block in enumerate(units):
+                        block["id"] = i
+                        block["markdown"] = ingestion.literal(block["text"])
+            if "content" in supplied:
+                content = ingestion.Content.model_validate(supplied["content"])
+                if content.units[-1].page > pages:
+                    raise ValueError
+                boxes = supplied["boxes"]
+                method = "external"
+            else:
+                proposals: list[tuple[int, int, ingestion.Suggestion]] = []
+                if not stale and os.getenv("DOCUMENT_LLM_BASE_URL"):
+                    db.execute("UPDATE app.imports SET state='suggesting' WHERE id=%s", (key,))
+                    baseline = db.execute(
+                        "SELECT active_release FROM app.release_baseline"
+                    ).fetchone()
+                    try:
+                        asyncio.run(
+                            normalize(
+                                root,
+                                units,
+                                baseline["active_release"] if baseline else None,
+                                proposals,
+                                again,
+                            )
+                        )
+                    except Exception:  # noqa: BLE001 - retain source blocks and completed pages on model failure
+                        note = "Chưa lấy đủ đề xuất. Kiểm tra thông tin và liên kết thủ công."
+                elif not stale:
+                    note = "AI chưa được cấu hình. Bạn có thể điền thông tin thủ công."
+                numbers = {
+                    r.number
+                    for _, _, part in proposals
+                    for r in part.relations
+                    if r.number and "\x00" not in r.number and len(r.number) <= 500
+                }
+                targets = (
+                    db.execute(
+                        "SELECT * FROM app.import_targets WHERE number=ANY(%s) AND document_id<>%s",
+                        (list(numbers), key),
+                    ).fetchall()
+                    if numbers
+                    else []
+                )
+                content, boxes, check = ingestion.assemble(units, proposals, targets)
+                positions = ingestion.layout(units, boxes, stale)
+                if check and not note:
+                    note = "Có thông tin chưa khớp nguồn. Kiểm tra các mục và liên kết."
+        except (OSError, ValueError, subprocess.SubprocessError):
+            db.execute(
+                """UPDATE app.imports SET state='failed',note=%s WHERE id=%s""",
+                (
+                    "Không đọc được nguồn. Kiểm tra định dạng, số trang, chất lượng ảnh và bộ nhận dạng chữ.",
+                    key,
+                ),
+            )
+            return True
+        db.execute(
+            "SELECT app.finish_import(%s,%s,%s,%s,%s,%s)",
+            (
+                key,
+                Jsonb(boxes),
+                Jsonb(content.model_dump(mode="json")),
+                method,
+                note,
+                Jsonb(positions) if positions else None,
+            ),
+        )
+        return True
+
+
 def serve(dsn: str, root: Path, targets: dict[str, Driver], port: EmbeddingPort) -> None:
     with psycopg.connect(dsn, autocommit=True, row_factory=dict_row) as db:
         lock = db.execute("SELECT pg_try_advisory_lock(708) AS ok").fetchone()
@@ -212,12 +363,14 @@ def serve(dsn: str, root: Path, targets: dict[str, Driver], port: EmbeddingPort)
         db.execute(
             "UPDATE app.build_jobs SET progress='queued' WHERE state='Draft' AND progress='checking'"
         )
+        db.execute("UPDATE app.imports SET state='queued' WHERE state IN ('reading','suggesting')")
         while True:
             run_once(dsn, root, manual)
             job = db.execute("""SELECT job_id,state FROM app.build_jobs
                 WHERE state IN ('Validated','Planned','Writing','Readback') ORDER BY created_at LIMIT 1""").fetchone()
             if not job:
-                sleep(2)
+                if not import_once(dsn, root):
+                    sleep(2)
             elif job["state"] == "Readback":
                 if not verify_release(dsn, root, manual, job["job_id"], targets):
                     sleep(2)

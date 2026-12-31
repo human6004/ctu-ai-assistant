@@ -71,7 +71,7 @@ docker @dc cp proxy:/data/caddy/pki/authorities/local/root.crt .secrets/ctu-loca
 
 File mẫu khóa gửi dữ liệu. Nếu đã xác minh cả hai model chạy trên máy của mình, không chuyển tiếp, đặt `LLM_ACCESS=trusted@http://host.docker.internal:11434/v1` và `EMBEDDING_ACCESS=trusted@http://host.docker.internal:11434/v1` trước khi khởi động. Thay cổng theo máy cho cả URL và quyền. Nếu dùng file cũ, đối chiếu lại các dòng `*_ACCESS` và `LLM_REASONING_EFFORT` với mẫu. Các biến nhà cung cấp và danh sách hash cũ không cấp quyền. Nếu chưa cấp quyền, Agent không gọi LLM và Builder không gửi bản trích.
 
-Kiểm tra `setup` kết thúc mã 0 và worker đang chạy. Đăng nhập [Web](https://localhost:9463) theo README, xác minh CA và hoàn tất đồng ý xử lý dữ liệu. Với PDF có lớp chữ, vào **Quản trị → Quản lý tài liệu** trên máy tính và làm theo [luồng biên tập và phát hành](KNOWLEDGE_GRAPH.md). PostgreSQL và volume `sources` phải được sao lưu cùng nhau để giữ bản gốc và lịch sử.
+Kiểm tra `setup` kết thúc mã 0 và worker đang chạy. Đăng nhập [Web](https://localhost:9463) theo README, xác minh CA và hoàn tất đồng ý xử lý dữ liệu. Để nhập tài liệu, vào **Quản trị → Quản lý tài liệu** trên máy tính và làm theo [luồng biên tập và phát hành](KNOWLEDGE_GRAPH.md). PostgreSQL và volume `sources` phải được sao lưu cùng nhau để giữ bản gốc và lịch sử.
 
 Nếu dùng bản trích mẫu qua CLI, sau khi đối chiếu [nguồn và quyền](KNOWLEDGE_GRAPH.md#hiện-có), đăng ký bản trích từ máy quản trị. Chỉ chạy bước nhập một lần cho mỗi snapshot muốn tạo.
 
@@ -97,7 +97,7 @@ uv run --locked python deploy/release.py activate RELEASE_ID
 
 Khi `Active`, thử “Trích nguyên văn Điều 110 của Bộ luật Lao động 45/2019/QH14” rồi hỏi bằng cách diễn đạt khác trong hội thoại mới. Mở đoạn nguồn, tải lại và đối chiếu lại. Xem các bước tìm bằng `docker @dc logs api | Select-String -SimpleMatch '"tool":'`. Khi cần, dùng `rollback RELEASE_ID` với bản cũ còn nguyên đích và đã kiểm. Dừng bằng `docker @dc down`. Giữ cả volume `sources`, `blue`, `green` và các khóa tương ứng. API không cần Docker socket.
 
-Ở chế độ hai graph luôn bật, API chuẩn bị kế hoạch truy vấn trích nguyên văn trong nền cho bản Active khi khởi động. Neo4j chỉ chạy `EXPLAIN`. Câu đầu vẫn có thể chậm nếu hỏi ngay, mới đổi bản hoặc vừa khởi động lại riêng Neo4j.
+API dùng `EXPLAIN` để chuẩn bị truy vấn nguồn, liên kết và hiệu lực khi khởi động với hai graph, trước khi kích hoạt và khi khôi phục. Bước này không lưu kết quả. Nếu Neo4j khởi động lại riêng, câu đầu vẫn có thể chậm.
 
 ### Đổi model hoặc nơi chạy
 
@@ -112,7 +112,7 @@ Chỉnh bản sao [ai.env.example](../deploy/ai.env.example) trong `.secrets/ai.
 
 - **Môi trường riêng.** Chỉ dùng `trusted@URL` với máy tự vận hành đã kiểm đường xử lý và được phép nhận toàn bộ dữ liệu tương ứng. Builder chỉ gửi văn bản tới đích embedding tin cậy. Được để trống khóa nếu máy chủ nội bộ không yêu cầu. Địa chỉ loopback hoặc `host.docker.internal` cho phép dùng HTTP trong máy, không xác nhận nơi xử lý. Các địa chỉ khác cần HTTPS. Không đặt quyền tin cậy cho proxy chỉ vì proxy ở localhost.
 - **Thử công khai.** Dùng project riêng chỉ chứa câu hỏi tự tạo và nguồn đã cho phép gửi. Đặt `LLM_ACCESS=public-test@URL`, khóa riêng và `AI_PUBLIC_RELEASE` bằng UUID bản đã duyệt. Khai báo từng câu được phép gửi trong `AI_PUBLIC_INPUTS='["Giờ làm việc ban đêm tính từ mấy giờ?"]'`. Kiểm khớp cả câu hỏi và từng câu bổ sung. Mặc định danh sách rỗng sẽ chặn gửi. Giữ embedding trên laptop. Nếu embedding cũng ở chế độ thử công khai, truy vấn gửi tới nó phải thuộc cùng danh sách. Quyền bao gồm câu hỏi hiện tại, bổ sung trong lượt, ngày xét, nhãn nguồn cùng bản, truy vấn do model sinh, kết quả và nhận định cần kiểm. Không chuyển hồ sơ, nội dung hội thoại cũ hoặc bộ nhớ tài khoản. Không nhập dữ liệu riêng vào môi trường này. Hệ thống không tự phân loại thông tin cá nhân trong câu mới.
-- **Bí mật.** Giữ hai dòng `*_API_KEY=` kể cả khi rỗng. Soạn trực tiếp trong file, dùng nháy đơn nếu khóa có ký tự nội suy. Kiểm tra biến shell ghi đè trước khi đổi đích và bỏ khóa cũ. [Compose secrets](https://docs.docker.com/compose/how-tos/use-secrets/) cấp tệp cho dịch vụ cần dùng. Không in môi trường, ghi khóa vào URL, lệnh, log hoặc notebook. Hạn chế quyền đọc thư mục bí mật và Docker.
+- **Bí mật.** Giữ cả ba dòng `*_API_KEY=` kể cả khi rỗng. Soạn trực tiếp trong file, dùng nháy đơn nếu khóa có ký tự nội suy. Kiểm tra biến shell ghi đè trước khi đổi đích và bỏ khóa cũ. [Compose secrets](https://docs.docker.com/compose/how-tos/use-secrets/) cấp tệp cho dịch vụ cần dùng. Không in môi trường, ghi khóa vào URL, lệnh, log hoặc notebook. Hạn chế quyền đọc thư mục bí mật và Docker.
 
 Khi không còn lượt đang chạy, đổi LLM bằng lệnh sau với cùng project, cổng và `$dc` ở trên. Dùng `--force-recreate` để nạp cả thay đổi chỉ có khóa. Không cần build lại.
 
@@ -124,11 +124,21 @@ Nếu đổi embedding, chạy `docker @dc up -d --no-build --force-recreate --w
 
 Thử `GET /models` nếu có, sau đó hỏi một câu tự tạo cần tìm nguồn. Xem log tên tool và kết quả đã kiểm. Model cần `POST /chat/completions`, một lệnh hàm mỗi bước, nhận lại kết quả vai trò `tool` và hỗ trợ `response_format=json_schema` cho verifier. Kiểm tra HTTP 401/403 ở khóa và quyền, 400 ở tham số hoặc schema. Thiếu `tool_calls` hoặc không xác minh được thì báo không khả dụng. Không tự chuyển model hay dùng văn bản tự do thay kết quả kiểm. Tra nguyên văn rõ số hiệu và điều khoản vẫn hoạt động khi nguồn còn đủ.
 
+### Cấu hình nhập tài liệu
+
+Khi nâng cấp, thêm `DOCUMENT_LLM_API_KEY=` vào `.secrets/ai.env` kể cả khi để trống. Xem [mẫu](../deploy/ai.env.example). Dựng lại với `-AI` để cài libvips, Tesseract, dữ liệu tiếng Việt và phông xem Word. `OCR_LANGUAGE=vie`, `OCR_PSM=6` là mặc định. Có thể đổi sang ngôn ngữ đã cài và chế độ phân vùng khác. Cache OCR dùng ảnh trang, ngôn ngữ và chế độ phân vùng. Khi thay trọng số cùng tên cần vô hiệu hóa cache tương ứng.
+
+Worker dùng `DOCUMENT_LLM_BASE_URL`, `DOCUMENT_LLM_MODEL`, `DOCUMENT_LLM_ACCESS`, `DOCUMENT_LLM_API_KEY` và `DOCUMENT_LLM_REASONING_EFFORT` riêng. Để dùng laptop, sao chép URL, tên model, effort và quyền `trusted@URL` của LLM tự vận hành đã kiểm. Để trống URL sẽ tắt đề xuất. Model cần hỗ trợ JSON Schema. Lỗi model vẫn giữ nháp để đối chiếu thủ công. Không tự đổi đích. Với API ngoài chỉ thử nội dung công khai qua `public-test@URL`, khóa, bản đang phục vụ trong `AI_PUBLIC_RELEASE` và từng khối gửi đi trong `AI_PUBLIC_INPUTS`. Embedding vẫn dùng đích nội bộ. Sau khi đổi cấu hình, chờ worker rảnh rồi tạo lại worker bằng `docker @dc up -d --no-build --no-deps --force-recreate --wait worker`.
+
+Khi đổi bộ OCR, thay phần đọc ảnh trong [pdf.py](../src/ctu_assistant/pdf.py) và đổi phiên bản khóa cache. Giữ thứ tự khối, `text`, `page` và `bounds`. Worker tạo Markdown từ chữ gốc, gửi bản đang biên tập theo ID khối và dựng nguyên văn từ nội dung đã bỏ định dạng. Cache đề xuất phụ thuộc nhóm nội dung, endpoint, model, chế độ suy luận, chỉ dẫn và schema.
+
+Xem [cách nhập nhiều tệp, xuất và nhập JSON](KNOWLEDGE_GRAPH.md#từ-tệp-gốc-đến-nội-dung-đã-duyệt). API nhận từng tệp qua `POST /api/v1/knowledge/upload?name=...` với thân nhị phân `application/octet-stream`, trả 202. Xem hàng đợi qua `GET /api/v1/knowledge`. Chỉ thử lại tệp lỗi qua `POST /api/v1/knowledge/imports/{job}/retry`.
+
 ### Colab và GPU riêng
 
 **Phiên terminal thử nghiệm với [Colab managed](https://research.google.com/colaboratory/faq.html?hl=en)**
 
-Chỉ vận hành tương tác trên T4 miễn phí. Không dùng cho Web, mở cổng hay tạo runtime. Cần WSL có `uvx` và `docker.exe`, cùng project Docker `-AI` cô lập ở trên. [Colab CLI](https://github.com/googlecolab/google-colab-cli) gắn vào kernel Jupyter hiện có. Không cần gcloud hoặc Runtime API v1beta.
+Để thử trích xuất qua XGrammar, thêm một chuỗi bắt đầu bằng `/document ` vào danh sách đầu vào công khai, mỗi dòng tiếp theo là một mục. Chọn chuỗi đó ở terminal để nhận đề xuất, tối đa 512 token, không tự lưu hay duyệt. Chỉ vận hành tương tác trên T4 miễn phí. Không dùng cho Web, mở cổng hay tạo runtime. Cần WSL có `uvx` và `docker.exe`, cùng project Docker `-AI` cô lập ở trên. [Colab CLI](https://github.com/googlecolab/google-colab-cli) gắn vào kernel Jupyter hiện có. Không cần gcloud hoặc Runtime API v1beta.
 
 1. Trong `.secrets/ai.env`, đặt `AI_PUBLIC_RELEASE` đúng UUID Active và `AI_PUBLIC_INPUTS` theo mục thử công khai. Chỉ duyệt bản có **toàn bộ nguồn được phép gửi**. Dùng embedding trên laptop với `EMBEDDING_ACCESS=trusted@URL` đã xác minh. Chạy `docker @dc up -d --build --no-deps --force-recreate --wait api` khi hết lượt đang chạy. Lấy tên container bằng `docker @dc ps --format "{{.Name}}" api`.
 2. Trong notebook tin cậy, chọn T4 trống, chạy ô tạm dưới đây. Không lưu kết quả ô vào notebook công khai.

@@ -1,10 +1,10 @@
 """Versioned editorial content. Only the server constructs approved Builder input."""
 
+import base64
 import json
-import re
+import subprocess
 from collections.abc import Iterator
 from contextlib import contextmanager
-from datetime import date
 from hashlib import sha256
 from pathlib import Path
 from typing import Annotated, Any, Literal
@@ -13,16 +13,9 @@ from uuid import UUID, uuid4
 from fastapi import APIRouter, Body, Depends, HTTPException, Request
 from psycopg.rows import DictRow
 from psycopg.types.json import Jsonb
-from pydantic import (
-    BaseModel,
-    ConfigDict,
-    Field,
-    StringConstraints,
-    ValidationError,
-    field_validator,
-)
 
-from ctu_assistant import audit, files, pdf, registry
+from ctu_assistant import audit, files, ingestion, pdf, registry
+from ctu_assistant.ingestion import KINDS, PARTIAL, Content, Input, Package
 
 from . import identity, releases
 from .identity import DB, Bearer, Pool, UserProfile
@@ -30,50 +23,22 @@ from .limits import check_ip
 
 router = APIRouter(prefix="/knowledge", dependencies=[Depends(check_ip)])
 DOC = "/documents/{document_id}"
-type Text = Annotated[
-    str, StringConstraints(strip_whitespace=True, max_length=500, pattern=r"^[^\x00\f]*$")
-]
-
-
-class Input(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
-
-class Section(Input):
-    location: Text
-    page: int = Field(ge=1, le=100, strict=True)
-    text: str = Field(min_length=1, max_length=100000, pattern=r"^[^\x00\f]+$")
-
-
-class Link(Input):
-    source: int = Field(ge=0)
-    label: Literal["Căn cứ", "Dẫn chiếu", "Sửa đổi", "Thay thế", "Ban hành kèm theo"]
-    target: UUID
-
-
-class Content(Input):
-    number: Text = ""
-    title: Text = ""
-    issuer: Text = ""
-    issued: date | None = None
-    effective_from: date | None = None
-    effective_to: date | None = None
-    units: list[Section] = Field(min_length=1, max_length=3000)
-    relations: list[Link] = Field(default_factory=list, max_length=500)
-
-    @field_validator("issued", "effective_from", "effective_to", mode="before")
-    @classmethod
-    def calendar_date(cls, value: object) -> object:
-        if value is not None and (
-            not isinstance(value, str) or not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", value)
-        ):
-            raise ValueError
-        return value
 
 
 class Edit(Input):
     revision: UUID
     content: Content
+
+
+class MarkdownEdit(Input):
+    revision: UUID
+    pages: list[str]
+    analyze: bool = False
+
+
+class Restore(Input):
+    revision: UUID
+    restore: UUID
 
 
 class Approval(Input):
@@ -107,7 +72,9 @@ def document(db: DB, key: UUID, revision: UUID | None = None) -> DictRow:
     row = db.execute(
         """
         SELECT d.id, r.id AS revision,r.sequence,r.content,a.revision IS NOT NULL AS approved,
-               d.boxes FROM app.documents d JOIN app.revisions r ON d.id=r.document_id
+               coalesce(r.layout->'boxes',d.boxes) AS boxes,r.layout,d.method,i.note,i.state
+        FROM app.documents d JOIN app.revisions r ON d.id=r.document_id
+        LEFT JOIN app.imports i ON i.id=d.id
         LEFT JOIN app.approvals a ON a.revision=r.id
         WHERE d.id=%s AND (%s::uuid IS NULL OR r.id=%s)
         ORDER BY r.sequence DESC LIMIT 1""",
@@ -115,6 +82,11 @@ def document(db: DB, key: UUID, revision: UUID | None = None) -> DictRow:
     ).fetchone()
     if not row:
         raise HTTPException(404, "Không tìm thấy phiên bản.")
+    saved = row.pop("layout")
+    row["blocks"] = ingestion.unpack(row["content"], row["boxes"], saved)
+    row["stale"] = bool(saved and saved["stale"])
+    if row["stale"] and row["state"] != "failed":
+        row["note"] = None
     row["history"] = db.execute(
         """
         SELECT r.id AS revision,r.sequence,r.created_at,a.reviewed_at
@@ -125,70 +97,112 @@ def document(db: DB, key: UUID, revision: UUID | None = None) -> DictRow:
     return row
 
 
-def save(
-    db: DB, request: Request, actor: UserProfile, key: UUID, number: int, content: Content
-) -> DictRow:
-    db.execute(
-        """INSERT INTO app.revisions(document_id,sequence,author,content)
-        VALUES (%s,%s,%s,%s)""",
-        (key, number, actor.id, Jsonb(content.model_dump(mode="json"))),
-    )
-    result = document(db, key)
-    audit.record(
-        db,
-        request.state.request_id,
-        actor.id,
-        "upload_document" if number == 1 else "edit_document",
-        "success",
-        target=result["revision"],
-    )
-    return result
-
-
-def extracted_content(units: list[dict[str, Any]]) -> Content:
-    header = units[0]["text"][:2000]
-    number = re.search(r"\bSố\s*:\s*([\w./-]{1,100})", header, re.IGNORECASE)
-    issued = re.search(
-        r"\bngày\s+(\d{1,2})\s+tháng\s+(\d{1,2})\s+năm\s+(\d{4})\b", header, re.IGNORECASE
-    )
-    title = re.search(r"^Về (?:việc )?.{1,490}$", header, re.MULTILINE)
-    content = Content(
-        units=[Section.model_validate(u) for u in units],
-        number=number[1] if number else "",
-        title=title[0] if title else "",
-    )
-    if issued:
-        try:
-            content.issued = date(int(issued[3]), int(issued[2]), int(issued[1]))
-        except ValueError:
-            pass
-    return content
-
-
-@router.post("/upload", operation_id="uploadDocument")
+@router.post("/upload", operation_id="uploadDocument", status_code=202)
 def upload(
     request: Request,
     credentials: Bearer,
-    data: Annotated[bytes, Body(media_type="application/pdf")],
+    data: Annotated[bytes, Body(media_type="application/octet-stream")],
+    name: str = "Tài liệu",
+    auto: bool = True,
+    revision: UUID | None = None,
 ) -> dict[str, Any]:
     with access(request, credentials) as (db, actor, root):
+        supplied = None if auto else Jsonb({"auto": False})
+        package = None
+        if not 0 < len(data) <= 18_000_000 or not 0 < len(name) <= 255 or not name.isprintable():
+            raise HTTPException(422, "Kiểm tra tên và dung lượng tệp.")
+        if data.removeprefix(b"\xef\xbb\xbf").lstrip().startswith(b"{"):
+            try:
+                raw = json.loads(data, object_pairs_hook=files.unique_fields)
+                source: ingestion.Source
+                if "markdown" in raw:
+                    source = ingestion.MarkdownSource.model_validate(raw)
+                    supplied = Jsonb({"markdown": source.markdown, "auto": auto})
+                else:
+                    package = Package.model_validate(raw)
+                    source = package
+                    for link in package.content.relations:
+                        link.confirmed = False
+                        link.replaces_text = False
+                        link.target_revision = None
+                    supplied = Jsonb(package.model_dump(mode="json", exclude={"source", "sha256"}))
+                data = base64.b64decode(source.source, validate=True)
+                if sha256(data).hexdigest() != source.sha256:
+                    raise ValueError
+            except (ValueError, RecursionError) as exc:
+                raise HTTPException(422, "Bản trích không hợp lệ hoặc không khớp tệp gốc.") from exc
+        if len(data) > 10_000_000 or not data.startswith(
+            (b"%PDF-", b"PK", b"\x89PNG", b"\xff\xd8\xff")
+        ):
+            raise HTTPException(422, "Chọn PDF, DOCX, ảnh PNG/JPEG hoặc gói bản trích có tệp gốc.")
         digest = sha256(data).hexdigest()
-        if db.execute("SELECT 1 FROM app.documents WHERE pdf_hash=%s", (digest,)).fetchone():
+        existing = db.execute(
+            "SELECT id FROM app.documents WHERE pdf_hash=%s", (digest,)
+        ).fetchone()
+        if revision:
+            if (
+                not package
+                or not existing
+                or package.model_dump(mode="json")["boxes"]
+                != document(db, existing["id"], revision)["boxes"]
+            ):
+                raise HTTPException(422, "Bản trích phải khớp tệp gốc và vị trí các mục đã lưu.")
+            return revise(
+                db,
+                actor,
+                request,
+                existing["id"],
+                Edit(revision=revision, content=package.content),
+                imported=True,
+            )
+        if existing:
             raise HTTPException(409, "Tệp đã có trong kho. Mở tài liệu để sửa.")
-        units = pdf.parse(data)
-        boxes = [unit.pop("bounds") for unit in units]
-        try:
-            content = extracted_content(units)
-        except ValidationError as exc:
-            raise HTTPException(422, "Bản trích quá dài hoặc chứa ký tự không hỗ trợ.") from exc
-        key = uuid4()
-        inserted = db.execute(
-            "INSERT INTO app.documents VALUES (%s,%s,%s) ON CONFLICT (pdf_hash) DO NOTHING",
-            (key, files.store(root, data), Jsonb(boxes)),
+        row = db.execute(
+            """INSERT INTO app.imports(digest,name,author,supplied) VALUES (%s,%s,%s,%s)
+            ON CONFLICT (digest) DO UPDATE SET state='queued',note=NULL,supplied=excluded.supplied,
+                name=excluded.name,author=excluded.author
+            WHERE app.imports.state='failed' AND app.imports.supplied IS DISTINCT FROM excluded.supplied
+            RETURNING id""",
+            (digest, name, actor.id, supplied),
+        ).fetchone()
+        if not row:
+            raise HTTPException(409, "Tệp đã có trong danh sách.")
+        files.store(root, data)
+        audit.record(
+            db, request.state.request_id, actor.id, "upload_document", "success", target=row["id"]
         )
-        if not inserted.rowcount:
-            raise HTTPException(409, "Tệp đã có trong kho. Mở tài liệu để sửa.")
-        return save(db, request, actor, key, 1, content)
+        return row
+
+
+@router.post("/imports/{job}/retry", operation_id="retryImport")
+def retry(request: Request, credentials: Bearer, job: UUID) -> None:
+    with access(request, credentials) as (db, _, _root):
+        if not db.execute(
+            "UPDATE app.imports SET state='queued',note=NULL WHERE id=%s AND state='failed'", (job,)
+        ).rowcount:
+            raise HTTPException(409, "Tệp này không cần thử lại.")
+
+
+@router.get(DOC + "/export", operation_id="exportDocument")
+def export(request: Request, credentials: Bearer, document_id: UUID, revision: UUID) -> Package:
+    with access(request, credentials) as (db, _, root):
+        doc = document(db, document_id, revision)
+        if doc["stale"]:
+            raise HTTPException(409, "Phân tích lại trước khi xuất bản trích.")
+        row = db.execute(
+            "SELECT pdf_hash FROM app.documents WHERE id=%s", (document_id,)
+        ).fetchone()
+        assert row
+        try:
+            data = files.read(root, row["pdf_hash"])
+        except (ValueError, OSError) as exc:
+            raise HTTPException(503, "Không đối chiếu được tệp gốc.") from exc
+        return Package(
+            content=doc["content"],
+            boxes=doc["boxes"],
+            sha256=row["pdf_hash"],
+            source=base64.b64encode(data).decode(),
+        )
 
 
 @router.get(DOC, operation_id="getDocument")
@@ -207,27 +221,116 @@ def page_image(request: Request, credentials: Bearer, document_id: UUID, page: i
         ).fetchone()
         if not row or page < 1:
             raise HTTPException(404, "Không tìm thấy trang.")
-        return str(pdf.parse(files.read(root, row["pdf_hash"]), page))
+        try:
+            return str(pdf.parse(files.read(root, row["pdf_hash"]), page))
+        except (OSError, ValueError, subprocess.SubprocessError) as exc:
+            raise HTTPException(422, "Không mở được trang gốc.") from exc
+
+
+@router.post("/documents/preview", operation_id="previewMarkdown")
+def preview(
+    request: Request, credentials: Bearer, body: Annotated[str, Body(max_length=400_000)]
+) -> str:
+    with access(request, credentials):
+        return str(ingestion.markdown.render(body))
 
 
 @router.post(DOC, operation_id="editDocument")
-def edit(request: Request, credentials: Bearer, document_id: UUID, body: Edit) -> dict[str, Any]:
+def edit(
+    request: Request, credentials: Bearer, document_id: UUID, body: Edit | MarkdownEdit | Restore
+) -> dict[str, Any]:
     with access(request, credentials) as (db, actor, _):
-        db.execute("SELECT pg_advisory_xact_lock(709)")
-        old = document(db, document_id)
-        if old["revision"] != body.revision:
-            raise HTTPException(409, "Đã có bản sửa mới hơn. Hãy tải lại.")
+        return revise(db, actor, request, document_id, body)
+
+
+def revise(
+    db: DB,
+    actor: UserProfile,
+    request: Request,
+    document_id: UUID,
+    body: Edit | MarkdownEdit | Restore,
+    *,
+    imported: bool = False,
+) -> dict[str, Any]:
+    db.execute("SELECT pg_advisory_xact_lock(709)")
+    old = document(db, document_id)
+    if old["revision"] != body.revision:
+        raise HTTPException(409, "Đã có bản sửa mới hơn. Hãy tải lại.")
+    if old["state"] in ("queued", "reading", "suggesting"):
+        raise HTTPException(409, "Đang phân tích bản này. Vui lòng đợi.")
+    blocks = old["blocks"]
+    boxes = old["boxes"]
+    stale = old["stale"]
+    analyze = isinstance(body, MarkdownEdit) and body.analyze
+    if isinstance(body, MarkdownEdit):
+        try:
+            if len(body.pages) != blocks[-1]["page"]:
+                raise ValueError
+            blocks = ingestion.edited_blocks(body.pages, blocks)
+            content, boxes, _ = ingestion.assemble(blocks, [], [])
+        except ValueError as exc:
+            raise HTTPException(
+                422, "Kiểm tra số trang, đoạn trống, số cột của bảng và độ dài Markdown."
+            ) from exc
+        stale = True
+        if blocks == old["blocks"] and not analyze:
+            return old
+    elif isinstance(body, Restore):
+        restored = document(db, document_id, body.restore)
+        content = Content.model_validate(restored["content"])
+        blocks, boxes, stale = restored["blocks"], restored["boxes"], restored["stale"]
+        for link in content.relations:
+            link.confirmed = False
+    else:
         content = body.content
-        if [u.page for u in content.units] != [u["page"] for u in old["content"]["units"]]:
+        if stale:
+            raise HTTPException(409, "Cần phân tích lại Markdown.")
+        units = old["content"]["units"]
+        if [u.page for u in content.units] != [u["page"] for u in units]:
             raise HTTPException(422, "Không thể thay vị trí nguồn.")
-        if any(not u.location or not u.text.strip() for u in content.units) or any(
-            link.source >= len(content.units) or link.target == document_id
-            for link in content.relations
-        ):
+        if any(link.target == document_id for link in content.relations):
             raise HTTPException(422, "Kiểm tra tên mục, nội dung và văn bản liên quan.")
         if old["content"] == content.model_dump(mode="json"):
             return old
-        return save(db, request, actor, document_id, old["sequence"] + 1, content)
+        if any(u.text != v["text"] for u, v in zip(content.units, units, strict=True)):
+            if not imported:
+                raise HTTPException(422, "Hãy sửa nội dung trong Markdown và phân tích lại.")
+            blocks = ingestion.unpack(content.model_dump(), boxes, None)
+            for link in content.relations:
+                link.confirmed = False
+    sequence = old["sequence"]
+    if not (analyze and old["stale"] and blocks == old["blocks"]):
+        sequence += 1
+        db.execute(
+            """INSERT INTO app.revisions(document_id,sequence,author,content,layout)
+            VALUES (%s,%s,%s,%s,%s)""",
+            (
+                document_id,
+                sequence,
+                actor.id,
+                Jsonb(content.model_dump(mode="json")),
+                Jsonb(ingestion.layout(blocks, boxes, stale)),
+            ),
+        )
+    if analyze:
+        db.execute(
+            """INSERT INTO app.imports(id,digest,name,author,supplied)
+            SELECT d.id,d.pdf_hash,'Tài liệu',%s,jsonb_build_object('revision',r.id,'blocks',%s::jsonb)
+            FROM app.documents d JOIN app.revisions r ON r.document_id=d.id
+            WHERE d.id=%s AND r.sequence=%s
+            ON CONFLICT(id) DO UPDATE SET state='queued',note=NULL,supplied=excluded.supplied,author=excluded.author""",
+            (actor.id, Jsonb(blocks), document_id, sequence),
+        )
+    result = document(db, document_id)
+    audit.record(
+        db,
+        request.state.request_id,
+        actor.id,
+        "edit_document",
+        "success",
+        target=result["revision"],
+    )
+    return result
 
 
 def record(root: Path, key: UUID, content: Content) -> dict[str, Any]:
@@ -239,42 +342,69 @@ def record(root: Path, key: UUID, content: Content) -> dict[str, Any]:
     pages = [bytearray() for _ in range(content.units[-1].page)]
     units = []
     parents: dict[int, str] = {}
+    held = set()
     for i, section in enumerate(content.units):
         page = pages[section.page - 1]
-        item = section.model_dump()
+        item = section.model_dump(exclude={"held"})
         item.update(key=str(i), offset=len(page))
-        page.extend(section.text.encode() + b"\n")
-        for level, name in enumerate(pdf.LABELS):
-            if match := re.fullmatch(name + r"\s+(\S+)", section.location, re.IGNORECASE):
-                parents = {n: k for n, k in parents.items() if n < level}
-                item.update(
-                    kind=pdf.KINDS[level],
-                    number=match[1],
-                    parent=parents.get(max(parents, default=-1)),
-                )
-                parents[level] = str(i)
-                break
+        parts = section.location.rsplit(maxsplit=1)
+        if len(parts) == 2 and (name := parts[0].capitalize()) in KINDS:
+            level = list(KINDS).index(name)
+            if name == "Phụ lục":
+                parents.clear()
+            parents = {n: k for n, k in parents.items() if n < level}
+            item.update(
+                kind=KINDS[name], number=parts[1], parent=parents.get(max(parents, default=-1))
+            )
+            parents[level] = str(i)
+        if section.held or item.get("parent") in held:
+            held.add(str(i))
+        else:
+            page.extend(section.text.encode() + b"\n")
         units.append(item)
     links = []
     for link in content.relations:
-        if link.label == "Sửa đổi":
-            raise HTTPException(
-                422,
-                "Cần đối chiếu phần sửa đổi với điều khoản cũ. Hiện chỉ lưu được bản nháp.",
-            )
+        if str(link.source) in held:
+            continue
+        if link.target == key or not link.confirmed:
+            raise HTTPException(422, "Đối chiếu và xác nhận từng liên kết trước khi duyệt.")
+        if link.label in PARTIAL:
+            if link.target_unit is None or not link.target_revision:
+                raise HTTPException(422, "Chọn điều khoản đã duyệt cần cập nhật.")
+            if link.label != "Bãi bỏ một phần" and link.replaces_text:
+                item = units[link.source]
+                if "amends" in item or any(u.get("parent") == item["key"] for u in units):
+                    raise HTTPException(
+                        422, "Chọn một mục chứa trọn nội dung mới, không có mục con."
+                    )
+                item.pop("parent", None)
+                item["amends"] = {
+                    "document": str(link.target),
+                    "unit": str(link.target_unit),
+                    "effect": "AMEND" if link.label == "Sửa đổi" else "SUPPLEMENT",
+                    "verified": True,
+                }
+                continue
         links.append(
             {
                 "source": str(link.source),
                 "source_label": link.label,
                 "target": str(link.target),
                 "verified": True,
-                "effective_from": start.isoformat() if link.label == "Thay thế" else None,
+                "effective_from": start.isoformat()
+                if link.label in PARTIAL | {"Thay thế", "Bãi bỏ"}
+                else None,
+                "unit": str(link.target_unit) if link.label in PARTIAL else None,
+                "content_verified": link.label in PARTIAL,
             }
         )
+    units = [u for u in units if u["key"] not in held]
+    if not units:
+        raise HTTPException(422, "Cần ít nhất một mục đã đối chiếu.")
     return dict(
-        **content.model_dump(mode="json", exclude={"units", "relations"}),
+        **content.model_dump(mode="json", exclude={"units", "relations", "category"}),
         key=str(key),
-        kind="Document",
+        kind=content.category or "Document",
         method="manual",
         distribution="all",
         approved=True,
@@ -283,6 +413,16 @@ def record(root: Path, key: UUID, content: Content) -> dict[str, Any]:
         relations=links,
         source_hash=files.store(root, b"\f".join(pages)),
     )
+
+
+def affected_unit(target: DictRow, key: str, day: str) -> DictRow | None:
+    if target["effective_from"] >= day or (
+        target.get("effective_to") and target["effective_to"] <= day
+    ):
+        return None
+    if any(u.get("parent") == key for u in target["units"]):
+        return None
+    return next((u for u in target["units"] if u["key"] == key and not u.get("amends")), None)
 
 
 @router.post(DOC + "/approve", operation_id="approveDocument")
@@ -294,7 +434,38 @@ def approve(
         row = document(db, document_id)
         if body.revision != row["revision"] or row["approved"]:
             raise HTTPException(409, "Bản này đã duyệt hoặc đã có thay đổi. Hãy tải lại.")
-        data = record(root, document_id, Content.model_validate(row["content"]))
+        if row["stale"]:
+            raise HTTPException(409, "Markdown đã thay đổi. Phân tích lại trước khi duyệt.")
+        content = Content.model_validate(row["content"])
+        data = record(root, document_id, content)
+        by_key = {u["key"]: u for u in data["units"]}
+        for link in content.relations:
+            if str(link.source) not in by_key:
+                continue
+            target = db.execute(
+                """SELECT r.id,a.record FROM app.revisions r JOIN app.approvals a
+                ON a.revision=r.id WHERE r.document_id=%s ORDER BY sequence DESC LIMIT 1""",
+                (link.target,),
+            ).fetchone()
+            if link.label not in PARTIAL:
+                if not target:
+                    raise HTTPException(409, "Duyệt văn bản đích trước khi xác nhận liên kết.")
+                if (
+                    link.label in ("Bãi bỏ", "Thay thế")
+                    and target["record"]["effective_from"] >= data["effective_from"]
+                ):
+                    raise HTTPException(422, "Văn bản mới phải có hiệu lực sau văn bản cũ.")
+                continue
+            if not target or target["id"] != link.target_revision:
+                raise HTTPException(
+                    409, "Văn bản đích chưa duyệt hoặc đã thay đổi. Hãy đối chiếu lại."
+                )
+            old = affected_unit(target["record"], str(link.target_unit), data["effective_from"])
+            if not old:
+                raise HTTPException(422, "Chọn mục cuối cùng còn hiệu lực, không có mục con.")
+            if link.label != "Bãi bỏ một phần" and link.replaces_text:
+                item = by_key[str(link.source)]
+                item.update(location=old["location"], number=old.get("number"))
         if db.execute(
             """SELECT 1 FROM app.approvals a JOIN app.revisions r ON a.revision=r.id
             WHERE r.document_id<>%s AND lower(a.record->>'number')=lower(%s)
@@ -325,7 +496,12 @@ def library(request: Request, credentials: Bearer) -> dict[str, Any]:
         docs = db.execute("""
             SELECT DISTINCT ON (r.document_id) r.document_id AS id,r.id AS revision,
             r.content->>'title' AS title,r.content->>'number' AS number,r.content->>'issuer' AS issuer,
-            r.sequence,r.created_at,a.reviewed_at,active.revision AS published
+            r.sequence,r.created_at,a.reviewed_at,active.revision AS published,
+            (r.layout->>'stale')::boolean AS stale,
+            r.content->'units' @> '[{"held":true}]'::jsonb AS held,
+            (SELECT name FROM app.imports WHERE id=r.document_id) AS filename,
+            (SELECT ar.id FROM app.revisions ar JOIN app.approvals aa ON aa.revision=ar.id
+                WHERE ar.document_id=r.document_id ORDER BY ar.sequence DESC LIMIT 1) AS accepted
             FROM app.revisions r LEFT JOIN app.approvals a ON r.id=a.revision
             LEFT JOIN (SELECT pr.document_id,s.revision FROM app.snapshot_revisions s
               JOIN app.revisions pr ON pr.id=s.revision JOIN app.build_jobs j USING(snapshot_id)
@@ -340,7 +516,9 @@ def library(request: Request, credentials: Bearer) -> dict[str, Any]:
              JOIN app.revisions r ON r.id=s.revision WHERE s.snapshot_id=j.snapshot_id) AS revisions
             FROM app.build_jobs j LEFT JOIN app.graph_targets t USING(job_id,target)
             ORDER BY j.created_at DESC""").fetchall()
-        return {"documents": docs, "jobs": jobs}
+        imports = db.execute("""SELECT id,name,state,note FROM app.imports
+            WHERE state<>'ready' ORDER BY (state='failed') DESC,created_at""").fetchall()
+        return {"documents": docs, "jobs": jobs, "imports": imports}
 
 
 @router.post("/prepare", status_code=202, operation_id="prepareKnowledge")
@@ -357,8 +535,9 @@ def prepare(request: Request, credentials: Bearer, body: Prepare) -> registry.Bu
                 raise HTTPException(409, "Không tìm thấy bản đã phát hành để dựng lại.")
             snapshot = retired["snapshot_id"]
         else:
+            releases.require_current(db)
             rows = db.execute("""
-                SELECT DISTINCT ON (r.document_id) r.document_id,r.id,a.record
+                SELECT DISTINCT ON (r.document_id) r.document_id,r.id,a.record,r.content->'relations' AS links
                 FROM app.revisions r JOIN app.approvals a ON a.revision=r.id
                 ORDER BY r.document_id,r.sequence DESC""").fetchall()
             if not rows:
@@ -371,14 +550,50 @@ def prepare(request: Request, credentials: Bearer, body: Prepare) -> registry.Bu
                 for saved in json.loads(files.read(root, active["snapshot_hash"])):
                     records.setdefault(saved["key"], saved)
             attachments: dict[str, str] = {}
+            changes = set()
+            latest = {str(row["document_id"]): str(row["id"]) for row in rows}
             for row in rows:
                 doc = row["record"]
+                sources = {u["key"] for u in doc["units"]}
+                for ref in row["links"] or []:
+                    if ref["label"] not in PARTIAL or str(ref["source"]) not in sources:
+                        continue
+                    dest = ref["target"]
+                    key = str(ref["target_unit"])
+                    day = doc["effective_from"]
+                    if ref["target_revision"] != latest.get(dest):
+                        # Recheck only the section that was reviewed, not unrelated edits.
+                        saved = db.execute(
+                            "SELECT record FROM app.approvals WHERE revision=%s",
+                            (ref["target_revision"],),
+                        ).fetchone()
+                        before = affected_unit(saved["record"], key, day) if saved else None
+                        after = affected_unit(records[dest], key, day) if dest in records else None
+                        if (
+                            not before
+                            or not after
+                            or any(
+                                before.get(k) != after.get(k)
+                                for k in ("location", "text", "parent")
+                            )
+                        ):
+                            raise HTTPException(
+                                409,
+                                f"Đối chiếu lại mục bị tác động trong liên kết của {doc['number']}.",
+                            )
+                    if ref.get("replaces_text") and ref["label"] != "Bãi bỏ một phần":
+                        pair = (dest, key, day)
+                        if pair in changes:
+                            raise HTTPException(
+                                409, "Kiểm tra điều khoản đích hoặc sửa đổi trùng ngày."
+                            )
+                        changes.add(pair)
                 for link in doc["relations"]:
                     target = records.get(link["target"])
                     if not target:
                         raise HTTPException(409, "Văn bản được liên kết chưa được duyệt.")
                     if (
-                        link["source_label"] == "Thay thế"
+                        link["source_label"] in ("Thay thế", "Bãi bỏ", "Bãi bỏ một phần")
                         and target["effective_from"] >= doc["effective_from"]
                     ):
                         raise HTTPException(409, "Văn bản thay thế phải có hiệu lực sau bản cũ.")

@@ -269,6 +269,8 @@ def render_exact_text(citations: Sequence[Citation], originals: Mapping[str, str
     parts: list[str] = []
     for item in citations:
         label = f"{item.unit_path} ({item.document.number or item.document.title})"
+        if item.note and item.note.startswith("Căn cứ cập nhật"):
+            label += " · " + item.note
         original = originals.get(item.source.fragment_id)
         if original:
             parts.append(f"Nguyên văn PDF · {label} · Trang {item.source.page}\n{original}")

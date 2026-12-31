@@ -2,20 +2,17 @@ import asyncio
 import json
 from collections.abc import AsyncIterator, Iterator
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import ExitStack
 from pathlib import Path
-from secrets import token_urlsafe
 from threading import Event
 from time import perf_counter, sleep
 from uuid import UUID, uuid4
 
 import psycopg
 import pytest
-from builder.test_staging import document, put
 from fakes.models import Embeddings
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
-from fixtures.builder import login, worker_dsn
+from fixtures.builder import document, graph_stack, login, put, worker_dsn
 from fixtures.intake import decode
 from psycopg.types.json import Jsonb
 from testcontainers.community.neo4j import Neo4jContainer
@@ -25,41 +22,24 @@ from ctu_assistant.ai import public
 from ctu_assistant.ai.runtime import INTRO, Runtime
 
 
-@pytest.mark.parametrize("action", ["activate", "rollback"])
-def test_switch_requires_admin(web: TestClient, action: str) -> None:
-    release = str(uuid4())
-    path = f"releases/{release}/{action}"
-    for role in ("USER", "LEGAL_OFFICER"):
-        actor = login(web, role)
-        denied = web.post(path)
-        assert denied.status_code == 403, denied.text
-        login(web)
-        event = web.get("admin/audit/" + denied.headers["x-request-id"]).json()
-        assert event["actor"] == actor and event["target"] == release
-        assert event["action"] == action + "_release" and event["result"] == "failure"
-    assert web.post(path).status_code == 404
+def test_switch_requires_admin(web: TestClient) -> None:
+    for action in ("activate", "rollback"):
+        release = str(uuid4())
+        path = f"releases/{release}/{action}"
+        for role in ("USER", "LEGAL_OFFICER"):
+            actor = login(web, role)
+            denied = web.post(path)
+            assert denied.status_code == 403, denied.text
+            login(web)
+            event = web.get("admin/audit/" + denied.headers["x-request-id"]).json()
+            assert event["actor"] == actor and event["target"] == release
+            assert event["action"] == action + "_release" and event["result"] == "failure"
+        assert web.post(path).status_code == 404
 
 
 @pytest.fixture(scope="module")
 def targets(owner: str) -> Iterator[dict[str, Neo4jContainer]]:
-    with ExitStack() as stack:
-        env = stack.enter_context(pytest.MonkeyPatch.context())
-        env.setenv("CTU_GRAPH_CONTROL", str(Path("src/ctu_assistant/graph/control.py").resolve()))
-        graphs = {}
-        for color in ("blue", "green"):
-            name = "neo4j-" + color
-            container = Neo4jContainer("neo4j:5.26-community", password="ctu" + token_urlsafe(24))
-            container.with_env("NEO4J_server_memory_heap_max__size", "512m")
-            container.with_env("NEO4J_server_memory_pagecache_size", "128m")
-            stack.enter_context(container)
-            graphs[name] = container
-            env.setenv(f"CTU_{color.upper()}_CONTAINER", container.get_wrapped_container().id)
-            env.setenv(f"CTU_{color.upper()}_PASSWORD", container.password)
-            with container.get_driver() as driver, psycopg.connect(owner) as db:
-                dbid = driver.execute_query("CALL db.info() YIELD id RETURN id").records[0][0]
-                db.execute(
-                    "INSERT INTO app.graph_targets(target,database_id) VALUES (%s,%s)", (name, dbid)
-                )
+    with graph_stack(dual=True, existing=owner) as (_, graphs, _drivers):
         yield graphs
 
 
