@@ -93,3 +93,14 @@
 .kg .kg-edit select {text-overflow:ellipsis}
 .kg-edit .kg-tools select {width:0}
 .kg .kg-fields input {scroll-margin-block:100px}
+
+.kg-next {padding:10px 14px;border-radius:10px;background:var(--blue-soft);color:var(--blue-strong);font-size:var(--text-small)}
+.kg-structure>button {display:block;padding:7px 9px;text-align:left;width:100%;font-size:var(--text-small);border-radius:8px;line-height:1.5}
+.kg-structure>button:is(:hover,[aria-pressed=true]) {color:var(--blue-strong);background:var(--blue-soft)}
+.kg-steps {padding:0;display:flex;gap:5px;list-style:none;color:var(--secondary);font-size:var(--text-small);flex-wrap:wrap}
+.kg-steps li {flex:1;min-width:125px;display:flex;align-items:center;gap:7px;padding:10px 6px;border-top:3px solid var(--line)}
+.kg-steps li span {width:22px;height:22px;border-radius:50%;background:var(--canvas);display:grid;place-items:center;flex:none}
+.kg-steps [data-phase=done] {border-color:#32a382;color:var(--success)}
+.kg-steps [data-phase=now] {border-color:var(--ctu-blue);background:var(--blue-soft);color:var(--blue-strong)}
+.kg-steps [data-phase=failed] {border-color:var(--error);color:var(--error)}
+.kg .kg-job .kg-source {display:inline-flex;margin:0 0 12px}

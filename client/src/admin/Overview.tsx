@@ -13,7 +13,7 @@ export function Overview(account: AccountProps) {
   if (pending) items.push(["#/legal", pending + " tài liệu chờ xử lý"]);
   if (feedback) items.push(["#/feedback", feedback + " phản hồi chưa giải quyết"]);
   if (failed_imports) items.unshift(["#/legal", failed_imports + " tài liệu nhập không thành công"]);
-  if (failed_build) items.unshift(["#/legal", "Lần dựng kho tri thức gần nhất bị lỗi"]);
+  if (failed_build) items.unshift(["#/legal/updates", "Lần dựng kho tri thức gần nhất bị lỗi"]);
   const services = [
     ["Cơ sở dữ liệu", "Đã kết nối", true],
     ["Xử lý tài liệu", worker ? "Đang chạy" : "Chưa kết nối", worker],

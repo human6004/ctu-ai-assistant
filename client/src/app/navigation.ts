@@ -33,7 +33,7 @@ export const NAV_ITEMS: readonly NavItem[] = [
   { id: "history", path: "/history", label: "Lịch sử", group: "user", roles: personal },
   { id: "account", path: "/account", label: "Tài khoản", group: "user", roles: personal },
   { id: "overview", path: "/admin/overview", label: "Tổng quan", group: "admin", roles: ["ADMIN"] },
-  { id: "legal", path: "/legal", label: "Quản lý tài liệu", group: "admin", roles: editors },
+  { id: "legal", path: "/legal", label: "Quản lý tri thức", group: "admin", roles: editors },
   { id: "models", path: "/admin/models", label: "Quản lý AI", group: "admin", roles: ["ADMIN"] },
   { id: "feedback", path: "/feedback", label: "Quản lý phản hồi", group: "admin", roles: editors },
   { id: "admin", path: "/admin", label: "Quản lý tài khoản", group: "admin", roles: ["ADMIN"] },

@@ -51,9 +51,11 @@ def stage(
         docs: dict[int, Document] = {}
         report = validate(root, job["snapshot_hash"], job["version"], decode, documents=docs)
         info: dict[str, object] | None = job["staging"]
+        step = "checking"
         try:
             if report.errors or report.model_dump() != job["report"]:
                 raise plan.BuildError("input_changed")
+            step = "planning"
             graph = plan.build(root, docs)
             if job["version"] == "manual-v1" and (not docs or graph.pending):
                 raise plan.BuildError("missing_or_pending_content")
@@ -68,6 +70,7 @@ def stage(
             if job["staging"] and job["staging"]["plan_hash"] != info["plan_hash"]:
                 raise plan.BuildError("plan_changed", field="manifest")
             registry.update_staging(db, job_id, "Planned", report, info)
+            step = "embedding"
             embedded, reused = writer.embed(db, root, graph, embeddings)
             info.update(embedded=embedded, reused=reused)
             info["vectors_hash"] = plan.digest(
@@ -77,6 +80,7 @@ def stage(
                     if n["label"] == "LegalUnitVersion"
                 }
             )
+            step = "writing"
             target = job["target"]
             destination = registry.writable_database(db, job_id, target)
             driver = targets.get(target)
@@ -103,6 +107,8 @@ def stage(
             report.errors.append(
                 registry.IntakeError(record=exc.record, field=exc.field, code=exc.code)
             )
+        if report.errors:
+            info = {**(info or {}), "failed_step": step}
         registry.update_staging(db, job_id, "Failed" if report.errors else "Readback", report, info)
         return True
 
@@ -147,6 +153,8 @@ def verify_release(
             report.errors.append(
                 registry.IntakeError(record=exc.record, field=exc.field, code=exc.code)
             )
+        if report.errors and info:
+            info["failed_step"] = "verification"
         registry.update_staging(db, job_id, "Failed" if report.errors else "Verified", report, info)
         return True
 

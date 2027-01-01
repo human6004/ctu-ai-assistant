@@ -64,10 +64,10 @@ test.describe("Tài khoản và hồ sơ", () => {
     await page.reload();
     expect((await (await verified).json()).role).toBe("ADMIN");
     await expect(back).toBeVisible();
-    await expect(page.getByRole("link", { name: /Quản lý tài liệu|Quản lý tài khoản/ })).toHaveCount(0);
+    await expect(page.getByRole("link", { name: /Quản lý tri thức|Quản lý tài khoản/ })).toHaveCount(0);
     await expect(page.locator("header")).toContainText("Quản trị viên");
     await back.click();
-    await expect(page.getByRole("link", { name: /Quản lý tài liệu|Quản lý tài khoản/ })).toHaveCount(2);
+    await expect(page.getByRole("link", { name: /Quản lý tri thức|Quản lý tài khoản/ })).toHaveCount(2);
     await expect(search).toBeVisible();
   });
 

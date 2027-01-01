@@ -1,0 +1,51 @@
+.kg-nav,.kg-switch,.kg-numbers,.kg-zoom,.kg-back,.kg-pager button,.kg-near,.kg-source {display:flex;align-items:center;gap:8px}
+.kg-nav {border-bottom:1px solid var(--line);gap:24px;flex-wrap:wrap}
+.kg-nav a {display:flex;gap:8px;align-items:center;color:var(--secondary);padding:10px 3px 13px;border-bottom:3px solid transparent;font-weight:500}
+.kg-nav a[aria-current] {color:var(--blue-strong);border-color:var(--ctu-blue)}
+.kg-nav em {font:inherit;background:var(--blue-soft);color:var(--blue-strong);padding:0 7px;border-radius:8px}
+.kg-switch {background:var(--canvas);border:1px solid var(--line);border-radius:11px;padding:4px;gap:2px}
+.kg-switch a {padding:8px 15px;color:var(--secondary);border-radius:8px;font-weight:500}
+.kg-switch a[aria-current] {color:var(--blue-strong);background:white;box-shadow:0 1px 4px #15345e22}
+.kg-numbers {gap:10px 26px;min-height:42px;flex-wrap:wrap;color:var(--secondary);margin:8px 0;font-size:var(--text-small)}
+.kg-numbers b {font-size:19px;color:var(--heading);margin-right:4px}
+.kg-filters {gap:8px;margin:12px 0}
+.kg-filters select,.kg-hits select {text-overflow:ellipsis}
+.kg-view .kg-filters select {max-width:clamp(130px,17vw,222px)}
+.kg .kg-filters input[type=search] {min-width:170px}
+.kg-hits select {flex:1;min-width:0}
+.kg-view .kg-hits select {border:0;background:var(--canvas);padding:8px}
+.kg-body {align-items:start;display:grid;grid-template-columns:minmax(0,1fr) minmax(235px,26%);gap:16px;margin-top:14px}
+.kg-canvas {border:1px solid var(--line);border-radius:14px;position:relative;background:radial-gradient(#d4e0ef .85px,transparent 1px) 0 0/17px 17px,#f8fbff;overflow:hidden}
+.kg .kg-canvas .kg-diagram {display:block;width:100%;height:auto;min-height:360px;cursor:grab;touch-action:none;user-select:none}
+.kg-diagram:active {cursor:grabbing}
+.kg-diagram text {font:600 14px "Be Vietnam Pro",sans-serif;fill:#133e70;text-anchor:middle}
+.kg-diagram rect {stroke:#8eb6e7;stroke-width:1.4;fill:#eaf3ff}
+.kg-diagram [data-label^=Source] rect {fill:#fef5e6;stroke:#eab679}
+.kg-diagram [data-label=LegalUnitVersion] rect {fill:#fff1f4;stroke:#db89a2}
+.kg-diagram [data-label=LegalUnit] rect {fill:#e7f8f4;stroke:#6abeb1}
+.kg-diagram [data-label=Organization] rect,.kg-diagram [data-label=LegalEffect] rect {fill:#f2eeff;stroke:#ad98e0}
+.kg-diagram [data-node] {cursor:pointer}
+.kg-diagram [data-node]:is(:hover,:focus-visible) rect {stroke:#165fb6;stroke-width:3}
+.kg-diagram [data-node="0"] rect {fill:#1559ad;stroke:#104b98}
+.kg-diagram .kg-type {font-size:12px;font-weight:400}
+.kg-diagram [data-node="0"] text {fill:white}
+.kg-diagram .kg-verb {pointer-events:none;paint-order:stroke;stroke:#f8fbff;stroke-width:6px;font-size:12px;font-weight:500;fill:#425c78}
+.kg-scope {margin-bottom:8px;font-size:var(--text-small);color:var(--secondary)}
+.kg-view .kg-tabs {margin:0 auto 0 0}
+.kg-canvas>small {position:absolute;bottom:4px;left:12px;font-size:12px;pointer-events:none}
+.kg-zoom {position:absolute;right:10px;top:10px;gap:1px;border:1px solid var(--line);border-radius:9px;background:white;z-index:1}
+.kg-zoom button {display:grid;padding:7px;color:var(--blue-strong)}
+.kg-back,.kg-pager button {padding:7px 0;color:var(--blue-strong)}
+.kg-pager button:disabled {opacity:.45}
+.kg-pager,.kg-inspect,.kg-hits select,.kg-filters select,.kg-filters input {font-size:var(--text-small)}
+.kg-inspect {max-height:clamp(385px,36vw,560px);overflow:auto;padding:0 12px 8px 0;overflow-wrap:anywhere;line-height:1.55}
+.kg-inspect h4,.kg-source {margin:12px 0 6px}
+.kg-inspect small {margin:4px 0;color:var(--secondary)}
+.kg-near {text-align:left;line-height:1.4;width:100%;padding:8px 4px;border-top:1px solid var(--divider);color:var(--blue-strong)}
+.kg-near small {margin:2px 0}
+.kg-near:hover,.kg-zoom button:hover {background:var(--blue-soft)}
+.kg-mapping {margin-top:14px}
+.kg-mapping dt {font-weight:600}
+.kg-mapping dd {margin:3px 0 12px}
+.kg pre {max-height:340px;overflow:auto;background:var(--canvas);padding:14px;white-space:pre-wrap;overflow-wrap:anywhere}
+@media(max-width:1060px){.kg-body{grid-template-columns:1fr}.kg-inspect{max-height:none}.kg-filters{justify-content:flex-start}}
