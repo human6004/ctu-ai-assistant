@@ -33,7 +33,7 @@ import { Audit } from "../admin/Audit";
 import { Accounts } from "../admin/Accounts";
 import { MemorySettings } from "../account/MemorySettings";
 import { Models } from "../admin/Models";
-import { ChatMain, sourceLabel, ChatRecents, useChat } from "../chat/Chat";
+import { ChatMain, ChatRecents, useChat } from "../chat/Chat";
 import { ExportHistory, HistoryPage } from "../chat/HistoryPage";
 import { Knowledge } from "../legal/Knowledge";
 import { FeedbackPage } from "../chat/FeedbackPage";
@@ -534,7 +534,7 @@ export function AppShell(props: AccountProps & { channel?: AppChannel }) {
         >
           <X />
         </button>
-        {showAccount && <Account {...accountProps} />}
+        {showAccount && <Account {...accountProps} onProfile={() => { closeModal(); navigate("/account"); }} />}
       </dialog>
 
       <div
@@ -577,11 +577,6 @@ export function AppShell(props: AccountProps & { channel?: AppChannel }) {
           </div>
 
           <div className="shell-header-actions">
-            {isChat && (
-              <span className="source shell-source-desktop">
-                {sourceLabel(chatController)}
-              </span>
-            )}
             <button
               type="button"
               ref={headerAccountRef}

@@ -11,7 +11,7 @@ export type AccountProps = {
   onExit: (notice: string, success?: boolean) => void;
 };
 
-export function Account({ user, onChange, onExit }: AccountProps) {
+export function Account({ user, onChange, onExit, onProfile }: AccountProps & { onProfile?: () => void }) {
   const [pending, setPending] = useState(false);
   const [error, setError] = useState("");
   const [editing, setEditing] = useState(false);
@@ -79,14 +79,17 @@ export function Account({ user, onChange, onExit }: AccountProps) {
         </button>
       </> : <>
         <h2>Hồ sơ cá nhân</h2>
-        <dl>
+        {onProfile ? <>
+          <p className="intro">{user.email} · {roles[user.role]}</p>
+          <button type="button" className="primary" onClick={onProfile}>Quản lý tài khoản</button>
+        </> : <dl>
           {user.full_name && <><dt>Họ và tên</dt><dd>{user.full_name}</dd></>}
           <dt>Email</dt><dd>{user.email}</dd>
           <dt>Vai trò</dt><dd>{roles[user.role]}</dd>
           <dt>Đã đồng ý xử lý dữ liệu</dt>
           <dd>{new Date(user.terms_accepted_at).toLocaleString("vi-VN")}</dd>
-        </dl>
-        <button className="primary" disabled={pending}
+        </dl>}
+        <button className={onProfile ? "secondary" : "primary"} disabled={pending}
           onClick={() => { setError(""); setEditing(true); }}>
           <KeyRound /> Đổi mật khẩu
         </button>

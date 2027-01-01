@@ -33,9 +33,15 @@ def test_review_is_scoped_and_never_exposes_chat(owner: str) -> None:
         for reason in ("citation", "inaccurate", "system", "other"):
             assert web.post(path, json=body | {"reason": reason}).status_code == 204
         assert web.get("feedback").status_code == 403
+        messages = f"conversations/{cid}/messages"
+        rows = web.get(messages).json()
+        assert rows[-1]["feedback_status"] == "new"
+        assert all(not line.get("feedback_status") for line in rows[:-1])
+        assert note not in str(rows)
         stored = db.execute("SELECT note FROM app.feedback WHERE run_id=%s", (run,)).fetchall()
         assert len(stored) == 4 and all(note.encode() not in row[0] for row in stored)
         builder.login(web, "ADMIN")
+        assert web.get(messages).status_code == 404
         assert web.post(path, json=body).status_code == 404
         reports = {r["reason"]: r["feedback_id"] for r in web.get("feedback").json()}
         assert set(reports) == {"citation", "inaccurate", "system", "other"}
@@ -65,6 +71,14 @@ def test_review_is_scoped_and_never_exposes_chat(owner: str) -> None:
         ).fetchone() == (2,)
         assert note not in str(db.execute("SELECT * FROM app.audit_log").fetchall())
         builder.login(web, "USER")
+        assert web.get(messages).json()[-1]["feedback_status"] == "new"
+        builder.login(web, "ADMIN")
+        assert (
+            web.patch(f"feedback/{reports['other']}", json={"status": "resolved"}).status_code
+            == 204
+        )
+        builder.login(web, "USER")
+        assert web.get(messages).json()[-1]["feedback_status"] == "resolved"
         assert web.get(detail).status_code == 403
         assert web.patch(detail, json={"status": "new"}).status_code == 403
 

@@ -25,7 +25,9 @@ Cài Docker Desktop, bật Linux containers qua WSL 2 và đợi Docker sẵn s�
 powershell -NoProfile -ExecutionPolicy Bypass -File .\deploy\start.ps1
 ```
 
-1. Mở [https://localhost:8443](https://localhost:8443) bằng đúng tên `localhost`. Caddy dùng chứng chỉ nội bộ. Nếu trình duyệt cảnh báo, [kiểm tra CA của môi trường](docs/OPERATIONS.md#khởi-động-và-nâng-cấp).
+Để chạy đầy đủ với Ollama cục bộ, worker, OCR và hai Neo4j, dùng `pwsh -File .\deploy\start.ps1 -Ollama`. Xem [thiết lập model và quyền gửi dữ liệu lần đầu](docs/OPERATIONS.md#khởi-động-và-nâng-cấp). Thêm `-Android` để mở APK đã cài trên giả lập, thêm `-NoBuild` khi dùng lại image đã dựng. Các lần chạy dùng chung project `ctu-ai-assistant`.
+
+1. Mở địa chỉ script in ra, mặc định [https://localhost:8443](https://localhost:8443), bằng đúng tên `localhost`. Caddy dùng chứng chỉ nội bộ. Nếu trình duyệt cảnh báo, [kiểm tra CA của môi trường](docs/OPERATIONS.md#khởi-động-và-nâng-cấp).
 2. Lần đầu, đăng nhập bằng `admin@example.org` và mật khẩu ngẫu nhiên trong `.secrets/admin_password`. Có thể đặt `$env:ADMIN_EMAIL` trước lần cài đầu. Đồng ý xử lý dữ liệu, đổi mật khẩu trong **Tài khoản** rồi đăng nhập lại.
 3. Vào **Hỏi đáp**, gõ câu hỏi và nhấn Enter. Dùng Shift + Enter để xuống dòng. Thử ba câu dưới đây trên bản cài mới.
 
@@ -39,10 +41,10 @@ Chọn **Dừng** để hủy lượt. Đóng tab vẫn để máy chủ xử l�
 
 ADMIN vào **Quản trị** để cấp tài khoản `USER` hoặc `LEGAL_OFFICER` và mở **Nhật ký hoạt động** để tra thao tác. Chuyển sang giao diện USER vẫn giữ quyền API của tài khoản hiện tại.
 
-Dừng bằng lệnh sau để giữ các volume. Khi chạy lại, dùng cùng thư mục `.secrets/` và cùng project Compose. Script không đặt lại mật khẩu ADMIN đã đổi.
+Để dừng mọi dịch vụ, kể cả AI, dùng lệnh sau với project mặc định. Giữ nguyên volume. Khi chạy lại, dùng cùng thư mục `.secrets/` và cùng project Compose. Script không đặt lại mật khẩu ADMIN đã đổi.
 
 ```powershell
-docker compose -f deploy/compose.yaml down
+docker compose -p ctu-ai-assistant -f deploy/compose.yaml -f deploy/ai.yaml stop
 ```
 
 ## Phát triển

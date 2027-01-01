@@ -43,7 +43,7 @@ function AccountList({ items, change }: {
           {account.full_name && <small>{account.email}</small>}
           <small>{[roles[account.role], account.unit?.name, account.position].filter(Boolean).join(" · ")}</small>
         </div>
-        <span className="state-badge">{status(account.locked)}</span>
+        <span className="state-badge" data-locked={account.locked}>{status(account.locked)}</span>
         {account.role !== "ADMIN" && <div className="action-row">
           <button type="button" className="btn-secondary" onClick={() => change({ account, action: "assignment" })}>{actionLabels.assignment}</button>
           <button type="button" className="btn-secondary" onClick={() => change({ account, action: "role" })}>{actionLabels.role}</button>

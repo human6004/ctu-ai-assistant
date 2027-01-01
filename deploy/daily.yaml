@@ -1,0 +1,7 @@
+volumes:
+  pgdata: {external: true, name: "${COMPOSE_PROJECT_NAME}_daily_pgdata"}
+  blue: {external: true, name: "${COMPOSE_PROJECT_NAME}_daily_blue"}
+  green: {external: true, name: "${COMPOSE_PROJECT_NAME}_daily_green"}
+  certs: {external: true, name: "${COMPOSE_PROJECT_NAME}_daily_certs"}
+  sources: {external: true, name: "${COMPOSE_PROJECT_NAME}_daily_sources"}
+  deletions: {external: true, name: "${COMPOSE_PROJECT_NAME}_daily_deletions"}

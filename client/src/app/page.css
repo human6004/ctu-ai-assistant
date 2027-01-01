@@ -221,3 +221,11 @@ dd + dt { margin-top: var(--space-4); }
 .server-choice { overflow-wrap: anywhere; }
 .panel:has(form[aria-busy="true"]) .server-choice { display: none; }
 .panel .backend-url-settings { display: block; }
+
+@media (max-width: 520px) {
+  .page[data-channel="mobile"] { padding-block: max(16px, var(--safe-top)) max(16px, var(--safe-bottom)); }
+  .page .hero { margin-block: 14px; }
+  .page .hero p { display: none; }
+  .page .intro { margin-bottom: 16px; }
+  .page .help { margin-top: 12px; padding-top: 12px; }
+}

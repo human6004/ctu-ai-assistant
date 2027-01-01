@@ -15,7 +15,6 @@ from .limits import check_ip
 
 router = APIRouter(dependencies=[Depends(check_ip)])
 Reason = Literal["inaccurate", "citation", "system", "other"]
-Status = Literal["new", "processing", "resolved"]
 VISIBLE = "(%s OR reason IN ('inaccurate','citation'))"
 PAGE = 50
 
@@ -28,13 +27,13 @@ class NewFeedback(BaseModel):
 
 class FeedbackUpdate(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    status: Status
+    status: conversations.FeedbackStatus
 
 
 class FeedbackSummary(BaseModel):
     feedback_id: UUID
     reason: Reason
-    status: Status
+    status: conversations.FeedbackStatus
     created_at: datetime
     updated_at: datetime
 

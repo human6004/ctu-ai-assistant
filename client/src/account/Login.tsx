@@ -51,7 +51,7 @@ export function Login({ onLogin, message }: {
     <form onSubmit={submit} aria-busy={pending}>
       <h2>Đăng nhập</h2>
       <p className="intro">{isMobileClient
-        ? "Điện thoại chỉ hỗ trợ tài khoản Người dùng. Vui lòng dùng máy tính để đăng nhập với vai trò khác."
+        ? "Điện thoại chỉ hỗ trợ tài khoản Người dùng."
         : "Sử dụng tài khoản được cấp để tiếp tục."}</p>
       {message && !error && !pending && (
         <p className="notice" role={message.success ? "status" : "alert"}>{message.text}</p>

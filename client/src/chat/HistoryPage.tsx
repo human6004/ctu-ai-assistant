@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { Download, MessageCircle, Pencil, PencilLine, Search, Trash2 } from "lucide-react";
+import { Download, Ellipsis, MessageCircle, Pencil, PencilLine, Search, Trash2 } from "lucide-react";
 import { StateView } from "../app/StateView";
 import {
   conversations, exportConversations, maxConversationTitle, maxHistoryQuery, type Conversation,
@@ -28,9 +28,9 @@ export function ExportHistory({ sessionId, id }: { sessionId: string; id?: strin
   }
 
   return <>
-    <button className={id ? "icon" : "btn-secondary"} aria-label={label} title={label}
+    <button className={id ? undefined : "btn-secondary"} aria-label={label} title={label}
       type="button" disabled={busy} onClick={download}>
-      <Download />{!id && (busy ? "Đang tải…" : label)}
+      <Download />{busy ? "Đang tải…" : label}
     </button>
     {error && <p role="alert">{error}</p>}
   </>;
@@ -88,7 +88,7 @@ export function HistoryPage({ controller, onChat }: { controller: ChatController
 
   return (
     <div className="shell-page">
-      <div className="shell-stack">
+      <div className="shell-stack history-page">
         <div className="page-tools">
           <h2>Hội thoại của tôi</h2>
           <button className="btn-primary" disabled={busy || (!!listError && !list.length)} onClick={() => { onChat(); startNew(); }}>
@@ -144,31 +144,41 @@ export function HistoryPage({ controller, onChat }: { controller: ChatController
                     <button className="result-link"
                       onClick={() => { onChat(); void open(item); }}>
                       <MessageCircle />
-                      <span>{titleOf(item)}
+                      <span><span className="history-title">{titleOf(item)}</span>
                         {item.updated_at && <time dateTime={item.updated_at}>{new Date(item.updated_at).toLocaleString("vi-VN", {
                           dateStyle: "short", timeStyle: "short",
                         })}</time>}
                       </span>
                     </button>
-                    <button type="button" className="icon" aria-label="Đổi tên hội thoại" title="Đổi tên hội thoại"
-                      disabled={busy || loading} onClick={() => {
-                        setName(titleOf(item));
-                        setError(undefined);
-                        setEditing(item.conversation_id);
-                      }}><Pencil /></button>
-                    <ExportHistory sessionId={sessionId} id={item.conversation_id} />
-                    <button type="button" className="icon" aria-label="Xóa hội thoại" title="Xóa hội thoại"
-                      disabled={busy || loading} onClick={() => {
-                        setError(undefined);
-                        setEditing(undefined);
-                        setDeleting(item);
-                      }}><Trash2 /></button>
+                    <details className="history-options" name="conversation-actions"
+                      onKeyDown={e => {
+                        if (e.key === "Escape") {
+                          e.currentTarget.open = false;
+                          e.currentTarget.querySelector("summary")?.focus();
+                        }
+                      }}>
+                      <summary className="icon" aria-label={`Tùy chọn hội thoại · ${titleOf(item)}`}><Ellipsis /></summary>
+                      <div>
+                        <button type="button" aria-label="Đổi tên hội thoại"
+                          disabled={busy || loading} onClick={() => {
+                            setName(titleOf(item));
+                            setError(undefined);
+                            setEditing(item.conversation_id);
+                          }}><Pencil />Đổi tên</button>
+                        <ExportHistory sessionId={sessionId} id={item.conversation_id} />
+                        <button type="button" className="danger" aria-label="Xóa hội thoại"
+                          disabled={busy || loading} onClick={() => {
+                            setError(undefined);
+                            setEditing(undefined);
+                            setDeleting(item);
+                          }}><Trash2 />Xóa</button>
+                      </div>
+                    </details>
                   </>}
                 </li>
               ))}
             </ul>
           )}
-          {!!list.length && <ExportHistory sessionId={sessionId} />}
         </section>
         {deleting && <dialog ref={confirmation} className="preview-dialog" aria-label="Xóa hội thoại"
           onCancel={event => { event.preventDefault(); if (!busy) setDeleting(undefined); }}>

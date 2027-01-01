@@ -2,7 +2,7 @@
 
 ## Khởi động và nâng cấp
 
-Làm theo [hướng dẫn chạy Web](../README.md#chạy-web-trên-windows) từ gốc repo. [Script khởi động](../deploy/start.ps1) tạo các bí mật còn thiếu và gọi Compose. Compose chỉ công bố cổng HTTPS của [Caddy](../deploy/Caddyfile) trên `127.0.0.1` với tên `localhost`. Script không cài CA vào Windows. Để đối chiếu chứng chỉ, xuất riêng chứng chỉ gốc công khai của project đang chạy.
+Làm theo [hướng dẫn chạy Web](../README.md#chạy-web-trên-windows) từ gốc repo. [Script khởi động](../deploy/start.ps1) tạo bí mật cho bản cài mới và gọi Compose. Khi đã có dữ liệu, script dừng nếu thiếu tệp khóa tương ứng. Hãy khôi phục đúng bộ khóa trước khi chạy lại. Compose chỉ công bố cổng HTTPS của [Caddy](../deploy/Caddyfile) trên `127.0.0.1` với tên `localhost`. Script không cài CA vào Windows. Để đối chiếu chứng chỉ, xuất riêng chứng chỉ gốc công khai của project đang chạy.
 
 ```powershell
 docker compose -f deploy/compose.yaml cp proxy:/data/caddy/pki/authorities/local/root.crt .secrets/ctu-local.crt
@@ -10,6 +10,8 @@ docker compose -f deploy/compose.yaml cp proxy:/data/caddy/pki/authorities/local
 
 Chỉ tin cậy CA sau khi xác minh đúng môi trường. Không chia sẻ khóa riêng. Khi nâng cấp, sao lưu trước rồi chạy lại `deploy/start.ps1` với đúng project, volume và thư mục bí mật. Các worktree dùng cùng tên project mặc định `ctu-ai-assistant`. Muốn cài độc lập, đặt riêng tên project, cổng và thư mục bí mật trước lần chạy đầu.
 
+- Dùng `pwsh -File .\deploy\start.ps1 -Ollama` cho Ollama cục bộ trên cổng 11434 hoặc `-AI` khi tự quản lý máy chủ model. Có thể thêm `-NoBuild` nếu image đúng phiên bản đã có sẵn. Đã có `.secrets/ai.env` hoặc volume Neo4j thì script tự bật AI. Đặt `CTU_PORT` trong `ai.env` để giữ cổng HTTPS riêng, biến trong PowerShell có ưu tiên cao hơn.
+- Nếu có bộ volume đã chuyển mang tiền tố `<project>_daily_`, script tự ghép [daily.yaml](../deploy/daily.yaml) và chỉ dùng đúng sáu volume ngoài Compose. Không đổi tên hay xóa volume cũ. Dùng cùng bộ tệp Compose và `--env-file` khi thao tác thủ công.
 - Giữ `pg_password` và `api_password` khớp cơ sở dữ liệu. `admin_password` chỉ dùng khi tạo ADMIN đầu tiên. Không đưa `.secrets/` vào Git.
 - Khi nâng cấp, setup áp dụng migration 017–019. Với `-AI`, lưu riêng `model_key` để giải mã cấu hình model trong PostgreSQL. Mất `message_key` làm mất khả năng giải mã dữ liệu cũ, gồm tin nhắn và checkpoint. Mất `session_key` làm mất khả năng đọc trạng thái Web đã mã hóa. Không để script tạo khóa khác cho một kho dữ liệu cũ.
 - Giữ cả ba volume `pgdata`, `deletions` và `certs`. Khi dừng, không dùng `--volumes` vì tùy chọn này xóa cả dữ liệu của project. Nếu khởi động lỗi, xem `docker compose -f deploy/compose.yaml ps -a` và kiểm tra `setup` trước API. `setup` phải kết thúc thành công.
@@ -40,7 +42,7 @@ Chỉ tin cậy CA sau khi xác minh đúng môi trường. Không chia sẻ kh�
 
 ### Chạy trên laptop
 
-Cần Docker Desktop chạy Linux containers, [Ollama](https://docs.ollama.com/faq), PowerShell và `uv` cho tiện ích phát hành. Dùng một worktree riêng cho mỗi bộ bí mật và volume. Nhánh AI giữ hai Neo4j chạy đồng thời. Đảm bảo đủ RAM, dung lượng và kiểm tra cổng trống. Để dùng CPU, chạy Ollama trên máy không có GPU hoặc đặt `CUDA_VISIBLE_DEVICES=-1` trước khi khởi động Ollama trên máy NVIDIA.
+Cần Docker Desktop chạy Linux containers, [Ollama](https://docs.ollama.com/faq), PowerShell và `uv` cho tiện ích phát hành. Giữ một thư mục chạy ổn định cùng bộ bí mật và volume. Nhánh AI giữ hai Neo4j chạy đồng thời. Đảm bảo đủ RAM, dung lượng và kiểm tra cổng trống. Để dùng CPU, chạy Ollama trên máy không có GPU hoặc đặt `CUDA_VISIBLE_DEVICES=-1` trước khi khởi động Ollama trên máy NVIDIA.
 
 Nếu chưa có server Ollama riêng, mở một cửa sổ PowerShell và chạy như sau. Nếu đã có server, dùng cổng của nó và đảm bảo chỉ dùng model cục bộ, tắt cloud. Không công bố Ollama ra mạng.
 
@@ -56,14 +58,13 @@ Trong cửa sổ khác, từ gốc repo, giữ cùng các biến và `$dc` cho m
 ```powershell
 ollama pull qwen3.5:4b
 ollama pull qwen3-embedding:0.6b
-$env:COMPOSE_PROJECT_NAME='ctu-c2-lab'
-$env:CTU_PORT='9463'
 New-Item -ItemType Directory -Force -Path .secrets | Out-Null
 if (-not (Test-Path -LiteralPath .secrets/ai.env)) {
     Copy-Item -LiteralPath deploy/ai.env.example -Destination .secrets/ai.env
 }
 # Dừng ở đây để duyệt đích theo hướng dẫn bên dưới trước khi chạy lần đầu.
 $dc=@('compose','-f','deploy/compose.yaml','-f','deploy/ai.yaml','--env-file','.secrets/ai.env')
+if (docker volume ls -q --filter name=^ctu-ai-assistant_daily_pgdata$) { $dc += @('-f','deploy/daily.yaml') }
 & .\deploy\start.ps1 -AI
 docker @dc ps -a
 docker @dc cp proxy:/data/caddy/pki/authorities/local/root.crt .secrets/ctu-local.crt
@@ -71,7 +72,7 @@ docker @dc cp proxy:/data/caddy/pki/authorities/local/root.crt .secrets/ctu-loca
 
 File mẫu khóa gửi dữ liệu. Nếu đã xác minh cả hai model chạy trên máy của mình, không chuyển tiếp, đặt `LLM_ACCESS=trusted@http://host.docker.internal:11434/v1` và `EMBEDDING_ACCESS=trusted@http://host.docker.internal:11434/v1` trước khi khởi động. Thay cổng theo máy cho cả URL và quyền. Nếu dùng file cũ, đối chiếu lại các dòng `*_ACCESS` và `LLM_REASONING_EFFORT` với mẫu. Các biến nhà cung cấp và danh sách hash cũ không cấp quyền. Nếu chưa cấp quyền, Agent không gọi LLM và Builder không gửi bản trích.
 
-Kiểm tra `setup` kết thúc mã 0 và worker đang chạy. Đăng nhập [Web](https://localhost:9463) theo README, xác minh CA và hoàn tất đồng ý xử lý dữ liệu. Để nhập tài liệu, vào **Quản trị → Quản lý tài liệu** trên máy tính và làm theo [luồng biên tập và phát hành](KNOWLEDGE_GRAPH.md). PostgreSQL và volume `sources` phải được sao lưu cùng nhau để giữ bản gốc và lịch sử.
+Kiểm tra `setup` kết thúc mã 0 và worker đang chạy. Đăng nhập Web theo URL script in ra, xác minh CA và hoàn tất đồng ý xử lý dữ liệu. Để nhập tài liệu, vào **Quản trị → Quản lý tài liệu** trên máy tính và làm theo [luồng biên tập và phát hành](KNOWLEDGE_GRAPH.md). PostgreSQL và volume `sources` phải được sao lưu cùng nhau để giữ bản gốc và lịch sử.
 
 Nếu dùng bản trích mẫu qua CLI, sau khi đối chiếu [nguồn và quyền](KNOWLEDGE_GRAPH.md#hiện-có), đăng ký bản trích từ máy quản trị. Chỉ chạy bước nhập một lần cho mỗi snapshot muốn tạo.
 
@@ -225,5 +226,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\deploy\test-web.ps1 -Produ
 ### Android
 
 Trên Windows, dùng thư mục build có đường dẫn không dấu nếu Gradle từ chối đường dẫn Unicode. Sau khi sinh SDK, chuẩn bị JDK và Android SDK theo [môi trường đã thử](../.scratch/ctu-ai-assistant-mvp/evidence/30/build.md). Chạy `npm --prefix client run android:sync`, vào `client/android` rồi chạy `.\gradlew.bat :app:assembleDebug`. Bản debug ở `app/build/outputs/apk/debug/app-debug.apk` tính từ thư mục đó.
+
+Khi dùng CA nội bộ, trước khi build debug hãy chép chứng chỉ gốc công khai đã xác minh vào `client/android/app/src/dev/res/raw/ctu_debug_ca.pem`. Cài APK bằng `adb -e install -r app/build/outputs/apk/debug/app-debug.apk` từ `client/android` với một giả lập đang chạy. Từ gốc repo, chạy `pwsh -File .\deploy\start.ps1 -Ollama -Android -NoBuild`. Script tìm SDK theo `ANDROID_HOME` hoặc thư mục Android SDK mặc định trên Windows, mở AVD duy nhất nếu cần, nối cổng HTTPS và mở ứng dụng. Dùng `-Avd TEN_AVD` để chọn khi có nhiều AVD đã cài.
 
 Nhập địa chỉ HTTPS của máy chủ không kèm đường dẫn. `localhost` trên Android là chính thiết bị. Khi thử qua USB hoặc giả lập cần chuyển tiếp cổng và cấu hình CA đúng cho bản debug. Giữ xác minh TLS. [Kết quả trên giả lập](../.scratch/ctu-ai-assistant-mvp/evidence/30/README.md) ghi rõ phạm vi đã kiểm.

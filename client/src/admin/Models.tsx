@@ -53,6 +53,7 @@ function Editor({ account, item, chat, save }: {
   }
 
   return <form className="admin-flow" autoComplete="off" onSubmit={submit} inert={pending} aria-busy={pending}
+    onInvalid={e => { if (e.target instanceof HTMLElement) e.target.closest("details.model-options")?.setAttribute("open", ""); }}
     onChange={() => { setChecked(false); setError(undefined); }}>
     {scope === "document" && chat?.base_url && <label>
       <input type="checkbox" checked={copy} onChange={e => setCopy(e.target.checked)} /> Sao chép cấu hình và khóa hiện tại của chatbot
@@ -60,9 +61,10 @@ function Editor({ account, item, chat, save }: {
     </label>}
     {scope === "ocr" ? <div className="admin-grid">
       <label>Ngôn ngữ Tesseract<input name="language" className="control" required defaultValue={item.language} placeholder="vie hoặc vie+eng" /></label>
+      <details><summary>Nâng cao</summary>
       <label>Phân vùng trang (PSM)<select name="psm" className="control" defaultValue={item.psm}>
         {[1, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13].map(psm => <option key={psm}>{psm}</option>)}
-      </select></label>
+      </select></label></details>
     </div> : !copy && <>
       <div className="admin-grid">
         <label>Base URL<select className="control" required value={url} onChange={e => { setUrl(e.target.value); setClearKey(false); }}>
@@ -71,24 +73,26 @@ function Editor({ account, item, chat, save }: {
           {Object.keys(allowed).map(value => <option key={value}>{value}</option>)}
         </select></label>
         <label>Model ID<input className="control" name="model" defaultValue={item.model_id} maxLength={256} required /></label>
+      </div>
+      <details className="model-options"><summary>Nâng cao</summary>
+      <div className="admin-grid">
         {scope === "embedding" ?
           <label>Số chiều · Chuẩn hóa L2<input type="number" name="dimension" className="control" min={1} max={4096} defaultValue={item.dimension ?? ""} required /></label> :
           <label>Mức suy luận<input className="control" name="effort" maxLength={32} defaultValue={item.effort} placeholder="Để trống nếu không hỗ trợ" /></label>}
-      </div>
-      <div className="admin-grid">
         <label>API Key<input key={url} type="password" name="key" autoComplete="new-password" className="control"
           disabled={clearKey} maxLength={4096} required={!unchanged && item.has_key && !clearKey}
           placeholder={unchanged && item.has_key ? "Để trống để giữ khóa hiện tại" : "Nhập khóa nếu máy chủ yêu cầu"} /></label>
         {item.has_key && <label className="action-row">
           <input type="checkbox" checked={clearKey} onChange={e => setClearKey(e.target.checked)} /> Không dùng khóa
         </label>}
-      </div>
+      </div></details>
       {!Object.keys(allowed).length && <p role="alert">Chưa có đích được cấp quyền. Kiểm tra cấu hình quyền gửi dữ liệu trên máy chủ.</p>}
     </>}
     {scope === "embedding" && <small>Đổi model hoặc số chiều cần dựng, duyệt và áp dụng lại bản tri thức. Dùng ID mới nếu đổi trọng số.</small>}
     {publicTest && <small>Chế độ thử công khai chỉ kiểm tra danh mục model. Quyền gửi dữ liệu vẫn giới hạn theo bản phát hành và danh sách đã duyệt.</small>}
     {error && <p role="alert">{error.message}</p>}
-    {checked && <p role="status">{publicTest ? "Đã tìm thấy model trong danh mục." : "Kiểm tra thành công."}</p>}
+    {checked ? <p role="status" className="probe-ok">{publicTest ? "Đã tìm thấy model trong danh mục." : "Kiểm tra thành công."}</p>
+      : !pending && !error && <small>Chưa kiểm tra các thông số này trong lần mở hiện tại.</small>}
     <div className="action-row">
       <button className="btn-secondary" disabled={pending}>{pending ? "Đang kiểm tra…" : scope === "ocr" ? "Kiểm tra Tesseract" : "Kiểm tra kết nối"}</button>
       <button className="btn-primary" value="apply" disabled={pending || !checked}>Áp dụng</button>
@@ -113,9 +117,8 @@ export function Models(account: AccountProps) {
           <h3>{titles[item.scope]}</h3>
           <span className="state-badge">{item.ready ? "Đã cấu hình" : item.base_url ? "Chưa đủ quyền hoặc thông số" : "Chưa cấu hình"}</span>
         </div>
-        {item.scope === "ocr" ? <small>Ngôn ngữ {item.language} · PSM {item.psm}</small> :
-          item.base_url && <small>{item.model_id} · {item.base_url} · {item.has_key ? "Đã có khóa" : "Không dùng khóa"}
-            {item.effort && " · Mức suy luận " + item.effort}{item.dimension && " · " + item.dimension + " chiều"}</small>}
+        {item.scope === "ocr" ? <small>Ngôn ngữ {item.language}</small> :
+          item.base_url && <small>{item.model_id} · {item.base_url} · {item.has_key ? "Đã có khóa" : "Không dùng khóa"}</small>}
         {item.scope === "embedding" && active && (active.model_id !== item.model_id || active.dimension !== item.dimension || active.normalization !== "l2") &&
           <p role="alert">Bản đang phục vụ dùng {active.model_id} ({active.dimension} chiều, {active.normalization}). Tìm kiếm vector tạm ngừng đến khi cấu hình khớp.</p>}
         <details>

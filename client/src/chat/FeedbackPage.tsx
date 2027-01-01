@@ -3,12 +3,11 @@ import { ArrowLeft, RefreshCw } from "lucide-react";
 import { StateView } from "../app/StateView";
 import { formatDate } from "../app/date";
 import {
-  getFeedback, listFeedback, reviewFeedback, type FeedbackDetail, type FeedbackSummary,
+  getFeedback, listFeedback, reviewFeedback, statuses, type FeedbackDetail, type FeedbackSummary,
 } from "../transport/feedback";
 import { CitationCards } from "./AnswerParts";
 import { reasons } from "./FeedbackDialog";
 
-const statuses = { new: "Mới", processing: "Đang xử lý", resolved: "Đã xử lý" };
 type Status = FeedbackSummary["status"];
 
 export function FeedbackPage({ sessionId }: { sessionId: string }) {
@@ -107,7 +106,7 @@ export function FeedbackPage({ sessionId }: { sessionId: string }) {
                 <time dateTime={item.created_at}>{new Date(item.created_at).toLocaleString("vi-VN")}</time>
               </span>
             </button>
-            <span className="state-badge">{statuses[item.status]}</span>
+            <span className="state-badge" data-status={item.status}>{statuses[item.status]}</span>
           </li>)}
         </ul>}
         {pending && <StateView kind="loading" title="Đang tải phản hồi…" />}

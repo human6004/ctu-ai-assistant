@@ -9,17 +9,16 @@ export function Overview(account: AccountProps) {
   const { value, state } = useAccountData(account, readOverview, generation);
   if (!value) return <div className="shell-page">{state}</div>;
   const { users, documents, questions, pending, feedback, worker, active, model, failed_imports, failed_build } = value;
-  const items = [
-    ["#/legal", pending + " tài liệu chờ xử lý"],
-    ["#/feedback", feedback + " phản hồi chưa giải quyết"],
-  ];
+  const items: string[][] = [];
+  if (pending) items.push(["#/legal", pending + " tài liệu chờ xử lý"]);
+  if (feedback) items.push(["#/feedback", feedback + " phản hồi chưa giải quyết"]);
   if (failed_imports) items.unshift(["#/legal", failed_imports + " tài liệu nhập không thành công"]);
   if (failed_build) items.unshift(["#/legal", "Lần dựng kho tri thức gần nhất bị lỗi"]);
   const services = [
     ["Cơ sở dữ liệu", "Đã kết nối", true],
     ["Xử lý tài liệu", worker ? "Đang chạy" : "Chưa kết nối", worker],
     ["Kho tri thức", active ? "Đã phát hành" : "Chưa có bản phát hành", active],
-    ["Mô hình hỏi đáp", model || "Chưa cấu hình", !!model],
+    ["Cấu hình hỏi đáp", model || "Chưa cấu hình", !!model],
   ] as const;
   return <div className="shell-page admin overview">
     <div className="admin-flow">
@@ -36,6 +35,7 @@ export function Overview(account: AccountProps) {
       <div className="admin-grid">
         <section className="shell-card">
           <h3>Cần xử lý</h3>
+          {!items.length && <p>Không còn việc đang chờ.</p>}
           {items.map(([href, label]) => <a key={label} href={href}>{label}<ArrowUpRight /></a>)}
         </section>
         <section className="shell-card">

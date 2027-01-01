@@ -2,8 +2,8 @@
 .kg-tools,.kg-row,.kg .kg-check {display:flex;align-items:center;gap:12px}
 .kg a {text-decoration:none;color:var(--blue-strong)}
 .kg-tools a {display:inline-flex;align-items:center;gap:8px}
-.kg-job {padding:14px 20px}
-.kg-job summary {overflow-wrap:anywhere}
+.kg .kg-job {padding:9px 20px}
+.kg-job summary {overflow-wrap:anywhere;line-height:1.6}
 .kg-job[open] > summary {margin-bottom:12px}
 .kg-edit details > .kg-link {margin:12px 0}
 .kg .btn-primary:disabled,.kg .btn-secondary:disabled {opacity:.66;cursor:not-allowed}
@@ -17,12 +17,12 @@
 .kg-upload {position:relative;overflow:hidden}
 .kg-upload input {position:absolute;inset:0;opacity:0;cursor:pointer}
 .kg-upload:focus-within {outline:3px solid var(--ctu-blue);outline-offset:3px}
-.kg-search {margin:24px 0 16px}
+.kg-search {margin:16px 0 10px}
 .kg input:not([type=checkbox]),.kg select,.kg textarea {font:inherit;color:var(--ink);background:white;border:1px solid var(--line);border-radius:9px;padding:10px;max-width:100%;min-width:0}
 .kg-edit label input:not([type=checkbox]),.kg textarea {width:100%;justify-self:stretch}
 .kg textarea {resize:vertical;line-height:1.65}
 .kg input[type=search],.kg-row span,.kg-edit .kg-tools select {flex:1;min-width:0;overflow-wrap:anywhere}
-.kg-row {border-top:1px solid var(--divider);padding:16px 6px;line-height:1.5}
+.kg-row {border-top:1px solid var(--divider);padding:10px 6px;line-height:1.5}
 .kg-row:hover {background:var(--canvas)}
 .kg-row b {font-size:var(--text-small);font-weight:500;border-radius:8px;padding:6px 9px;background:var(--blue-soft)}
 .kg-columns {display:grid;grid-template-columns:1fr 1fr;gap:18px;align-items:start}
@@ -35,7 +35,7 @@
 .kg-paper svg {position:absolute;inset:0;width:100%;height:100%;pointer-events:none}
 .kg-paper rect {stroke:var(--ctu-blue);fill:#f4b63633;stroke-width:.25}
 .kg-edit fieldset,.kg-edit label,.kg-link,.kg-fields {display:grid;gap:12px;min-width:0}
-.kg-edit fieldset {border:0;padding:0;margin:16px 0 0;gap:18px}
+.kg-edit fieldset {border:0;padding:0;margin:12px 0 0;gap:12px}
 .kg-edit label {font-size:var(--text-small);gap:6px;line-height:1.55}
 .kg-fields,.kg-link {grid-template-columns:repeat(2,minmax(0,1fr))}
 .kg-link > :is(p,small,label,select[aria-label="Văn bản đích"]),.kg-fields label:nth-child(4) {grid-column:1/-1}
@@ -54,7 +54,7 @@
 .kg-tabs button[aria-pressed=true] {background:var(--blue-soft);color:var(--blue-strong)}
 .kg-tabs button:disabled {opacity:.55;cursor:not-allowed}
 .kg .kg-markdown,.kg-preview {height:clamp(285px,48vh,650px);padding:16px;line-height:1.7;overflow:auto;font-size:15px}
-.kg .kg-markdown {display:block;resize:vertical}
+.kg .kg-markdown {display:block;resize:vertical;line-height:1.5}
 .kg-preview,.kg-quote {overflow-wrap:anywhere}
 .kg-preview :first-child {margin-top:0}
 .kg-preview :is(h1,h2,h3) {font-size:1.16em;line-height:1.5;margin-bottom:8px}
@@ -69,7 +69,6 @@
 .kg-preview p {margin:0 0 8px;white-space:pre-wrap}
 .kg .kg-fields label:nth-child(3) {grid-column:1/-1}
 .kg .kg-fields label:nth-child(1),.kg .kg-fields label:nth-child(2) {grid-column:span 1}
-.kg .kg-markdown {line-height:1.5}
 .kg-edit > .kg-tools button {padding-inline:12px}
 @media(max-width:1300px) {
   .kg-columns {gap:12px}
@@ -83,3 +82,14 @@
   .kg-page {position:static}
   .kg-scroll {max-height:42vh}
 }
+
+.kg .kg-fields input[aria-invalid=true] {border-color:var(--warning-ink);background:var(--warning-soft)}
+.kg-warning button {color:inherit;text-decoration:underline;padding:4px 8px}
+.kg-job > summary span {display:inline-block;font-size:var(--text-small);margin-left:12px;color:var(--secondary)}
+.kg-job > p {margin-block:8px}
+.kg-row b[data-state="Đã phát hành"] {background:#e7f7ee;color:var(--success)}
+.kg-row b[data-state="Cần kiểm tra"],.kg-row b[data-state="Còn mục tạm giữ"] {background:var(--warning-soft);color:var(--warning-ink)}
+.kg .kg-row small {margin:2px 0}
+.kg .kg-edit select {text-overflow:ellipsis}
+.kg-edit .kg-tools select {width:0}
+.kg .kg-fields input {scroll-margin-block:100px}

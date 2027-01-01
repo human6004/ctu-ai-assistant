@@ -74,11 +74,12 @@ type SourceProps = { sessionId: string; runId?: string; feedbackId?: string };
 
 function SourceExcerpt({ sessionId, runId, feedbackId, item }: SourceProps & { item: Citation }) {
   const [status, setStatus] = useState<"closed" | "loading" | "open" | "failed">("closed");
+  const [zoom, setZoom] = useState(false);
   const [image, setImage] = useState<string | null>(null);
   const [documentPath, setDocumentPath] = useState<string>();
   async function openSource() {
     if (!runId && !feedbackId) return;
-    if (status === "open") { setStatus("closed"); return; }
+    if (status === "open") { setStatus("closed"); setZoom(false); return; }
     setStatus("loading");
     try {
       if (feedbackId) {
@@ -100,7 +101,11 @@ function SourceExcerpt({ sessionId, runId, feedbackId, item }: SourceProps & { i
       {status === "open" && image === "" && <p role="alert">Chưa mở được hình ảnh bản gốc. Hãy thử lại.</p>}
       {status === "open" && image && <figure className="source-image">
         <figcaption>Bản gốc · Trang {item.source.page}</figcaption>
-        <img src={"data:image/png;base64," + image} alt={"Đoạn gốc tại " + item.unit_path} />
+        <button type="button" aria-pressed={zoom} onClick={() => setZoom(!zoom)}>
+          {zoom ? "Vừa trang" : "Phóng to"}
+        </button>
+        <div className="source-scroll"><img className={zoom ? "zoom" : ""} src={"data:image/png;base64," + image}
+          alt={"Đoạn gốc tại " + item.unit_path} onLoad={e => e.currentTarget.closest("figure")?.scrollIntoView({block:"nearest"})} /></div>
       </figure>}
       <strong>Bản trích đã duyệt · Trang {item.source.page}</strong>
       <blockquote className="citation-quote">{item.quote}</blockquote>
@@ -126,14 +131,14 @@ export function CitationCards({
 }) {
   if (!citations.length) return null;
   return (
-    <section className="citations-block" aria-label="Căn cứ trích dẫn">
-      <div className="citations-heading">
+    <details className="citations-block" open={!!feedbackId}>
+      <summary className="citations-heading">
         <BookOpen aria-hidden="true" />
         <span>
-          Căn cứ ({citations.length})
+          {citations.length === 1 ? [citations[0].unit_path, citations[0].document.number || citations[0].document.title].join(" · ") : `Căn cứ (${citations.length})`}
           {asOf ? ` · Ngày xét ${formatDate(asOf)}` : ""}
         </span>
-      </div>
+      </summary>
       <ul className="citations-list">
         {citations.map((item, index) => {
           const docLabel = item.document.number || item.document.title;
@@ -143,10 +148,10 @@ export function CitationCards({
           return (
             <li className="citation-card" key={`${item.claim_id}-${item.version.version_id}-${index}`}>
               <div className="citation-card-head">
-                <strong>{item.unit_path} · {docLabel}</strong>
+                {citations.length > 1 && <strong>{item.unit_path} · {docLabel}</strong>}
                 <span className="citation-period">{validity}</span>
               </div>
-              <div className="citation-doc-title">{item.document.title}</div>
+              {item.document.number && <div className="citation-doc-title">{item.document.title}</div>}
               <div className="citation-issuer">{item.document.issuer}</div>
               <SourceExcerpt key={`${feedbackId ?? runId}-${item.source.fragment_id}`} sessionId={sessionId} runId={runId} feedbackId={feedbackId} item={item} />
               {item.note && <div className="citation-note">{item.note}</div>}
@@ -155,6 +160,6 @@ export function CitationCards({
           );
         })}
       </ul>
-    </section>
+    </details>
   );
 }
