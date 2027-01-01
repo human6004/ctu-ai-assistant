@@ -43,7 +43,7 @@
 
 .admin .admin-grid > .action-row { align-self: end; }
 .admin .result-list { margin: 0; }
-.admin .preview-content > * + * { margin-top: var(--space-3); }
+.admin .preview-content { gap: var(--space-3); }
 .admin .preview-dialog button:disabled { cursor: not-allowed; background: var(--secondary); opacity: 1; }
 .admin .control::placeholder { color: var(--secondary); }
 .admin .admin-neutral { color: var(--secondary); }
@@ -80,3 +80,18 @@
   vertical-align: middle;
 }
 .admin input[type="checkbox"]:focus-visible { outline: var(--focus-outline); }
+
+.admin .shell-card { padding: 18px 20px; border-radius: 16px; }
+.admin .admin-flow > section > details > summary { padding-block: 6px; color: var(--blue-strong); }
+.admin .model-options .admin-grid { margin-top: 12px; }
+.admin .probe-ok, .admin [data-locked=false] { color: var(--success); }
+.admin [data-locked=true] { color: var(--error); background: var(--error-soft); }
+.admin .result-list li { padding-block: 10px; }
+.admin .admin-accounts .btn-secondary { min-height: 40px; }
+.admin .admin-accounts li:hover, .admin-event:hover { background: var(--canvas); }
+.overview strong { font-size: 2rem; color: var(--blue-strong); }
+.overview .shell-card h3 svg { color: var(--ctu-blue); }
+.overview a, .admin-event summary { min-height: 42px; }
+.admin-event summary { line-height: 1.55; }
+.admin .preview-dialog label { margin-top: 0; }
+.admin .preview-dialog label:has(:required)::before { content: "Bắt buộc" / ""; float: right; color: var(--secondary); font-size: var(--text-xs); }

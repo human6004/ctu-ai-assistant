@@ -116,7 +116,11 @@ class Outcome(BaseModel):
     policy_version: str | None = None
 
 
+FeedbackStatus = Literal["new", "processing", "resolved"]
+
+
 class Message(Content, Outcome):
+    feedback_status: FeedbackStatus | None = Field(default=None, exclude_if=lambda v: v is None)
     needs_review: bool = False
     release_changed: bool = False
     release_activated_at: datetime | None = None
@@ -700,6 +704,10 @@ def read_messages(
 ) -> dict[UUID, list[Message]]:
     rows = db.execute(
         """SELECT latest.*,
+                  CASE WHEN latest.role='assistant' AND latest.message_kind='answer' THEN
+                      (SELECT f.status FROM app.feedback f WHERE f.run_id=latest.run_id
+                       ORDER BY f.created_at DESC, f.feedback_id DESC LIMIT 1)
+                  END AS feedback_status,
                   role='assistant' AND coalesce(j.staging @> '{"needs_review":true}', false)
                       AS needs_review,
                   role='assistant' AND coalesce(latest.release_id <> s.active_release, false)

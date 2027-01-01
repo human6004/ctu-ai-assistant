@@ -140,7 +140,7 @@ export function Audit(account: AccountProps) {
             <option value="">Tất cả</option>
             {Object.entries(actions).map(([key, label]) => <option key={key} value={key}>{label}</option>)}
           </select></label>
-          <label>Đối tượng<input className="control" name="target" list="targets" placeholder="Mã hoặc loại đối tượng"
+          <label>Đối tượng<input className="control" name="target" list="targets" placeholder="Mã hoặc loại đối tượng" title="Chọn loại đối tượng hoặc nhập mã đầy đủ"
             pattern={[uuid, ...Object.keys(targets)].join("|")} maxLength={36} /></label>
           <datalist id="targets">
             {Object.entries(targets).map(([key, label]) => <option key={key} value={key}>{label}</option>)}
@@ -150,7 +150,7 @@ export function Audit(account: AccountProps) {
           </select></label>
           <label>Từ ngày<input type="date" className="control" name="start" max="9999-12-31" /></label>
           <label>Đến ngày<input type="date" className="control" name="end" max="9999-12-31" /></label>
-          <label>Mã yêu cầu<input className="control" name="request_id" placeholder="Không bắt buộc" pattern={uuid} maxLength={36} /></label>
+          <label>Mã yêu cầu<input className="control" name="request_id" placeholder="Dán mã từ thông báo lỗi" pattern={uuid} maxLength={36} /></label>
           <div className="action-row">
             <button className="btn-primary">Tra cứu</button>
             <button type="reset" className="btn-secondary">Bỏ lọc</button>

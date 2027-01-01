@@ -17,9 +17,10 @@ type FeedbackProps = {
   answer: string;
   citations?: Citation[];
   onClose: () => void;
+  onSent: () => void;
 };
 
-export function FeedbackDialog({ sessionId, runId, question, answer, citations, onClose }: FeedbackProps) {
+export function FeedbackDialog({ sessionId, runId, question, answer, citations, onClose, onSent }: FeedbackProps) {
   const ref = useRef<HTMLDialogElement>(null);
   const [pending, setPending] = useState(false);
   const [sent, setSent] = useState(false);
@@ -45,6 +46,7 @@ export function FeedbackDialog({ sessionId, runId, question, answer, citations, 
         reason: data.get("reason") as NewFeedback["reason"], note: String(data.get("note")).trim(),
       });
       setSent(true);
+      onSent();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Chưa gửi được phản hồi.");
     } finally {

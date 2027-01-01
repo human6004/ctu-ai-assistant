@@ -3,6 +3,7 @@ import { NewFeedbackSchema } from "./generated/schemas.gen";
 import { authorized, authorizedChat } from "./session";
 
 export type { FeedbackDetail, FeedbackSummary, NewFeedback } from "./generated";
+export const statuses = { new: "Mới", processing: "Đang xử lý", resolved: "Đã xử lý" };
 export const maxNote = NewFeedbackSchema.properties.note.maxLength;
 
 export function submitFeedback(sessionId: string, run_id: string, body: api.NewFeedback) {

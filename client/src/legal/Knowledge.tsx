@@ -6,6 +6,14 @@ import "./knowledge.css";
 
 const when = (time: string) => new Date(time).toLocaleString("vi-VN");
 const fields = { category: "Loại văn bản", number: "Số hiệu", issuer: "Cơ quan ban hành", title: "Tên văn bản", issued: "Ngày ban hành", effective_from: "Hiệu lực từ", effective_to: "Hết hiệu lực" };
+const fieldKeys = Object.keys(fields) as (keyof typeof fields)[];
+const required = fieldKeys.filter(k => k !== "effective_to" && k !== "category");
+
+function unitLabel(u: Content["units"][number], i: number) {
+  const excerpt = u.text.replace(/\s+/g, " ").trim();
+  return `${i + 1}. ${u.location} · tr. ${u.page}${u.held ? " · Tạm giữ" : ""} — ${excerpt.slice(0, 52)}${excerpt.length > 52 ? "…" : ""}`;
+}
+
 const states = { Draft: "Đang kiểm tra", Validated: "Đang chuẩn bị", Planned: "Đang chuẩn bị", Writing: "Đang cập nhật", Readback: "Đang đối chiếu", Verified: "Chờ xác nhận", Approved: "Chờ áp dụng", Active: "Đang sử dụng", Retired: "Bản trước", Failed: "Không thể chuẩn bị" };
 const working = (j: Job) => ["Draft", "Validated", "Planned", "Writing", "Readback"].includes(j.state);
 const docPath = (id: string) => "#/legal/documents/" + id;
@@ -58,7 +66,7 @@ function TargetUnit({ api, link, revision, modify }: {
   return <>
     <label>Điều khoản bị tác động<select value={link.target_unit ?? ""} onChange={e => modify({target_unit:e.target.value==="" ? null : Number(e.target.value),target_revision:revision})}>
       <option value="">Chọn mục trong bản đã duyệt</option>
-      {target.content.units.map((u,n) => <option key={n} value={n} disabled={!!u.held}>{n+1}. {u.location} · tr. {u.page}{u.held?" · Tạm giữ":""}</option>)}
+      {target.content.units.map((u,n) => <option key={n} value={n} disabled={!!u.held}>{unitLabel(u,n)}</option>)}
     </select></label>
     {selected && <><p>{selected.text}</p>
       {link.label!=="Bãi bỏ một phần" && <label className="kg-check"><input type="checkbox" checked={!!link.replaces_text} onChange={e=>modify({replaces_text:e.target.checked})}/>Mục nguồn ghi đầy đủ nội dung mới. Nếu bỏ chọn, giữ hai căn cứ riêng và không tự ghép.</label>}
@@ -86,11 +94,12 @@ export function Knowledge({ sid, path, admin }: {sid: string; path: string; admi
   const [cursor,setCursor] = useState(0);
   const [zoom, setZoom] = useState(false);
   const [checked, setChecked] = useState(false);
-  const [comparison, setComparison] = useState<{revision: string; before: Content; after: Content}>();
+  const [comparison, setComparison] = useState<{base: string; revision: string; before: Content; after: Content}>();
   const [filter, setFilter] = useState("");
   const unit = draft?.units[index];
   const page = unit?.page;
   const jobs = library?.jobs ?? [];
+  const active = jobs.find(j => j.state === "Active");
   const pending = jobs.some(working);
   const imports=library?.imports ?? [];
   const polling=!id && (pending || imports.some(f=>f.state!=="failed"));
@@ -173,7 +182,7 @@ export function Knowledge({ sid, path, admin }: {sid: string; path: string; admi
   function changes(before: Content, after: Content) {
     const links = (c: Content) => c.relations?.map(l => [c.units[l.source].location, l.label, l.target_unit!=null ? "Mục "+(l.target_unit+1) : "", l.replaces_text ? "Thay nội dung" : "",
       docs.find(d => d.id === l.target)?.number].join(" · ")).join(", ");
-    const pairs = (Object.keys(fields) as (keyof typeof fields)[]).map(k => [fields[k],before[k],after[k]]);
+    const pairs = fieldKeys.map(k => [fields[k],before[k],after[k]]);
     pairs.push(["Liên kết",links(before),links(after)]);
     for (let i=0;i<Math.max(before.units.length,after.units.length);i++) {
       const prior=before.units[i], u=after.units[i];
@@ -191,6 +200,8 @@ export function Knowledge({ sid, path, admin }: {sid: string; path: string; admi
     const current = selected.page - 1;
     const markdown = pages[current];
     const review = mode === "review";
+    const missing: (keyof typeof fields)[] = required.filter(k => !content[k]?.trim());
+    const invalidEnd = !!(content.effective_to && content.effective_from && content.effective_to <= content.effective_from);
     const locked = busy || !!analyzing || !!historical;
     const region = data.blocks.filter(b=>b.page===page)[cursor]?.bounds;
     const [x,y,r,b] = review ? data.boxes[index] : edited || !region ? [0,0,1,1] : region;
@@ -231,7 +242,7 @@ export function Knowledge({ sid, path, admin }: {sid: string; path: string; admi
       <div className="kg-tools">
         <a href="#/legal" onClick={e => { if (dirty && !window.confirm("Bỏ thay đổi chưa lưu?")) e.preventDefault(); }}><ArrowLeft/> Danh sách tài liệu</a>
         <details className="kg-package">
-          <summary>Bản trích kèm nguồn</summary>
+          <summary>Nhập và xuất bản trích</summary>
           <div className="kg-tools">
         <button className="btn-secondary" disabled={busy || dirty || data.stale} onClick={() => void run(async () => {
           const pack=await api.export(data.id,data.revision);
@@ -258,7 +269,13 @@ export function Knowledge({ sid, path, admin }: {sid: string; path: string; admi
             location.hash = docPath(data.id);
           });
         }}>Khôi phục thành bản nháp</button></div>}
-      {review && !data.approved && data.note && <p className="kg-warning">{data.note}</p>}
+      {review && !data.approved && (missing.length > 0 || invalidEnd || unconfirmed || data.note) &&
+        <div className="kg-warning" role="status">
+          {data.note && <div>{data.note}</div>}
+          {!!missing.length && <>Cần điền {missing.map(k => <button key={k} onClick={() => document.getElementById("field-"+k)?.focus()}>{fields[k]}</button>)}</>}
+          {invalidEnd && <div>Ngày hết hiệu lực phải sau ngày bắt đầu.</div>}
+          {unconfirmed && <div>Kiểm tra đích và xác nhận phạm vi trong “Văn bản liên quan”.</div>}
+        </div>}
       <div className="kg-columns">
         <section className="shell-card kg-page">
           <div className="kg-tools"><h3>{data.method==="docx" ? "Bản đọc từ Word" : "Bản gốc"}</h3>
@@ -277,7 +294,7 @@ export function Knowledge({ sid, path, admin }: {sid: string; path: string; admi
         </section>
         <section className="shell-card kg-edit">
           <div className="kg-tabs">
-            <button aria-pressed={mode==="edit"} disabled={busy} onClick={()=>setMode("edit")}>Markdown</button>
+            <button aria-pressed={mode==="edit"} disabled={busy} onClick={()=>setMode("edit")}>Nội dung</button>
             <button aria-pressed={mode==="preview"} disabled={busy} onClick={()=>void run(async()=>{
               setPreview(await api.preview(markdown)); setMode("preview");
             })}>Xem trước</button>
@@ -294,11 +311,11 @@ export function Knowledge({ sid, path, admin }: {sid: string; path: string; admi
                 setChecked(false);
               }}/> : <div className="kg-preview" dangerouslySetInnerHTML={{__html:preview}}/>}
             <small role="status" className={edited || data.state==="failed" ? "kg-warning" : ""}>
-              {analyzing ? "AI đang phân tích Markdown đã lưu. Bạn có thể quay lại sau." :
+              {analyzing ? "AI đang phân tích nội dung đã lưu. Bạn có thể quay lại sau." :
               data.state==="failed" ? data.note :
-              data.content!==draft ? "Lưu thông tin ở mục Kiểm duyệt trước khi sửa Markdown." :
+              data.content!==draft ? "Lưu thông tin ở mục Kiểm duyệt trước khi sửa nội dung." :
               edited ? "Chưa lưu. Cần phân tích lại trước khi duyệt." :
-              data.stale && data.sequence>1 ? "Đã lưu Markdown. Cần phân tích lại trước khi duyệt." :
+              data.stale && data.sequence>1 ? "Đã lưu nội dung. Chọn Phân tích bằng AI để kiểm duyệt." :
               "Cách đoạn bằng một dòng trống. Kiểm tra lại trang nếu tách hoặc gộp đoạn."}
             </small>
             <div className="kg-tools">
@@ -314,7 +331,7 @@ export function Knowledge({ sid, path, admin }: {sid: string; path: string; admi
           <div className="kg-tools">
             <button className="btn-secondary" aria-label="Mục trước" disabled={!index} onClick={() => setIndex(index-1)}><ArrowLeft/></button>
             <select aria-label="Chọn mục" value={index} onChange={e => setIndex(Number(e.target.value))}>
-              {content.units.map((u,i) => <option value={i} key={i}>{i+1}. {u.location} · tr. {u.page}{u.held?" · Tạm giữ":""}</option>)}
+              {content.units.map((u,i) => <option value={i} key={i}>{unitLabel(u,i)}</option>)}
             </select>
             <button className="btn-secondary" aria-label="Mục tiếp" disabled={index+1 === content.units.length} onClick={() => setIndex(index+1)}><ArrowRight/></button>
           </div>
@@ -323,16 +340,17 @@ export function Knowledge({ sid, path, admin }: {sid: string; path: string; admi
             <label>Tên mục<input value={selected.location} onChange={e => change({location:e.target.value})}/></label>
             <p className="kg-quote">{selected.text}</p>
             <h3>Thông tin văn bản</h3>
-            <div className="kg-fields">{(Object.keys(fields) as (keyof typeof fields)[]).map(k => {
+            <div className="kg-fields">{fieldKeys.map(k => {
               const date = k === "issued" || k.startsWith("effective");
-              return <label key={k}>{fields[k]}<input type={date ? "date" : "text"} value={content[k] ?? ""} onChange={e => update({[k]:date && !e.target.value ? null : e.target.value, ...(k.startsWith("effective") ? {relations:links.map(l=>({...l,confirmed:false}))} : {})})}/>
+              return <label key={k}>{fields[k]}<input id={"field-"+k} aria-invalid={missing.includes(k) || (k === "effective_to" && invalidEnd)}
+                type={date ? "date" : "text"} value={content[k] ?? ""} onChange={e => update({[k]:date && !e.target.value ? null : e.target.value, ...(k.startsWith("effective") ? {relations:links.map(l=>({...l,confirmed:false}))} : {})})}/>
                 {old && old[k] && old[k] !== content[k] && <small>Trước đây · {old[k]}</small>}</label>;
             })}</div>
             <details open={links.length > 0}><summary>Văn bản liên quan ({links.length})</summary>
             {links.map((link,i) => {
               const modify = (patch: Partial<Link>) => update({relations:links.map((l,n) => i===n ? {...l,confirmed:false,...patch} : l)});
               return <div key={i} className="kg-link">
-                <select aria-label="Mục dẫn nguồn" value={link.source} onChange={e => modify({source:Number(e.target.value)})}>{content.units.map((u,n) => <option key={n} value={n}>{n+1}. {u.location} · tr. {u.page}{u.held?" · Tạm giữ":""}</option>)}</select>
+                <select aria-label="Mục dẫn nguồn" value={link.source} onChange={e => modify({source:Number(e.target.value)})}>{content.units.map((u,n) => <option key={n} value={n}>{unitLabel(u,n)}</option>)}</select>
                 <select aria-label="Quan hệ" value={link.label} onChange={e => modify({label:e.target.value as Link["label"],target_unit:null,target_revision:null,replaces_text:false})}>{["Dẫn chiếu","Căn cứ","Sửa đổi","Bổ sung","Thay thế","Bãi bỏ","Bãi bỏ một phần","Ban hành kèm theo"].map(l => <option key={l}>{l}</option>)}</select>
                 <select aria-label="Văn bản đích" value={link.target} onChange={e => modify({target:e.target.value,target_unit:null,target_revision:null,replaces_text:false})}>{!others.some(d=>d.id===link.target) && <option value={link.target} disabled>Chọn lại văn bản đích</option>}{others.map(d => <option key={d.id} value={d.id}>{d.number} · {d.title || "Chưa đặt tên"}</option>)}</select>
                 {partial(link) ? <TargetUnit key={link.target} api={api} link={link} revision={others.find(d=>d.id===link.target)?.accepted} modify={modify}/> :
@@ -350,7 +368,7 @@ export function Knowledge({ sid, path, admin }: {sid: string; path: string; admi
               <div className="kg-tools">
                 <button className="btn-secondary" disabled={!dirty} onClick={() => void run(()=>save())}>Lưu nháp</button>
                 {data.approved && !dirty ? <strong>Đã duyệt</strong> :
-                <button className="btn-primary" disabled={!checked || !library || image?.page!==page || unconfirmed}
+                <button className="btn-primary" disabled={!checked || !library || image?.page!==page || unconfirmed || !!missing.length || invalidEnd}
                   onClick={() => void run(async () => {await approve(); location.hash="/legal";})}>Duyệt và về danh sách</button>}
               </div>
               {pending && <small>Đang chuẩn bị bản cập nhật khác. Bạn có thể lưu nháp và quay lại sau.</small>}
@@ -378,7 +396,7 @@ export function Knowledge({ sid, path, admin }: {sid: string; path: string; admi
           {pending ? "Đang chuẩn bị…" : jobs.some(j => j.available && ["Verified","Approved"].includes(j.state)) ? "Xem bản chờ áp dụng" : "Lịch sử cập nhật"}
         </button>}
         <select aria-label="Cách nhập tài liệu" disabled={busy} value={auto?"auto":"review"} onChange={e=>setAuto(e.target.value==="auto")}>
-          <option value="review">Kiểm tra Markdown trước</option><option value="auto">Tự động phân tích bằng AI</option>
+          <option value="review">Kiểm tra nội dung trước</option><option value="auto">Tự động phân tích bằng AI</option>
         </select>
         <label className="btn-primary kg-upload"><Upload/>Tải tài liệu<input type="file" aria-label="Tải tài liệu" multiple accept=".pdf,.docx,.png,.jpg,.jpeg,.md,.json" disabled={busy} onChange={e => {
           const files = Array.from(e.target.files ?? []); e.target.value="";
@@ -415,29 +433,36 @@ export function Knowledge({ sid, path, admin }: {sid: string; path: string; admi
       <div className="kg-tools kg-search"><Search/><input type="search" aria-label="Tìm tài liệu" placeholder="Tên, số hiệu hoặc cơ quan ban hành" value={query} onChange={e => setQuery(e.target.value)}/>
         <select aria-label="Lọc trạng thái" value={filter} onChange={e => setFilter(e.target.value)}><option value="">Mọi trạng thái</option>{["Chờ phân tích","Cần kiểm tra","Còn mục tạm giữ","Đã duyệt","Đã phát hành"].map(s => <option key={s}>{s}</option>)}</select>
       </div>
-      {!filtered.length && !imports.length && <p>{docs.length ? "Không có tài liệu phù hợp." : "Kho đang trống. Tải một văn bản để bắt đầu đối chiếu."}</p>}
+      {!filtered.length && !imports.length && <StateView kind="empty" compact title={docs.length ? "Không có tài liệu phù hợp." : "Kho đang trống. Tải một văn bản để bắt đầu đối chiếu."} />}
       {filtered.map(d => <a className="kg-row" href={docPath(d.id)} key={d.id}><FileText/><span><strong>{d.title || d.filename || "Văn bản chưa đặt tên"}</strong>
-        <small>{d.filename && d.title ? d.filename+" · " : ""}{d.number && d.number+" · "}Bản {d.sequence} · {when(d.created_at)}{d.published && !d.reviewed_at && " · Có bản đang sử dụng"}</small></span><b>{status(d)}</b><ChevronRight/></a>)}
+        <small>{d.filename && d.title ? d.filename+" · " : ""}{d.number && d.number+" · "}Bản {d.sequence} · {when(d.created_at)}{d.published && !d.reviewed_at && " · Có bản đang sử dụng"}</small></span><b data-state={status(d)}>{status(d)}</b><ChevronRight/></a>)}
     </section>}
     {library && !id && docs.length > 0 && <>
-      <div className="kg-tools"><h2 id="updates">Cập nhật và khôi phục</h2>
+      <div className="kg-tools"><h2 id="updates">{admin ? "Cập nhật và khôi phục" : "Các đợt cập nhật"}</h2>
         {!pending && (rebuild || jobs[0]?.state === "Failed" || docs.some(d => d.reviewed_at && d.published !== d.revision &&
           !staged.some(j=> !j.incompatible && j.revisions?.[d.id]?.id===d.revision))) &&
           <button className="btn-secondary" disabled={busy} onClick={() => {if (confirmBackup()) void run(() => prepare());}}>Chuẩn bị cập nhật</button>}
       </div>
       {!jobs.length && <small>Chỉ nội dung đã duyệt và được áp dụng mới dùng cho câu trả lời.</small>}
       {jobs.map(j => {
-        const prior = jobs.find(other => other.release_id === j.base)?.revisions ?? {};
+        const restore = j.state === "Retired";
+        const baseline = restore || working(j) ? active : jobs.find(other => other.release_id === j.base);
+        const prior = (j.revisions && baseline?.revisions) ?? {};
         const entries = Object.entries(j.revisions ?? {});
+        const added = entries.filter(([key]) => !prior[key]).length;
+        const removed = Object.entries(prior).filter(([key]) => !j.revisions?.[key]);
         const unchanged = entries.filter(([key,v]) => prior[key]?.id === v.id);
+        const difference = `Thêm ${added} · Sửa ${entries.length - added - unchanged.length} · Bỏ ${removed.length}`;
         return <details className="shell-card kg-job" key={j.release_id} open={working(j) || (j.available && ["Verified","Approved"].includes(j.state))}>
-        <summary><strong>{!j.available && ["Verified","Approved"].includes(j.state) ? "Đã thay bằng bản khác" : states[j.state]}</strong> · {when(j.created_at)}</summary>
+        <summary><strong>{!j.available && ["Verified","Approved"].includes(j.state) ? "Đã thay bằng bản khác" : states[j.state]}</strong> · {when(j.created_at)}{j.revisions && <span> · {restore ? "Nếu khôi phục" : "Thay đổi"} · {difference}</span>}</summary>
+        {!admin && j.available && j.state==="Approved" && <p>Đã xác nhận. Quản trị viên sẽ áp dụng bản này.</p>}
+        {j.available && j.state==="Verified" && <p>Đối chiếu các thay đổi trước khi {admin ? "áp dụng cho câu hỏi mới" : "chuyển quản trị viên áp dụng"}.</p>}
         {working(j) && <p role="status">Đang kiểm tra nội dung. Bạn có thể rời trang và quay lại sau.</p>}
         {j.errors?.length ? <p role="alert">Không thể hoàn tất. Kiểm tra nguồn, ngày hiệu lực, liên kết và kết nối dịch vụ trước khi thử lại.</p> : null}
         {entries.map(([key,v]) => {
           const base = prior[key];
           if (base?.id === v.id) return null;
-          const comparing = comparison?.revision === v.id;
+          const comparing = comparison?.revision === v.id && comparison.base === base?.id;
           return <div key={key}>
             <a className="kg-row" href={docPath(key)+"/"+v.id}><FileText/><span>{v.number} · {v.title}
               <small>Bản {v.sequence} · {!base ? "Thêm mới" : "Đã chỉnh sửa"}</small></span><ChevronRight/></a>
@@ -446,7 +471,7 @@ export function Knowledge({ sid, path, admin }: {sid: string; path: string; admi
               else void run(async () => {
                 const before = await api.document(key,base.id);
                 const after = await api.document(key,v.id);
-                setComparison({revision:v.id,before:before.content,after:after.content});
+                setComparison({base:base.id,revision:v.id,before:before.content,after:after.content});
               });
             }}>{comparing ? "Đóng đối chiếu" : "Xem thay đổi"}</button>}
             {comparing && changes(comparison.before,comparison.after)}
@@ -456,13 +481,13 @@ export function Knowledge({ sid, path, admin }: {sid: string; path: string; admi
           {unchanged.map(([key,v]) => <a className="kg-row" key={key} href={docPath(key)+"/"+v.id}>
             <FileText/><span>{v.number} · {v.title}<small>Bản {v.sequence}</small></span><ChevronRight/></a>)}
         </details>}
-        {Object.entries(prior).map(([key,v]) =>
-            !j.revisions?.[key] && <p className="kg-warning" key={key}>Không còn trong bản này · {v.number} · {v.title}</p>)}
+        {removed.map(([key,v]) =>
+            <p className="kg-warning" key={key}>Không còn trong bản này · {v.number} · {v.title}</p>)}
         {j.incompatible && (j.state==="Active" || staged.includes(j)) &&
           <p className="kg-warning">Cấu hình tìm kiếm đã thay đổi. Cần dựng lại bản cập nhật để tìm theo nghĩa.</p>}
         {j.available && !j.incompatible && (j.state==="Verified" || (admin && j.state==="Approved")) &&
           <button className="btn-primary" disabled={busy} onClick={() => {
-            if (!window.confirm(admin ? "Áp dụng các thay đổi này cho câu hỏi mới?" : "Xác nhận các thay đổi để quản trị viên áp dụng?")) return;
+            if (!window.confirm(difference + "\n" + (admin ? "Áp dụng các thay đổi này cho câu hỏi mới?" : "Xác nhận các thay đổi để quản trị viên áp dụng?"))) return;
             void run(async () => {
               if (j.state==="Verified") await api.release(j.release_id,"approveRelease");
               if (admin) await api.release(j.release_id,"activateRelease");
@@ -470,7 +495,7 @@ export function Knowledge({ sid, path, admin }: {sid: string; path: string; admi
           }}>{admin ? "Áp dụng cập nhật" : "Xác nhận thay đổi"}</button>}
         {admin && j.state==="Retired" && <button className="btn-secondary" disabled={busy || pending} onClick={() => {
           if (!j.available) { if (confirmBackup()) void run(() => prepare(j.release_id)); }
-          else if (window.confirm("Quay lại bản ngày " + when(j.created_at) + " cho các câu hỏi mới?")) void run(() => api.release(j.release_id,"rollbackRelease"));
+          else if (window.confirm(difference + "\nQuay lại bản ngày " + when(j.created_at) + " cho các câu hỏi mới?")) void run(() => api.release(j.release_id,"rollbackRelease"));
         }}>{j.available ? "Khôi phục ngay" : "Chuẩn bị khôi phục"}</button>}
       </details>;
       })}

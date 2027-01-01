@@ -25,6 +25,8 @@ test("Cấu hình AI kiểm tra lại sau khi sửa và xóa ô khóa khi đổi
   const apply = page.getByRole("button", { name: "Áp dụng", exact: true });
   const check = page.getByRole("button", { name: "Kiểm tra kết nối" });
   await expect(apply).toBeDisabled();
+  const advanced = page.getByText("Nâng cao", { exact: true });
+  await advanced.click();
   const password = page.getByLabel("API Key");
   await password.fill("synthetic");
   await check.click();
@@ -32,6 +34,9 @@ test("Cấu hình AI kiểm tra lại sau khi sửa và xóa ô khóa khi đổi
   await page.getByLabel("Base URL").selectOption(second);
   await expect(password).toHaveValue("");
   await expect(apply).toBeDisabled();
+  await advanced.click();
+  await check.click();
+  await expect(password).toBeFocused();
   await page.getByLabel("Không dùng khóa").check();
   await page.getByLabel("Model ID").fill("new-model");
   await check.click();

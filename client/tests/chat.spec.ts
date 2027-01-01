@@ -108,7 +108,7 @@ test("22 · Mở lại giữ nguyên ngày trả lời và trích dẫn, chỉ c
     const response = await route.fetch().catch(requestFailed);
     const rows: Message[] = await response.json();
     const answer = rows.at(-1)!;
-    answer.text = "Cần nộp hồ sơ trước năm ngày.";
+    answer.text = "Cần nộp hồ sơ trước năm ngày." + (changed ? "\nNội dung chi tiết.".repeat(60) : "");
     answer.status = "ANSWERED";
     answer.abstain_reason = null;
     answer.release_id = release;
@@ -130,6 +130,14 @@ test("22 · Mở lại giữ nguyên ngày trả lời và trích dẫn, chỉ c
   for (changed of [false, true]) {
     await page.reload();
     const log = thread(page);
+    await expect(log.locator("article.assistant")).toBeVisible();
+    if (changed) {
+      const top = await log.evaluate(el => el.querySelector("article.assistant")!.getBoundingClientRect().top - el.getBoundingClientRect().top);
+      expect(top).toBeGreaterThanOrEqual(0);
+      expect(top).toBeLessThan(30);
+    }
+    await expect(log.locator("blockquote")).toBeHidden();
+    await log.locator("summary").filter({ hasText: "Điều 1 · 01/QĐ" }).click();
     await expect(log.locator("blockquote")).toHaveText("Nộp hồ sơ trước 05 ngày.");
     await expect(log).toContainText("Bản trích đã duyệt · Trang 1");
     await log.getByRole("button", { name: "Xem nguồn" }).click();

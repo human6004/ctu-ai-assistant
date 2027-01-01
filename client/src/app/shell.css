@@ -639,9 +639,6 @@
 }
 
 @media (max-width: 768px) {
-  .shell-source-desktop {
-    display: none;
-  }
   .shell-account {
     max-width: 190px;
   }
@@ -722,7 +719,8 @@
   touch-action: manipulation;
 }
 .shell-mobile .shell-header {
-  padding: max(var(--space-2), var(--safe-top)) max(var(--space-3), var(--safe-right)) var(--space-2) max(var(--space-3), var(--safe-left));
+  min-height: 50px;
+  padding: max(2px, var(--safe-top)) max(12px, var(--safe-right)) 2px max(12px, var(--safe-left));
   gap: var(--space-2);
 }
 .shell-mobile .shell-account {
@@ -754,10 +752,6 @@
 }
 
 @media (max-height: 500px) {
-  .shell-mobile .shell-header {
-    min-height: 48px;
-    padding-block: max(4px, var(--safe-top)) 4px;
-  }
   .shell-drawer .chat-recents-wrap {
     flex: 0 0 auto;
   }
@@ -771,8 +765,4 @@
 .shell :is(.settings, .preview-dialog) {
   inset-block-start: calc(var(--app-offset-top, 0px) + var(--safe-top));
   inset-block-end: calc(100dvh - var(--app-height, 100dvh) - var(--app-offset-top, 0px) + var(--safe-bottom));
-}
-:root[data-keyboard="open"] .shell-mobile .shell-header {
-  min-height: 48px;
-  padding-block: max(4px, var(--safe-top)) 4px;
 }

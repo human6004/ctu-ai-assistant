@@ -107,7 +107,9 @@ test("Báo sai chỉ gửi lượt được chọn sau xác nhận và xóa cùn
   expect((await sent).postDataJSON()).toEqual({reason:"citation", note:"Kiểm tra căn cứ"});
   await expect(dialog.getByRole("status")).toHaveText("Đã gửi phản hồi.");
   await dialog.getByRole("button", {name:"Đóng"}).click();
+  await expect(page.getByText("Phản hồi gần nhất · Đã gửi")).toBeVisible();
   await go(page,"Lịch sử");
+  await page.locator(".history-options summary").click();
   const remove = page.getByRole("button", {name:"Xóa hội thoại"});
   await remove.click();
   await page.keyboard.press("Escape");
@@ -938,6 +940,7 @@ test("22 · Mở Lịch sử thấy hội thoại mới của cùng tài khoản
   await fetched;
   await go(page, "Tài khoản");
   await go(peer, "Lịch sử");
+  await peer.locator(".history-options summary").click();
   await peer.getByRole("button", { name: "Đổi tên hội thoại" }).click();
   await peer.getByLabel("Tên mới").fill("Hồ sơ học tập");
   await peer.getByRole("button", { name: "Lưu tên" }).click();
@@ -995,6 +998,7 @@ test("22 · Đổi tên hội thoại đã chọn, giữ tên khi hỏi tiếp v
   await ask(page, "Xin chào", "Đại học Cần Thơ");
   await go(page, "Lịch sử");
   const row = page.getByRole("main").getByRole("listitem");
+  await row.locator("summary").click();
   await expect(row.getByRole("button", { name: "Đổi tên hội thoại" })).toBeVisible();
   await row.getByRole("button", { name: "Đổi tên hội thoại" }).click();
   const title = row.getByLabel("Tên mới");
@@ -1029,6 +1033,8 @@ test("22 · Đổi tên đang chờ không bị gửi vượt khi rời rồi m�
     await route.continue();
   }, { times: 1 });
   async function rename(title: string) {
+    const menu = page.locator(".history-options");
+    if (await menu.getAttribute("open") === null) await menu.locator("summary").click();
     await page.getByRole("button", { name: "Đổi tên hội thoại" }).click();
     await page.getByLabel("Tên mới").fill(title);
     await page.getByRole("button", { name: "Lưu tên" }).click();
@@ -1040,6 +1046,7 @@ test("22 · Đổi tên đang chờ không bị gửi vượt khi rời rồi m�
   await go(page, "Hỏi đáp");
   await go(page, "Lịch sử");
   try {
+    await page.locator(".history-options summary").click();
     await expect(page.getByRole("button", { name: "Đổi tên hội thoại" })).toBeDisabled();
     await expect(page.getByRole("searchbox")).toBeDisabled();
     expect(requests).not.toContain("GET /api/v1/conversations");
@@ -1064,6 +1071,7 @@ test("22 · Tải JSON một hội thoại ở Lịch sử và toàn bộ ở T�
   await ask(page, "Nghỉ phép", "chưa thể kiểm tra căn cứ");
   await go(page, "Lịch sử");
   const row = page.getByRole("listitem").filter({ hasText: "Xin chào" });
+  await row.locator("summary").click();
   const single = row.getByRole("button", { name: "Xuất hội thoại" });
   await expect(single).toBeVisible();
   await page.screenshot({ path: "test-results/history-download.png" });

@@ -10,6 +10,7 @@ import { StateView } from "../app/StateView";
 import { formatDate } from "../app/date";
 import { conversationHint, matchConversation, normalizeHashPath, rememberConversation } from "../app/navigation";
 import { AnswerOrigin, AssistantAuthor, CitationCards, ContactGuidance } from "./AnswerParts";
+import { statuses } from "../transport/feedback";
 import { FeedbackDialog } from "./FeedbackDialog";
 import * as chat from "../transport/chat";
 import { fingerprint } from "../transport/sessionVault";
@@ -62,6 +63,7 @@ type Line = Pick<chat.Message, "role" | "text" | "status" | "execution" | "run_i
     | "release_id"
     | "release_activated_at"
     | "release_changed"
+    | "feedback_status"
     | "as_of"
     | "abstain_reason"
     | "claims"
@@ -82,6 +84,14 @@ function lastIndex<T>(items: T[], test: (item: T) => boolean): number {
     if (test(items[i])) return i;
   }
   return -1;
+}
+
+function followAnswer(log: HTMLElement) {
+  const answer = document.documentElement.dataset.keyboard === "open" ? null
+    : log.querySelector(".measure > article.assistant:last-of-type");
+  const start = answer && log.scrollTop + answer.getBoundingClientRect().top - log.getBoundingClientRect().top - 12;
+  log.scrollTop = Math.max(0, Math.min(log.scrollHeight - log.clientHeight, start ?? Infinity));
+  return log.scrollTop;
 }
 
 function activeClarification(lines: Line[]): Line | undefined {
@@ -117,6 +127,7 @@ export type ChatController = {
   listError?: string;
   active?: chat.Conversation;
   lines: Line[];
+  reported: (runId: string) => void;
   pendingClarify?: Line;
   draft: string;
   setDraft: (value: string) => void;
@@ -819,16 +830,12 @@ export function useChat(
     const log = transcriptRef.current;
     if (view !== "chat" || !log) return;
     const currentId = active?.conversation_id;
-    const snapToBottom = () => {
-      const target = Math.max(0, log.scrollHeight - log.clientHeight);
-      log.scrollTop = target;
-      lastScrollTop.current = log.scrollTop;
-    };
+    const follow = () => { lastScrollTop.current = followAnswer(log); };
 
     // Only a reader who scrolled away from the bottom needs a saved offset.
     const saved = currentId ? scrollPositions.current.get(currentId) : undefined;
     pinnedToBottom.current = saved === undefined;
-    if (saved === undefined) snapToBottom();
+    if (saved === undefined) follow();
     else {
       log.scrollTop = saved;
       lastScrollTop.current = log.scrollTop;
@@ -836,11 +843,11 @@ export function useChat(
 
     const onScroll = () => {
       const target = Math.max(0, log.scrollHeight - log.clientHeight);
-      const movedUp = log.scrollTop < lastScrollTop.current - 1;
+      const previous = lastScrollTop.current;
       lastScrollTop.current = log.scrollTop;
       if (target - log.scrollTop <= 24) {
         pinnedToBottom.current = true;
-      } else if (movedUp) {
+      } else if (Math.abs(log.scrollTop - previous) > 1) {
         pinnedToBottom.current = false;
       }
       if (!currentId) return;
@@ -849,7 +856,7 @@ export function useChat(
     };
     log.addEventListener("scroll", onScroll, { passive: true });
     const observer = typeof ResizeObserver === "undefined" ? undefined : new ResizeObserver(() => {
-      if (pinnedToBottom.current) snapToBottom();
+      if (pinnedToBottom.current) follow();
     });
     observer?.observe(log);
     return () => {
@@ -861,8 +868,7 @@ export function useChat(
   useLayoutEffect(() => {
     const log = transcriptRef.current;
     if (!log || !pinnedToBottom.current) return;
-    log.scrollTop = Math.max(0, log.scrollHeight - log.clientHeight);
-    lastScrollTop.current = log.scrollTop;
+    lastScrollTop.current = followAnswer(log);
   }, [lines, progress]);
 
   useEffect(() => {
@@ -1329,6 +1335,8 @@ export function useChat(
 
   return {
     sessionId: user.login_session_id,
+    reported: runId => setLines(rows => rows.map(row => row.run_id === runId && row.role === "assistant" && row.message_kind !== "clarify"
+      ? { ...row, feedback_status: "new" } : row)),
     address: user.form_of_address === "Trung tính" ? "" : user.form_of_address,
     stop,
     cancelWaiting,
@@ -1402,12 +1410,6 @@ export function ChatRecents({
   );
 }
 
-export function sourceLabel(controller: ChatController) {
-  return controller.lines.some(line => line.citations?.length)
-    ? "Hội thoại có trích dẫn"
-    : "Chưa có trích dẫn";
-}
-
 export function ChatMain({ controller }: { controller: ChatController }) {
   const [feedback, setFeedback] = useState<FeedbackSelection>();
   const composingRef = useRef(false);
@@ -1443,9 +1445,6 @@ export function ChatMain({ controller }: { controller: ChatController }) {
 
   return (
     <div className="chat-shell">
-      <div className="chat-source-mobile">
-        <span className="source">{sourceLabel(controller)}</span>
-      </div>
       <div className={empty ? "chat-body welcome" : "chat-body"}>
         {loading ? (
           <div className="chat-state-slot">
@@ -1544,12 +1543,15 @@ export function ChatMain({ controller }: { controller: ChatController }) {
                   {isLastOfRun && line.execution === "failed" && <small>Không thể hoàn tất lượt hỏi này.</small>}
                   {line.role === "assistant" && (line.message_kind ?? "answer") === "answer" && line.execution === "completed" && (
                     <div className="answer-actions">
-                      {line.as_of && (
+                      {line.as_of && !line.citations?.length && (
                         <details>
                           <summary aria-label="Xem ngày xét" title={`Ngày xét ${formatDate(line.as_of)}`}><CalendarDays /></summary>
                           <div>Ngày xét <time dateTime={line.as_of}>{formatDate(line.as_of)}</time></div>
                         </details>
                       )}
+                      {line.feedback_status && <span className="report-state" data-status={line.feedback_status}>
+                        Phản hồi gần nhất · {line.feedback_status === "new" ? "Đã gửi" : statuses[line.feedback_status]}
+                      </span>}
                       {active && question ? (
                         <button type="button" onClick={() => setFeedback({ conversationId: active.conversation_id, question, answer: line })}>
                           <ThumbsDown />Báo sai
@@ -1567,7 +1569,7 @@ export function ChatMain({ controller }: { controller: ChatController }) {
           <FeedbackDialog
             sessionId={controller.sessionId} runId={feedback.answer.run_id}
             question={feedback.question.text} answer={feedback.answer.text}
-            citations={feedback.answer.citations} onClose={() => setFeedback(undefined)}
+            citations={feedback.answer.citations} onSent={() => controller.reported(feedback.answer.run_id)} onClose={() => setFeedback(undefined)}
           />
         )}
         <div className="measure composer">
@@ -1607,7 +1609,7 @@ export function ChatMain({ controller }: { controller: ChatController }) {
               aria-label="Câu hỏi"
               placeholder={pendingClarify
                 ? "Nhập dữ kiện bổ sung cho Trợ lý…"
-                : (controller.address ? "Nhập câu hỏi của " + controller.address + "…" : "Nhập câu hỏi…")}
+                : "Nhập câu hỏi…"}
               readOnly={busy || blocked}
               value={draft}
               maxLength={chat.maxQuestion}
