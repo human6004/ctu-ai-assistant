@@ -31,7 +31,7 @@ test("Điều hướng theo 3 vai trò và chặn truy cập trực tiếp ngoà
   for (const label of ["Hỏi đáp", "Lịch sử", "Tài khoản"]) {
     await expect(nav.getByRole("link", { name: label })).toBeVisible();
   }
-  await expect(nav.getByRole("link", { name: "Quản lý tài liệu" })).toHaveCount(0);
+  await expect(nav.getByRole("link", { name: "Quản lý tri thức" })).toHaveCount(0);
   await expect(nav.getByRole("link", { name: "Quản lý tài khoản" })).toHaveCount(0);
   await expect(nav.getByRole("link", { name: "Hỏi đáp" })).toHaveAttribute("aria-current", "page");
   await page.evaluate(() => document.fonts.ready);
@@ -68,11 +68,11 @@ test("Điều hướng theo 3 vai trò và chặn truy cập trực tiếp ngoà
   const legalEmail = await signInAs(page, "LEGAL_OFFICER");
   await expect(page.locator("header")).toContainText(legalEmail);
   await expect(page.locator("header")).toContainText("Người duyệt tài liệu");
-  await expect(nav.getByRole("link", { name: "Quản lý tài liệu" })).toBeVisible();
+  await expect(nav.getByRole("link", { name: "Quản lý tri thức" })).toBeVisible();
   await expect(nav.getByRole("link", { name: "Quản lý tài khoản" })).toHaveCount(0);
-  await nav.getByRole("link", { name: "Quản lý tài liệu" }).click();
-  await expect(page.getByRole("heading", { level: 1, name: "Quản lý tài liệu" })).toBeVisible();
-  await expect(nav.getByRole("link", { name: "Quản lý tài liệu" })).toHaveAttribute("aria-current", "page");
+  await nav.getByRole("link", { name: "Quản lý tri thức" }).click();
+  await expect(page.getByRole("heading", { level: 1, name: "Quản lý tri thức" })).toBeVisible();
+  await expect(nav.getByRole("link", { name: "Quản lý tri thức" })).toHaveAttribute("aria-current", "page");
   await expect(page.getByRole("heading", { name: "Chưa mở được kho tài liệu" })).toBeVisible();
   await page.screenshot({ path: shot("legal-desktop-1440.png"), animations: "disabled" });
 
@@ -88,7 +88,7 @@ test("Điều hướng theo 3 vai trò và chặn truy cập trực tiếp ngoà
   const adminEmail = await signInAs(page, "ADMIN");
   await expect(page.locator("header")).toContainText(adminEmail);
   await expect(page.locator("header")).toContainText("Quản trị viên");
-  await expect(nav.getByRole("link", { name: "Quản lý tài liệu" })).toBeVisible();
+  await expect(nav.getByRole("link", { name: "Quản lý tri thức" })).toBeVisible();
   await expect(nav.getByRole("link", { name: "Quản lý tài khoản" })).toBeVisible();
   await page.screenshot({ path: shot("admin-desktop-1440.png"), animations: "disabled" });
 
@@ -124,7 +124,7 @@ test("ADMIN chuyển sang chế độ USER và quay lại không gọi API đổ
 
   await page.getByRole("button", { name: "Ẩn mục quản trị" }).click();
   await expect(page.getByRole("heading", { level: 1, name: "Hỏi đáp" })).toBeVisible();
-  await expect(nav.getByRole("link", { name: "Quản lý tài liệu" })).toHaveCount(0);
+  await expect(nav.getByRole("link", { name: "Quản lý tri thức" })).toHaveCount(0);
   await expect(nav.getByRole("link", { name: "Quản lý tài khoản" })).toHaveCount(0);
   for (const label of ["Hỏi đáp", "Lịch sử", "Tài khoản"]) {
     await expect(nav.getByRole("link", { name: label })).toBeVisible();
@@ -156,7 +156,7 @@ test("ADMIN chuyển sang chế độ USER và quay lại không gọi API đổ
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.getByRole("button", { name: "Hiện mục quản trị" }).click();
   await expect(page.getByRole("heading", { level: 1, name: "Quản lý tài khoản" })).toBeVisible();
-  await expect(nav.getByRole("link", { name: "Quản lý tài liệu" })).toBeVisible();
+  await expect(nav.getByRole("link", { name: "Quản lý tri thức" })).toBeVisible();
   await expect(nav.getByRole("link", { name: "Quản lý tài khoản" })).toBeVisible();
   await expect(page.getByRole("button", { name: "Hiện mục quản trị" })).toHaveCount(0);
   await expect(page.locator("header")).toContainText(adminEmail);
@@ -418,7 +418,7 @@ test("Trạng thái lỗi tải chat và cách ly hoàn toàn giữa hai tài kh
   await expect(page.getByRole("log", { name: "Tin nhắn" })).toContainText("Đại học Cần Thơ");
   await page.reload();
   await expect(page.getByRole("button", { name: "Hiện mục quản trị" })).toBeVisible();
-  await expect(nav.getByRole("link", { name: "Quản lý tài liệu" })).toHaveCount(0);
+  await expect(nav.getByRole("link", { name: "Quản lý tri thức" })).toHaveCount(0);
   await expect(nav.getByRole("link", { name: "Quản lý tài khoản" })).toHaveCount(0);
 
   await page.getByRole("button", { name: "Hồ sơ cá nhân" }).click();
@@ -433,7 +433,7 @@ test("Trạng thái lỗi tải chat và cách ly hoàn toàn giữa hai tài kh
   await expect(page.locator("header")).toContainText(userEmail);
   await expect(page.locator("header")).toContainText("Người dùng");
   await expect(page.getByRole("button", { name: "Hiện mục quản trị" })).toHaveCount(0);
-  await expect(nav.getByRole("link", { name: "Quản lý tài liệu" })).toHaveCount(0);
+  await expect(nav.getByRole("link", { name: "Quản lý tri thức" })).toHaveCount(0);
   await expect(nav.getByRole("link", { name: "Quản lý tài khoản" })).toHaveCount(0);
   await expect(page.getByText("Chưa có hội thoại nào.")).toBeVisible();
   await expect(page.getByRole("log", { name: "Tin nhắn" })).toHaveCount(0);
@@ -464,7 +464,7 @@ test("ADMIN giữ chế độ USER sau F5 khi quay về Hỏi đáp đang có h�
   await reloaded;
 
   await expect(page.getByRole("button", { name: "Hiện mục quản trị" })).toBeVisible();
-  await expect(nav.getByRole("link", { name: "Quản lý tài liệu" })).toHaveCount(0);
+  await expect(nav.getByRole("link", { name: "Quản lý tri thức" })).toHaveCount(0);
   await expect(nav.getByRole("link", { name: "Quản lý tài khoản" })).toHaveCount(0);
   await expect(page.locator("header")).toContainText(adminEmail);
 
@@ -479,6 +479,6 @@ test("ADMIN giữ chế độ USER sau F5 khi quay về Hỏi đáp đang có h�
   await reloaded2;
 
   await expect(page.getByRole("button", { name: "Hiện mục quản trị" })).toBeVisible();
-  await expect(nav.getByRole("link", { name: "Quản lý tài liệu" })).toHaveCount(0);
+  await expect(nav.getByRole("link", { name: "Quản lý tri thức" })).toHaveCount(0);
   await expect(nav.getByRole("link", { name: "Quản lý tài khoản" })).toHaveCount(0);
 });

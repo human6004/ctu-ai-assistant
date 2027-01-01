@@ -11,6 +11,7 @@ from neo4j import Driver, RoutingControl
 from ctu_assistant import files
 from ctu_assistant.graph.control import inspect_graph, read_rows
 from ctu_assistant.graph.queries import QUERIES, read
+from ctu_assistant.graph.schema import SCHEMA
 
 from . import writer
 from .plan import BuildError, GraphPlan, digest
@@ -57,7 +58,7 @@ def check(driver: Driver, plan: GraphPlan, info: dict[str, Any]) -> None:
         ) != (kind, "NODE", [label], [field], constraint):
             raise BuildError("index_mismatch", field=name)
     config = indexes["unit_text"]["options"]["indexConfig"]
-    if config.get("fulltext.analyzer") != writer.SCHEMA["analyzer"]:
+    if config.get("fulltext.analyzer") != SCHEMA["analyzer"]:
         raise BuildError("wrong_analyzer", field="unit_text")
     config = indexes["unit_vector"]["options"]["indexConfig"]
     if (

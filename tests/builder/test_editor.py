@@ -12,7 +12,8 @@ from fixtures.builder import ask_with_history, graph_stack, login, make_client, 
 from psycopg.types.json import Jsonb
 
 from ctu_assistant import files, worker
-from ctu_assistant.builder import plan, verify, writer
+from ctu_assistant.builder import plan, verify
+from ctu_assistant.graph.schema import PATHS, SCHEMA
 
 
 def test_editor(owner: str, web: TestClient, tmp_path: Path) -> None:
@@ -21,6 +22,8 @@ def test_editor(owner: str, web: TestClient, tmp_path: Path) -> None:
         db.execute("INSERT INTO app.build_settings(version) VALUES ('manual-v1')")
     login(web, "USER")
     assert web.get("knowledge").status_code == 403
+    assert web.get("knowledge/schema").status_code == 403
+    assert web.get(f"knowledge/graph/{uuid4()}").status_code == 403
     assert (
         web.post(
             "knowledge/upload", content=b"bad", headers={"content-type": "application/pdf"}
@@ -28,6 +31,10 @@ def test_editor(owner: str, web: TestClient, tmp_path: Path) -> None:
         == 403
     )
     login(web, "LEGAL_OFFICER")
+    schema = web.get("knowledge/schema").json()
+    assert list(schema["nodes"]) == SCHEMA["labels"]
+    assert list(schema["links"]) == SCHEMA["relationships"]
+    assert web.get(f"knowledge/graph/{uuid4()}").status_code == 404
     assert (
         web.post(
             "knowledge/upload", content=b"bad", headers={"content-type": "application/pdf"}
@@ -196,7 +203,10 @@ def test_editor(owner: str, web: TestClient, tmp_path: Path) -> None:
     assert web.post(
         url, json={"revision": changed["revision"], "pages": ["## Sửa tiếp"]}
     ).is_success
-    release = web.get("knowledge").json()["jobs"][0]["release_id"]
+    library = web.get("knowledge").json()
+    row = next(d for d in library["documents"] if d["id"] == doc["id"])
+    assert row["markdown_edit"] > row["accepted_sequence"]
+    release = library["jobs"][0]["release_id"]
     for path in ("knowledge/prepare", f"releases/{release}/approve"):
         blocked = web.post(path, json={})
         assert blocked.status_code == 409 and "Markdown" in blocked.text, blocked.text
@@ -253,6 +263,36 @@ def test_exact_pdf_and_old_source_after_update(tmp_path: Path) -> None:
             assert worker.stage(dsn, tmp_path, worker.manual, job, graphs, embedder)
             assert worker.verify_release(dsn, tmp_path, worker.manual, job, graphs)
             release = web.get(f"releases/jobs/{job}").json()["staging"]["release_id"]
+            graph_url = f"knowledge/graph/{release}"
+            if text == edited:
+                first_url = graph_url
+            simple = web.get(graph_url, params={"q": text, "document": doc["id"]}).json()
+            assert simple["center"]["label"] == "LegalUnit"
+            assert simple["center"]["title"] == "Điều 1"
+            assert simple["center"]["owner"] == body["number"]
+            assert simple["center"]["props"]["text"] == text
+            assert simple["source"]["revision"] == doc["revision"]
+            assert [(e["kind"], e["outgoing"]) for e in simple["edges"]] == [("HAS_UNIT", False)]
+            assert simple["totals"]["versions"] == 1
+            view = web.get(
+                graph_url,
+                params={
+                    "document": doc["id"],
+                    "q": "Điều 1",
+                    "label": "LegalUnitVersion",
+                    "simple": False,
+                },
+            ).json()
+            assert view["totals"]["documents"] == view["totals"]["units"] == 1
+            assert view["center"]["props"]["text"] == text
+            assert view["source"]["revision"] == doc["revision"] and view["source"]["unit"] == 0
+            assert "embedding" not in str(view)
+            related = web.get(
+                graph_url,
+                params={"focus": view["center"]["id"], "kind": "HAS_VERSION", "simple": False},
+            ).json()
+            assert related["hits"] == []
+            assert [e["kind"] for e in related["edges"]] == ["HAS_VERSION"]
             assert web.post(f"releases/{release}/approve").status_code == 200
             if text == edited:
                 with psycopg.connect(owner) as db:
@@ -290,6 +330,7 @@ def test_exact_pdf_and_old_source_after_update(tmp_path: Path) -> None:
                 report = web.get("feedback").json()[0]["feedback_id"]
                 source = f"feedback/{report}/sources/{citation['source']['fragment_id']}"
                 revision = doc["revision"]
+        assert web.get(first_url).status_code == 404
         assert web.get(source).json() == {
             "document_id": doc["id"],
             "revision": revision,
@@ -411,7 +452,11 @@ def test_reviewed_document_links_keep_source_and_explicit_period(tmp_path: Path)
         "2025-01-01",
     )
 
-    assert "HAS_CONDITION" not in writer.SCHEMA["relationships"]
+    assert {kind for _, kind, _ in PATHS} == set(SCHEMA["relationships"])
+    for edge in graph.edges.values():
+        start, end = graph.nodes[edge["start"]], graph.nodes[edge["end"]]
+        assert (start["label"], edge["kind"], end["label"]) in PATHS
+    assert "HAS_CONDITION" not in SCHEMA["relationships"]
     baseline = {"active_release": "old", "manifest_hash": graph.manifest(tmp_path)}
     doc = next(key for key, n in graph.nodes.items() if n["label"] == "LegalDocument")
     graph.nodes[doc]["props"]["title"] = "Mới"

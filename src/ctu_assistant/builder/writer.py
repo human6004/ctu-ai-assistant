@@ -9,62 +9,10 @@ from pathlib import Path
 from neo4j import Driver, Session
 
 from ctu_assistant import files, registry
+from ctu_assistant.graph.schema import SCHEMA
 from ctu_assistant.models import EmbeddingPort, EmbeddingProfile
 
 from .plan import BuildError, GraphPlan, digest
-
-SCHEMA = {
-    "schema_version": "trial-4",
-    "labels": [
-        "Organization",
-        "Subject",
-        "Function",
-        "Topic",
-        "LegalDocument",
-        "LegalUnit",
-        "LegalUnitVersion",
-        "LegalEffect",
-        "TransitionRule",
-        "SourceFragment",
-        "SourceFile",
-        "Procedure",
-        "ProcedureStep",
-        "ExternalReference",
-        "PrecedenceRule",
-    ],
-    "relationships": [
-        "ISSUED_BY",
-        "APPLIES_TO",
-        "BELONGS_TO",
-        "HAS_FUNCTION",
-        "HAS_TOPIC",
-        "HAS_PRECEDENCE_RULE",
-        "DELEGATED_BY",
-        "COMPLEMENTS",
-        "HAS_UNIT",
-        "HAS_CHILD",
-        "HAS_VERSION",
-        "PRODUCES",
-        "TERMINATES",
-        "SOURCED_FROM",
-        "IN_FILE",
-        "HAS_STEP",
-        "RESPONSIBLE_FOR",
-        "BASED_ON",
-        "CITES",
-        "GUIDES",
-        "HAS_TRANSITION",
-        "CONTINUES",
-        "CAUSES",
-        "TARGETS",
-        "PROMULGATES",
-        "EFFECTIVE_BY",
-    ],
-    "constraints": ["entity_id"],
-    "analyzer": "standard-no-stop-words",
-    "vector": "unit_vector:LegalUnitVersion.embedding:cosine",
-    "fulltext": "unit_text:LegalUnitVersion.text",
-}
 
 
 def describe(

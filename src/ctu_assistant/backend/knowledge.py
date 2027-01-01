@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Annotated, Any, Literal
 from uuid import UUID, uuid4
 
-from fastapi import APIRouter, Body, Depends, HTTPException, Request
+from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request
 from psycopg.rows import DictRow
 from psycopg.types.json import Jsonb
 
@@ -490,6 +490,95 @@ def approve(
         return document(db, document_id)
 
 
+@router.get("/schema", operation_id="knowledgeSchema")
+def schema(request: Request, credentials: Bearer) -> dict[str, Any]:
+    with access(request, credentials):
+        return {
+            **request.app.state.graph_schema,
+            "proposal": ingestion.schema(),
+            "content": Content.model_json_schema(),
+            "sections": KINDS,
+        }
+
+
+@router.get("/graph/{release}", operation_id="knowledgeGraph")
+def graph(
+    request: Request,
+    credentials: Bearer,
+    release: UUID,
+    document: UUID | None = None,
+    simple: bool = True,
+    q: Annotated[str, Query(max_length=160)] = "",
+    label: Annotated[str, Query(max_length=50)] = "",
+    kind: Annotated[str, Query(max_length=50)] = "",
+    focus: Annotated[str, Query(pattern="^[0-9a-f]{64}$")] | None = None,
+    skip: Annotated[int, Query(ge=0, le=1000000)] = 0,
+    offset: Annotated[int, Query(ge=0, le=1000000)] = 0,
+) -> dict[str, Any]:
+    with access(request, credentials) as (db, _, _root):
+        schema = request.app.state.graph_schema
+        if (label and label not in schema["nodes"]) or (kind and kind not in schema["links"]):
+            raise HTTPException(422, "Loại nút hoặc quan hệ không hợp lệ.")
+        # Only query a verified target. Recheck its assignment after acquiring the worker lock.
+        locked = db.execute(
+            """SELECT pg_try_advisory_xact_lock_shared(707,hashtext(target)) AS ok
+               FROM app.build_jobs WHERE release_id=%s AND state IN ('Active','Verified','Approved')""",
+            (release,),
+        ).fetchone()
+        row = db.execute(
+            """SELECT j.snapshot_id,t.database_id,j.target FROM app.build_jobs j
+            JOIN app.graph_targets t USING(job_id,target) WHERE j.release_id=%s
+            AND j.state IN ('Active','Verified','Approved')""",
+            (release,),
+        ).fetchone()
+        if not locked or not locked["ok"] or not row:
+            raise HTTPException(404, "Bản này chưa kiểm chứng hoặc không còn trên đồ thị.")
+        file = ""
+        if document:
+            selected = db.execute(
+                """SELECT a.record->>'source_hash' AS file
+                FROM app.snapshot_revisions s JOIN app.approvals a USING(revision)
+                JOIN app.revisions r ON r.id=s.revision WHERE s.snapshot_id=%s AND r.document_id=%s""",
+                (row["snapshot_id"], document),
+            ).fetchone()
+            if not selected:
+                raise HTTPException(404, "Tài liệu không có trong bản này.")
+            file = selected["file"]
+        try:
+            view: dict[str, Any] = request.app.state.browse(
+                row["target"],
+                row["database_id"],
+                release=str(release),
+                file=file,
+                simple=simple,
+                q=q.strip(),
+                label=label,
+                kind=kind,
+                focus=focus,
+                skip=skip,
+                offset=offset,
+            )
+        except ValueError:
+            raise HTTPException(
+                503, "Chưa đọc được đồ thị. Kiểm tra kết nối Neo4j và thử lại."
+            ) from None
+        origin = view.pop("origin", None)
+        if origin and origin[0]:
+            view["source"] = db.execute(
+                """
+                SELECT r.document_id, s.revision, a.record->>'number' AS number,
+                       (u->>'key')::int AS unit, (u->>'page')::int AS page
+                FROM app.snapshot_revisions s JOIN app.approvals a USING(revision)
+                JOIN app.revisions r ON r.id=s.revision
+                CROSS JOIN LATERAL jsonb_array_elements(a.record->'units') u
+                WHERE s.snapshot_id=%s AND a.record->>'source_hash'=%s
+                AND (%s::int IS NULL OR ((u->>'page')::int=%s AND (u->>'offset')::int=%s))
+                ORDER BY r.document_id=%s DESC,(u->>'key')::int LIMIT 1""",
+                (row["snapshot_id"], origin[0], origin[1], origin[1], origin[2], document),
+            ).fetchone()
+        return view
+
+
 @router.get("", operation_id="knowledgeLibrary")
 def library(request: Request, credentials: Bearer) -> dict[str, Any]:
     with access(request, credentials) as (db, _, _root):
@@ -500,9 +589,12 @@ def library(request: Request, credentials: Bearer) -> dict[str, Any]:
             (r.layout->>'stale')::boolean AS stale,
             r.content->'units' @> '[{"held":true}]'::jsonb AS held,
             (SELECT name FROM app.imports WHERE id=r.document_id) AS filename,
-            (SELECT ar.id FROM app.revisions ar JOIN app.approvals aa ON aa.revision=ar.id
-                WHERE ar.document_id=r.document_id ORDER BY ar.sequence DESC LIMIT 1) AS accepted
+            approved.id AS accepted, approved.sequence AS accepted_sequence,
+            (SELECT max(e.sequence) FROM app.revisions e WHERE e.document_id=r.document_id
+             AND e.layout @> '{"stale":true}') AS markdown_edit
             FROM app.revisions r LEFT JOIN app.approvals a ON r.id=a.revision
+            LEFT JOIN LATERAL (SELECT ar.id,ar.sequence FROM app.revisions ar JOIN app.approvals aa ON aa.revision=ar.id
+                WHERE ar.document_id=r.document_id ORDER BY ar.sequence DESC LIMIT 1) approved ON true
             LEFT JOIN (SELECT pr.document_id,s.revision FROM app.snapshot_revisions s
               JOIN app.revisions pr ON pr.id=s.revision JOIN app.build_jobs j USING(snapshot_id)
               WHERE j.state='Active') active ON active.document_id=r.document_id
@@ -511,7 +603,12 @@ def library(request: Request, credentials: Bearer) -> dict[str, Any]:
             SELECT j.release_id,j.created_at,j.state,t.job_id IS NOT NULL AS available,
             j.embedding IS DISTINCT FROM (SELECT embedding FROM app.build_settings) AS incompatible,
             j.staging->'diff'->>'base_release_id' AS base,
-            j.report->'errors' AS errors,
+            EXISTS(SELECT 1 FROM app.build_jobs past WHERE past.snapshot_id=j.snapshot_id
+                AND past.state='Retired') AS restoring,
+            j.report->'errors' AS errors, j.progress,
+            j.staging->'nodes' AS nodes, j.staging->'edges' AS edges,
+            j.staging->'embedded' AS embedded, j.staging->'reused' AS reused,
+            j.staging->>'failed_step' AS failed_step,
             (SELECT jsonb_object_agg(r.document_id,jsonb_build_object(
               'id',r.id,'title',r.content->>'title','number',r.content->>'number','sequence',r.sequence)) FROM app.snapshot_revisions s
              JOIN app.revisions r ON r.id=s.revision WHERE s.snapshot_id=j.snapshot_id) AS revisions

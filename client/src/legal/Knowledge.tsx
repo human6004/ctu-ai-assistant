@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useState } from "react";
-import { ArrowLeft, ArrowRight, ChevronRight, FileText, Search, Upload } from "lucide-react";
+import { ArrowLeft, ArrowRight, ChevronRight, FileText, Network, RefreshCw, Search, Upload } from "lucide-react";
 import { knowledge, type Content, type Edition, type Job, type Library, type Link } from "../transport/knowledge";
 import { StateView } from "../app/StateView";
+import { Graph } from "./Graph";
 import "./knowledge.css";
 
 const when = (time: string) => new Date(time).toLocaleString("vi-VN");
@@ -14,12 +15,44 @@ function unitLabel(u: Content["units"][number], i: number) {
   return `${i + 1}. ${u.location} · tr. ${u.page}${u.held ? " · Tạm giữ" : ""} — ${excerpt.slice(0, 52)}${excerpt.length > 52 ? "…" : ""}`;
 }
 
-const states = { Draft: "Đang kiểm tra", Validated: "Đang chuẩn bị", Planned: "Đang chuẩn bị", Writing: "Đang cập nhật", Readback: "Đang đối chiếu", Verified: "Chờ xác nhận", Approved: "Chờ áp dụng", Active: "Đang sử dụng", Retired: "Bản trước", Failed: "Không thể chuẩn bị" };
-const working = (j: Job) => ["Draft", "Validated", "Planned", "Writing", "Readback"].includes(j.state);
+const states = { Draft: "Đang kiểm tra", Validated: "Đang tạo nút và quan hệ", Planned: "Đang xử lý vector", Writing: "Đang ghi Neo4j", Readback: "Đang kiểm chứng", Verified: "Chờ xác nhận", Approved: "Chờ áp dụng", Active: "Đang sử dụng", Retired: "Bản trước", Failed: "Dựng không thành công" };
+const building = ["Draft", "Validated", "Planned", "Writing", "Readback"];
+const working = (j: Job) => building.includes(j.state);
 const docPath = (id: string) => "#/legal/documents/" + id;
 
 const partial = (l: Link) => ["Sửa đổi","Bổ sung","Bãi bỏ một phần"].includes(l.label);
 const progress = { queued: "Đang chờ", reading: "Đang đọc tài liệu", suggesting: "AI đang phân tích", failed: "Cần xử lý" };
+
+const steps = ["Kiểm tra dữ liệu","Tạo nút và quan hệ","Embedding","Ghi Neo4j","Kiểm chứng"];
+const issues:Record<string,string> = {
+  embedding_unavailable:"Không gọi được model embedding. Kiểm tra kết nối và tên model trong Quản lý AI.",
+  invalid_vector:"Vector không hợp lệ. Kiểm tra số chiều và cấu hình embedding.",
+  profile_mismatch:"Cấu hình embedding đã đổi. Dựng lại với cấu hình hiện tại.",
+  input_changed:"Dữ liệu nguồn đã thay đổi. Kiểm tra lại bản duyệt và tệp gốc.",
+  not_writable:"Đích dự phòng đang bận hoặc không sẵn sàng. Kiểm tra hai dịch vụ Neo4j.",
+  wrong_database:"Đích Neo4j khác bản đã đăng ký. Kiểm tra volume trước khi thử lại.",
+  write_failed:"Không hoàn tất ghi dữ liệu. Kiểm tra dịch vụ và dung lượng đĩa.",
+  verification_failed:"Không đọc lại được bản vừa dựng. Kiểm tra kết nối và chỉ mục Neo4j.",
+  missing_or_pending_content:"Thiếu nội dung hoặc liên kết chưa rõ. Đối chiếu lại điều khoản, đích và ngày hiệu lực.",
+};
+function BuildStatus({job:j}:{job:Job}) {
+  const failed=j.state==="Failed";
+  const index=failed ? ["checking","planning","embedding","writing","verification"].indexOf(j.failed_step||"checking") :
+    working(j)?building.indexOf(j.state):steps.length;
+  return <>
+    <ol className="kg-steps" aria-label="Tiến trình dựng">
+      {steps.map((step,i)=><li key={step} aria-current={index===i?"step":undefined} data-phase={index>i?"done":index===i?failed?"failed":"now":""}>
+        <span>{index>i?"✓":i+1}</span>{step}</li>)}
+    </ol>
+    {working(j)&&<small role="status">{j.progress==="queued"?"Đang chờ worker nhận việc":states[j.state]} · Có thể rời trang và quay lại.</small>}
+    {j.nodes!=null&&<div className="kg-numbers">{(working(j)||failed)&&<span>Theo kế hoạch dựng</span>}<span><b>{j.nodes}</b> nút</span><span><b>{j.edges}</b> cạnh</span>
+      {j.embedded!=null&&<><span><b>{j.embedded}</b> vector mới</span><span><b>{j.reused}</b> tái sử dụng</span></>}
+    </div>}
+    {failed&&<div className="kg-warning" role="alert"><strong>{steps[index]} chưa hoàn tất</strong>
+      {j.errors?.map((e,i)=><div key={i}>{e.record!=null?"Bản ghi "+e.record+" · ":""}{issues[e.code]||"Đối chiếu bản trích, nguồn và quan hệ trước khi dựng lại."} <code>{e.code}</code></div>)}
+    </div>}
+  </>;
+}
 
 function markdownPages(doc: Edition) {
   const pages: string[][] = [];
@@ -77,7 +110,10 @@ function TargetUnit({ api, link, revision, modify }: {
 
 export function Knowledge({ sid, path, admin }: {sid: string; path: string; admin: boolean}) {
   const api = useMemo(() => knowledge(sid), [sid]);
-  const [, , , id, rev] = path.split("/");
+  const [, , tab, key, rev, unitKey] = path.split("/");
+  const id = tab==="documents" ? key : undefined;
+  const updates = tab==="updates", graph = tab==="graph";
+  const listing = !id && !updates && !graph;
   const [library, setLibrary] = useState<Library>();
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
@@ -85,7 +121,7 @@ export function Knowledge({ sid, path, admin }: {sid: string; path: string; admi
   const [doc, setDoc] = useState<Edition>();
   const [previous, setPrevious] = useState<Edition>();
   const [draft, setDraft] = useState<Content>();
-  const [index, setIndex] = useState(0);
+  const [index, setIndex] = useState(Number(unitKey)||0);
   const [image, setImage] = useState<{page: number; data: string}>();
   const [auto, setAuto] = useState(false);
   const [mode,setMode] = useState<"edit"|"preview"|"review">("edit");
@@ -109,30 +145,43 @@ export function Knowledge({ sid, path, admin }: {sid: string; path: string; admi
   const rebuild = !staged.some(j => !j.incompatible) &&
     jobs.some(j => j.incompatible && (j.state === "Active" || staged.includes(j)));
   const backup = jobs.find(j => j.state === "Retired" && j.available);
+  const available = active ? [active,...staged] : staged;
+  const outdated = (j:Job) => !j.restoring && docs.some(d=>{
+    const revision=j.revisions?.[d.id];
+    return revision && (d.markdown_edit??0)>revision.sequence;
+  });
+  const stageLabel = staged.some(j=>j.incompatible || outdated(j)) ? "Cần dựng lại" :
+    staged[0]?.state==="Verified" ? "Chờ xác nhận" : "Chờ áp dụng";
+  const waiting = docs.filter(d=>d.accepted && d.accepted!==d.published &&
+    !staged.some(j=>!j.incompatible && j.revisions?.[d.id]?.id===d.accepted));
+  const stale = docs.filter(d=>d.accepted_sequence && (d.markdown_edit??0)>d.accepted_sequence);
+  const graphUrl = (j:Job,docId="")=>"#/legal/graph/"+j.release_id+(docId?"/"+docId:"");
   const historical = doc && doc.revision !== doc.history[0].revision;
   const dirty = !!doc && (doc.content !== draft || !!edited);
   const analyzing = doc && !historical && ["queued","reading","suggesting"].includes(doc.state);
   const fail = (e: unknown) => setError(e instanceof Error ? e.message : "Không thể thực hiện. Hãy thử lại.");
 
   useEffect(() => {
+    if (busy && !id) return;
     let live = true;
     const refresh = () => api.library().then(data => { if (live) setLibrary(data); }).catch(e => { if (live) fail(e); });
     void refresh();
+    if (!id) window.addEventListener("focus", refresh);
     const timer = polling ? window.setInterval(refresh, 3500) : undefined;
-    return () => { live = false; clearInterval(timer); };
-  }, [api, polling]);
+    return () => { live = false; clearInterval(timer); window.removeEventListener("focus",refresh); };
+  }, [api, polling, id, busy]);
 
   useEffect(() => {
     if (!id) return;
     let live = true;
     api.document(id, rev).then(data => {
-      if (live) { setDoc(data); setDraft(data.content); setMode(data.stale ? "edit" : "review"); }
+      if (live) { setDoc(data); setDraft(data.content); if(!data.content.units[Number(unitKey)]) setIndex(0); setMode(data.stale ? "edit" : "review"); }
     }).catch(e => { if (live) fail(e); });
     return () => { live = false; };
-  }, [api, id, rev]);
+  }, [api, id, rev, unitKey]);
 
   useEffect(() => {
-    if (!analyzing) return;
+    if (!analyzing || !id) return;
     let live = true;
     const timer = window.setInterval(() => {
       api.document(id).then(next => {
@@ -167,8 +216,8 @@ export function Knowledge({ sid, path, admin }: {sid: string; path: string; admi
   async function run(action: () => Promise<unknown>) {
     setBusy(true);
     setError("");
-    try { await action(); if (!id) setLibrary(await api.library()); }
-    catch (e) { fail(e); if (!id) void api.library().then(setLibrary).catch(fail); }
+    try { await action(); }
+    catch (e) { fail(e); }
     finally { setBusy(false); }
   }
 
@@ -238,6 +287,7 @@ export function Knowledge({ sid, path, admin }: {sid: string; path: string; admi
       const body = edited || analyze ? {revision:data.revision,pages,analyze} : {revision:data.revision,content};
       store(await api.edit(data.id,body));
     };
+    const built=available.find(j=>j.revisions?.[data.id]?.id===data.revision);
     return <>
       <div className="kg-tools">
         <a href="#/legal" onClick={e => { if (dirty && !window.confirm("Bỏ thay đổi chưa lưu?")) e.preventDefault(); }}><ArrowLeft/> Danh sách tài liệu</a>
@@ -261,6 +311,12 @@ export function Knowledge({ sid, path, admin }: {sid: string; path: string; admi
         <select disabled={busy || !!analyzing} aria-label="Lịch sử chỉnh sửa" value={data.revision} onChange={e => {
           if (!dirty || window.confirm("Bỏ thay đổi chưa lưu để mở bản khác?")) location.hash = docPath(data.id) + "/" + e.target.value;
         }}>{data.history.map(h => <option value={h.revision} key={h.revision}>Bản {h.sequence} · {when(h.created_at)} {h.reviewed_at ? "· Đã duyệt" : ""}</option>)}</select>
+      </div>
+      <div className="kg-tools kg-next">
+        <strong>{analyzing ? "Đang phân tích" : data.stale ? "Kiểm tra Markdown" : data.approved ? built?.state==="Active"?"Chatbot đang sử dụng":built?"Đã dựng · "+stageLabel:historical?"Bản đã duyệt trước đây":"Đã duyệt · Chờ dựng đồ thị" : "Đối chiếu cấu trúc và quan hệ"}</strong>
+        {!dirty && built && <a href={graphUrl(built,data.id)}>Xem trên đồ thị <ArrowRight/></a>}
+        {!dirty && data.approved && !built && !historical && <a href="#/legal/updates">Xem bản cập nhật <ArrowRight/></a>}
+        {!review&&!analyzing&&<small>{edited||data.stale?"Phân tích bằng AI để tạo cấu trúc mới.":"Sửa Markdown sẽ cần phân tích lại."}</small>}
       </div>
       {historical && <div className="kg-tools"><strong>Đang xem bản {data.sequence}</strong>
         <button className="btn-secondary" disabled={busy} onClick={() => {
@@ -294,7 +350,7 @@ export function Knowledge({ sid, path, admin }: {sid: string; path: string; admi
         </section>
         <section className="shell-card kg-edit">
           <div className="kg-tabs">
-            <button aria-pressed={mode==="edit"} disabled={busy} onClick={()=>setMode("edit")}>Nội dung</button>
+            <button aria-pressed={mode==="edit"} disabled={busy} onClick={()=>setMode("edit")}>Markdown</button>
             <button aria-pressed={mode==="preview"} disabled={busy} onClick={()=>void run(async()=>{
               setPreview(await api.preview(markdown)); setMode("preview");
             })}>Xem trước</button>
@@ -335,6 +391,14 @@ export function Knowledge({ sid, path, admin }: {sid: string; path: string; admi
             </select>
             <button className="btn-secondary" aria-label="Mục tiếp" disabled={index+1 === content.units.length} onClick={() => setIndex(index+1)}><ArrowRight/></button>
           </div>
+          <details className="kg-structure"><summary>Cấu trúc · {content.units.length} mục · {links.length} liên kết</summary>
+            {content.units.map((u,i)=><button key={i} aria-pressed={index===i} onClick={()=>setIndex(i)}>
+              {unitLabel(u,i)}
+            </button>)}
+            <details><summary>{dirty?"JSON bản đang sửa":"JSON bản trích đã lưu"}</summary>
+              <pre>{JSON.stringify(content,null,2)}</pre>
+            </details>
+          </details>
           <fieldset disabled={historical || busy}>
             <label className="kg-check"><input type="checkbox" checked={!!selected.held} onChange={e=>change({held:e.target.checked})}/>Tạm giữ mục này, mục con và các liên kết</label>
             <label>Tên mục<input value={selected.location} onChange={e => change({location:e.target.value})}/></label>
@@ -366,7 +430,7 @@ export function Knowledge({ sid, path, admin }: {sid: string; path: string; admi
             {!historical && <>
               {(!data.approved || dirty) && <label className="kg-check"><input type="checkbox" checked={checked} onChange={e => setChecked(e.target.checked)}/>Tôi đã đối chiếu với bản gốc và xác nhận có thể chia sẻ nội dung này với mọi tài khoản.</label>}
               <div className="kg-tools">
-                <button className="btn-secondary" disabled={!dirty} onClick={() => void run(()=>save())}>Lưu nháp</button>
+                {dirty && <button className="btn-secondary" onClick={() => void run(()=>save())}>Lưu nháp</button>}
                 {data.approved && !dirty ? <strong>Đã duyệt</strong> :
                 <button className="btn-primary" disabled={!checked || !library || image?.page!==page || unconfirmed || !!missing.length || invalidEnd}
                   onClick={() => void run(async () => {await approve(); location.hash="/legal";})}>Duyệt và về danh sách</button>}
@@ -381,20 +445,26 @@ export function Knowledge({ sid, path, admin }: {sid: string; path: string; admi
     </>;
   }
 
-  const status = (d: Library["documents"][number]) => d.stale ? "Chờ phân tích" : d.held ? "Còn mục tạm giữ" : d.published === d.revision ? "Đã phát hành" : d.reviewed_at ? "Đã duyệt" : "Cần kiểm tra";
+  const status = (d: Library["documents"][number]) => d.stale ? "Chờ phân tích" : d.published === d.revision ? "Đã phát hành" :
+    staged.some(j=>j.revisions?.[d.id]?.id===d.revision)?stageLabel:d.reviewed_at?"Chờ dựng đồ thị":d.held?"Còn mục tạm giữ":"Cần kiểm tra";
   const filtered = docs.filter(d => (!filter || status(d) === filter) && [d.title,d.number,d.issuer,d.filename].join(" ").toLowerCase().includes(query.toLowerCase().trim())).sort((a,b)=>Number(!!a.reviewed_at && !a.held)-Number(!!b.reviewed_at && !b.held) || b.created_at.localeCompare(a.created_at));
   return <div className="shell-page kg"><div className="shell-stack">
+    {library && <nav className="kg-nav" aria-label="Quản lý tri thức" onClick={e=>{if(dirty && !window.confirm("Bỏ thay đổi chưa lưu?"))e.preventDefault()}}>
+      <a aria-current={listing||id?"page":undefined} href="#/legal"><FileText/>Tài liệu</a>
+      <a aria-current={graph?"page":undefined} href="#/legal/graph"><Network/>Đồ thị tri thức</a>
+      <a aria-current={updates?"page":undefined} href="#/legal/updates"><RefreshCw/>Cập nhật tri thức
+        {(waiting.length>0 || pending || staged.length>0) && <em>{pending?"Đang dựng":staged.length?stageLabel:waiting.length}</em>}</a>
+    </nav>}
+    {library && graph && <Graph key={key??available[0]?.release_id} api={api} jobs={available} release={key} document={rev}/>}
     {error && (library ? <p role="alert">{error}</p> :
       <section className="shell-card"><StateView kind="error" title="Chưa mở được kho tài liệu" description={error}
         actions={<button className="btn-secondary" onClick={() => {location.hash="/chat";}}>Về Hỏi đáp</button>} /></section>)}
     {busy && <span role="status">Đang xử lý…</span>}
     {(!library || (id && !doc)) && !error && <span role="status">Đang tải tài liệu…</span>}
     {id && doc && draft && unit && editor(doc,draft,unit)}
-    {library && !id && <section className="shell-card">
+    {library && listing && <section className="shell-card">
       <div className="kg-tools"><h2>Tài liệu ({docs.length})</h2>
-        {jobs.length > 0 && <button className="btn-secondary" onClick={() => document.getElementById("updates")?.scrollIntoView()}>
-          {pending ? "Đang chuẩn bị…" : jobs.some(j => j.available && ["Verified","Approved"].includes(j.state)) ? "Xem bản chờ áp dụng" : "Lịch sử cập nhật"}
-        </button>}
+
         <select aria-label="Cách nhập tài liệu" disabled={busy} value={auto?"auto":"review"} onChange={e=>setAuto(e.target.value==="auto")}>
           <option value="review">Kiểm tra nội dung trước</option><option value="auto">Tự động phân tích bằng AI</option>
         </select>
@@ -431,34 +501,43 @@ export function Knowledge({ sid, path, admin }: {sid: string; path: string; admi
       {imports.map(f=><div className="kg-row" key={f.id}><FileText/><span>{f.name}<small>{f.note}</small></span>
         <b>{progress[f.state]}</b>{f.state==="failed" && <button className="btn-secondary" disabled={busy} onClick={()=>void run(()=>api.retry(f.id))}>Thử lại</button>}</div>)}
       <div className="kg-tools kg-search"><Search/><input type="search" aria-label="Tìm tài liệu" placeholder="Tên, số hiệu hoặc cơ quan ban hành" value={query} onChange={e => setQuery(e.target.value)}/>
-        <select aria-label="Lọc trạng thái" value={filter} onChange={e => setFilter(e.target.value)}><option value="">Mọi trạng thái</option>{["Chờ phân tích","Cần kiểm tra","Còn mục tạm giữ","Đã duyệt","Đã phát hành"].map(s => <option key={s}>{s}</option>)}</select>
+        <select aria-label="Lọc trạng thái" value={filter} onChange={e => setFilter(e.target.value)}><option value="">Mọi trạng thái</option>{["Chờ phân tích","Cần kiểm tra","Còn mục tạm giữ","Chờ dựng đồ thị","Chờ xác nhận","Chờ áp dụng","Cần dựng lại","Đã phát hành"].map(s => <option key={s}>{s}</option>)}</select>
       </div>
       {!filtered.length && !imports.length && <StateView kind="empty" compact title={docs.length ? "Không có tài liệu phù hợp." : "Kho đang trống. Tải một văn bản để bắt đầu đối chiếu."} />}
       {filtered.map(d => <a className="kg-row" href={docPath(d.id)} key={d.id}><FileText/><span><strong>{d.title || d.filename || "Văn bản chưa đặt tên"}</strong>
-        <small>{d.filename && d.title ? d.filename+" · " : ""}{d.number && d.number+" · "}Bản {d.sequence} · {when(d.created_at)}{d.published && !d.reviewed_at && " · Có bản đang sử dụng"}</small></span><b data-state={status(d)}>{status(d)}</b><ChevronRight/></a>)}
+        <small>{d.filename && d.title ? d.filename+" · " : ""}{d.number && d.number+" · "}Bản {d.sequence} · {when(d.created_at)}{d.held && " · Có mục tạm giữ"}{d.published && d.published!==d.revision && " · Bản cũ đang sử dụng"}</small></span><b data-state={status(d)}>{status(d)}</b><ChevronRight/></a>)}
     </section>}
-    {library && !id && docs.length > 0 && <>
-      <div className="kg-tools"><h2 id="updates">{admin ? "Cập nhật và khôi phục" : "Các đợt cập nhật"}</h2>
-        {!pending && (rebuild || jobs[0]?.state === "Failed" || docs.some(d => d.reviewed_at && d.published !== d.revision &&
-          !staged.some(j=> !j.incompatible && j.revisions?.[d.id]?.id===d.revision))) &&
-          <button className="btn-secondary" disabled={busy} onClick={() => {if (confirmBackup()) void run(() => prepare());}}>Chuẩn bị cập nhật</button>}
-      </div>
-      {!jobs.length && <small>Chỉ nội dung đã duyệt và được áp dụng mới dùng cho câu trả lời.</small>}
+    {library && updates && <>
+      <section className="shell-card">
+        <div className="kg-tools">
+          <h2>{pending?"Đang dựng đồ thị":stale.length?"Cần duyệt lại tài liệu":waiting.length ? waiting.length+" tài liệu chờ dựng":staged.length?stageLabel==="Cần dựng lại"?stageLabel:"Bản dựng đã sẵn sàng":"Cập nhật tri thức"}</h2>
+          {!pending && !stale.length && (rebuild || jobs[0]?.state==="Failed" || waiting.length>0) &&
+            <button className="btn-primary" disabled={busy} onClick={() => {if (confirmBackup()) void run(() => prepare());}}>Dựng đồ thị</button>}
+        </div>
+        <p>{active ? <>Chatbot đang dùng bản <strong>{when(active.created_at)}</strong>. <a href={graphUrl(active)}>Xem đồ thị đang dùng</a></> : "Chưa có bản đang sử dụng."}</p>
+        {stale.length>0&&<div className="kg-warning">Markdown đã đổi. Duyệt lại trước khi dựng · {stale.map(d=><a key={d.id} href={docPath(d.id)}>{d.number||d.filename} </a>)}</div>}
+        {!stale.length&&!waiting.length&&!pending&&!staged.length&&!rebuild&&<small>Chưa có thay đổi mới. <a href="#/legal">Kiểm tra tài liệu</a></small>}
+        {!pending&&waiting.map(d=><a className="kg-row" href={docPath(d.id)+"/"+d.accepted} key={d.id}><FileText/>
+          <span>{d.number||d.filename} · {d.title}{d.revision!==d.accepted&&<small>Dùng bản đã duyệt trước nháp hiện tại</small>}</span>
+          <b>{d.published?"Đã chỉnh sửa":"Thêm mới"}</b><ChevronRight/></a>)}
+        {waiting.length>0&&!pending&&<small>Dựng trên bản dự phòng. Chatbot chỉ đổi bản khi quản trị viên áp dụng.</small>}
+      </section>
       {jobs.map(j => {
         const restore = j.state === "Retired";
-        const baseline = restore || working(j) ? active : jobs.find(other => other.release_id === j.base);
+        const obsolete = staged.includes(j) && outdated(j);
+        const baseline = restore || working(j) || j.state==="Failed" || staged.includes(j) ? active : jobs.find(other => other.release_id === j.base);
         const prior = (j.revisions && baseline?.revisions) ?? {};
         const entries = Object.entries(j.revisions ?? {});
         const added = entries.filter(([key]) => !prior[key]).length;
         const removed = Object.entries(prior).filter(([key]) => !j.revisions?.[key]);
         const unchanged = entries.filter(([key,v]) => prior[key]?.id === v.id);
         const difference = `Thêm ${added} · Sửa ${entries.length - added - unchanged.length} · Bỏ ${removed.length}`;
-        return <details className="shell-card kg-job" key={j.release_id} open={working(j) || (j.available && ["Verified","Approved"].includes(j.state))}>
-        <summary><strong>{!j.available && ["Verified","Approved"].includes(j.state) ? "Đã thay bằng bản khác" : states[j.state]}</strong> · {when(j.created_at)}{j.revisions && <span> · {restore ? "Nếu khôi phục" : "Thay đổi"} · {difference}</span>}</summary>
-        {!admin && j.available && j.state==="Approved" && <p>Đã xác nhận. Quản trị viên sẽ áp dụng bản này.</p>}
-        {j.available && j.state==="Verified" && <p>Đối chiếu các thay đổi trước khi {admin ? "áp dụng cho câu hỏi mới" : "chuyển quản trị viên áp dụng"}.</p>}
-        {working(j) && <p role="status">Đang kiểm tra nội dung. Bạn có thể rời trang và quay lại sau.</p>}
-        {j.errors?.length ? <p role="alert">Không thể hoàn tất. Kiểm tra nguồn, ngày hiệu lực, liên kết và kết nối dịch vụ trước khi thử lại.</p> : null}
+        return <details className="shell-card kg-job" key={j.release_id} open={working(j) || (j===jobs[0] && j.state==="Failed") || (j.available && ["Verified","Approved"].includes(j.state))}>
+        <summary><strong>{staged.includes(j) ? stageLabel : !j.available && ["Verified","Approved"].includes(j.state) ? "Đã thay bằng bản khác" : states[j.state]}</strong> · {when(j.created_at)}{j.revisions && <span> · {restore ? "Nếu khôi phục" : j.state==="Failed"?"So với bản đang dùng":"Thay đổi"} · {difference}</span>}</summary>
+        {!obsolete && !j.incompatible && !admin && j.available && j.state==="Approved" && <p>Đã xác nhận. Quản trị viên sẽ áp dụng bản này.</p>}
+        {!obsolete && !j.incompatible && j.available && j.state==="Verified" && <p>Đối chiếu các thay đổi trước khi {admin ? "áp dụng cho câu hỏi mới" : "chuyển quản trị viên áp dụng"}.</p>}
+        <BuildStatus job={j}/>
+        {staged.includes(j) && <a className="kg-source" href={graphUrl(j)}><Network/> Xem đồ thị vừa dựng</a>}
         {entries.map(([key,v]) => {
           const base = prior[key];
           if (base?.id === v.id) return null;
@@ -485,7 +564,8 @@ export function Knowledge({ sid, path, admin }: {sid: string; path: string; admi
             <p className="kg-warning" key={key}>Không còn trong bản này · {v.number} · {v.title}</p>)}
         {j.incompatible && (j.state==="Active" || staged.includes(j)) &&
           <p className="kg-warning">Cấu hình tìm kiếm đã thay đổi. Cần dựng lại bản cập nhật để tìm theo nghĩa.</p>}
-        {j.available && !j.incompatible && (j.state==="Verified" || (admin && j.state==="Approved")) &&
+        {obsolete && !stale.length && <p className="kg-warning">Markdown đã thay đổi sau bản này. Dựng lại đồ thị từ nội dung mới.</p>}
+        {j.available && !obsolete && !j.incompatible && (j.state==="Verified" || (admin && j.state==="Approved")) &&
           <button className="btn-primary" disabled={busy} onClick={() => {
             if (!window.confirm(difference + "\n" + (admin ? "Áp dụng các thay đổi này cho câu hỏi mới?" : "Xác nhận các thay đổi để quản trị viên áp dụng?"))) return;
             void run(async () => {

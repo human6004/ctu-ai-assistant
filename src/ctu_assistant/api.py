@@ -44,6 +44,7 @@ from ctu_assistant.backend import (
 )
 from ctu_assistant.backend.events import DEFAULT_HEARTBEAT_SECONDS, Problem
 from ctu_assistant.backend.limits import Limits
+from ctu_assistant.graph import explore, schema
 from ctu_assistant.graph.control import credentials
 from ctu_assistant.graph.queries import prepare_reads
 from ctu_assistant.models import ChatModelPort, EmbeddingPort, RerankerPort, ToolModel
@@ -167,7 +168,8 @@ def create_app(
         release: str = "",
     ) -> None:
         try:
-            if not target:
+            startup = not target
+            if startup:
                 with pool.connection() as db:
                     row = registry.pin(db)
                 if not row:
@@ -175,6 +177,8 @@ def create_app(
                 target, release = row["target"], str(row["release_id"])
             if driver := drivers.get(target):
                 prepare_reads(driver, release, date.today().isoformat())
+                if startup:
+                    explore.prepare(driver, release)
         except Exception:  # noqa: BLE001 - optional planning must never take down the API.
             logger.warning("Could not prepare graph queries")
 
@@ -212,6 +216,13 @@ def create_app(
                                 )
                             )
                     resolved_graphs = configured
+                app.state.browse = partial(explore.browse, resolved_graphs)
+                app.state.graph_schema = {
+                    "nodes": schema.NODES,
+                    "links": list(schema.LINKS),
+                    "paths": schema.PATHS,
+                    "version": schema.SCHEMA["schema_version"],
+                }
                 app.state.warm_reads = partial(warm_reads, pool, resolved_graphs)
                 async with (
                     memory.open_checkpointer(dsn, message_key=message_key) as checkpointer,
