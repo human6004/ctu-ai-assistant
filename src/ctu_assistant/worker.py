@@ -264,12 +264,27 @@ async def normalize(
 
 def import_once(dsn: str, root: Path) -> bool:
     with psycopg.connect(dsn, autocommit=True, row_factory=dict_row) as db:
-        job = db.execute("""UPDATE app.imports SET state='reading',note=NULL
-            WHERE id=(SELECT id FROM app.imports WHERE state='queued'
-            ORDER BY created_at FOR UPDATE SKIP LOCKED LIMIT 1) RETURNING *""").fetchone()
-        if not job:
-            return False
+        with db.transaction():
+            job = db.execute("""UPDATE app.imports SET state='reading',attempt=gen_random_uuid(),note=NULL
+                WHERE id=(SELECT id FROM app.imports WHERE state='queued'
+                ORDER BY created_at FOR UPDATE SKIP LOCKED LIMIT 1) RETURNING *""").fetchone()
+            if not job:
+                return False
+            cache = root / ("import-" + job["digest"])
+            cache.mkdir(exist_ok=True)
         key = job["id"]
+        attempt = job["attempt"]
+
+        def active() -> bool:
+            return (
+                db.execute(
+                    """SELECT 1 FROM app.imports WHERE id=%s AND attempt=%s
+                AND state IN ('reading','suggesting')""",
+                    (key, attempt),
+                ).fetchone()
+                is not None
+            )
+
         note = None
         try:
             supplied = job["supplied"] or {}
@@ -295,7 +310,7 @@ def import_once(dsn: str, root: Path) -> bool:
                 data = files.read(root, job["digest"])
                 skip = "content" in supplied or "markdown" in supplied
                 pages, units, scanned = pdf.parse(
-                    data, -1 if skip else 0, cache=root, ocr_options=ocr_options
+                    data, -1 if skip else 0, cache=cache, ocr_options=ocr_options, active=active
                 )
                 method = "ocr" if scanned else "pdf" if data.startswith(b"%PDF-") else "docx"
                 if "markdown" in supplied:
@@ -317,21 +332,34 @@ def import_once(dsn: str, root: Path) -> bool:
             else:
                 proposals: list[tuple[int, int, ingestion.Suggestion]] = []
                 if document and document.base_url:
-                    db.execute("UPDATE app.imports SET state='suggesting' WHERE id=%s", (key,))
+                    if not db.execute(
+                        "UPDATE app.imports SET state='suggesting' WHERE id=%s AND attempt=%s AND state='reading'",
+                        (key, attempt),
+                    ).rowcount:
+                        return True
                     baseline = db.execute(
                         "SELECT active_release FROM app.release_baseline"
                     ).fetchone()
                     try:
-                        asyncio.run(
-                            normalize(
-                                endpoints.Chat("DOCUMENT_LLM", document),
-                                root,
-                                units,
-                                baseline["active_release"] if baseline else None,
-                                proposals,
-                                again,
+
+                        async def analyze() -> None:
+                            task = asyncio.create_task(
+                                normalize(
+                                    endpoints.Chat("DOCUMENT_LLM", document),
+                                    cache,
+                                    units,
+                                    baseline["active_release"] if baseline else None,
+                                    proposals,
+                                    again,
+                                )
                             )
-                        )
+                            while not (await asyncio.wait({task}, timeout=1))[0]:
+                                if not active():
+                                    task.cancel()
+                                    return
+                            await task
+
+                        asyncio.run(analyze())
                     except Exception:  # noqa: BLE001 - retain source blocks and completed pages on model failure
                         note = "Chưa lấy đủ đề xuất. Kiểm tra thông tin và liên kết thủ công."
                 elif not stale:
@@ -345,7 +373,7 @@ def import_once(dsn: str, root: Path) -> bool:
                 targets = (
                     db.execute(
                         "SELECT * FROM app.import_targets WHERE number=ANY(%s) AND document_id<>%s",
-                        (list(numbers), key),
+                        (list(numbers), job["dossier"] or key),
                     ).fetchall()
                     if numbers
                     else []
@@ -356,24 +384,29 @@ def import_once(dsn: str, root: Path) -> bool:
                     note = "Có thông tin chưa khớp nguồn. Kiểm tra các mục và liên kết."
         except (OSError, ValueError, subprocess.SubprocessError):
             db.execute(
-                """UPDATE app.imports SET state='failed',note=%s WHERE id=%s""",
+                """UPDATE app.imports SET state='failed',note=%s WHERE id=%s AND attempt=%s AND state IN ('reading','suggesting')""",
                 (
                     "Không đọc được nguồn. Kiểm tra định dạng, số trang, chất lượng ảnh và bộ nhận dạng chữ.",
                     key,
+                    attempt,
                 ),
             )
             return True
-        db.execute(
-            "SELECT app.finish_import(%s,%s,%s,%s,%s,%s)",
-            (
-                key,
-                Jsonb(boxes),
-                Jsonb(content.model_dump(mode="json")),
-                method,
-                note,
-                Jsonb(positions) if positions else None,
-            ),
-        )
+        with db.transaction():
+            db.execute("SELECT pg_advisory_xact_lock(709)")
+            if not active():
+                return True
+            db.execute(
+                "SELECT app.finish_import(%s,%s,%s,%s,%s,%s)",
+                (
+                    key,
+                    Jsonb(boxes),
+                    Jsonb(content.model_dump(mode="json")),
+                    method,
+                    note,
+                    Jsonb(positions) if positions else None,
+                ),
+            )
         return True
 
 

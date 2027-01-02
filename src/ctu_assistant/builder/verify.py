@@ -219,11 +219,12 @@ def questions(driver: Driver, plan: GraphPlan) -> dict[str, dict[str, Any]]:
                         unit=props[uid]["key"],
                         event_date=(date.fromisoformat(before) - timedelta(days=1)).isoformat(),
                     )
-            for topic in paths["HAS_TOPIC"]:
+            for topic in paths["HAS_TOPIC"] or [""]:
                 for org in paths["APPLIES_TO"]:
                     if plan.nodes[org]["label"] != "Organization":
                         continue
-                    rules.append((key, org, topic))
+                    if topic:
+                        rules.append((key, org, topic))
                     for subject in paths["APPLIES_TO"]:
                         if plan.nodes[subject]["label"] == "Subject":
                             scope = {
@@ -233,13 +234,13 @@ def questions(driver: Driver, plan: GraphPlan) -> dict[str, dict[str, Any]]:
                             }
                             sample(
                                 "application",
-                                day(key, org),
+                                day(key) if "aliases" in props[org] else day(key, org),
                                 dict(
                                     **version,
                                     **scope,
                                     condition=props[key].get("condition"),
                                 ),
-                                topic=props[topic]["name"],
+                                topic=props[topic]["name"] if topic else None,
                                 **scope,
                             )
         elif label == "LegalEffect":

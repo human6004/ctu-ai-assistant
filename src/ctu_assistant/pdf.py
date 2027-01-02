@@ -6,7 +6,8 @@ import math
 import os
 import subprocess
 import sys
-from collections.abc import Iterator
+import time
+from collections.abc import Callable, Iterator
 from hashlib import sha256
 from html import escape
 from io import BytesIO
@@ -28,6 +29,7 @@ def parse(
     bounds: list[float] | None = None,
     *,
     cache: Path | None = None,
+    active: Callable[[], bool] | None = None,
     ocr_options: tuple[str, int] | None = None,
 ) -> Any:
     if not 0 < len(data) <= MAX_SOURCE_BYTES:
@@ -48,15 +50,30 @@ def parse(
     }
     if ocr_options:
         env.update(OCR_LANGUAGE=ocr_options[0], OCR_PSM=str(ocr_options[1]))
-    result = subprocess.run(
+    with subprocess.Popen(
         [sys.executable, __file__, str(page), json.dumps(bounds), str(cache or "")],
-        input=data,
-        capture_output=True,
-        timeout=35 if page else 600,
-        check=True,
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
         env={**env, "VIPS_CONCURRENCY": "1", "OMP_THREAD_LIMIT": "1", "PYTHONUTF8": "1"},
-    )
-    return json.loads(result.stdout)
+    ) as process:
+        deadline = time.monotonic() + (35 if page else 600)
+        payload: bytes | None = data
+        try:
+            while True:
+                try:
+                    out, _ = process.communicate(payload, timeout=1)
+                    if process.returncode:
+                        raise ValueError
+                    return json.loads(out)
+                except subprocess.TimeoutExpired:
+                    if time.monotonic() >= deadline or (active and not active()):
+                        raise
+                    payload = None
+        finally:
+            if process.poll() is None:
+                process.kill()
+                process.communicate()
 
 
 def render(page: Any, scale: float) -> Image:
@@ -284,8 +301,13 @@ def read(data: bytes, num: int, crop: list[float] | None, cache: Path | None) ->
                     )
                     scale = min(3, 3000 / max(w, h))
                     if not lines:
+                        image = render(page, scale)
+                        # Keep the physical page count, but don't invent a block for a white tail.
+                        if units and i == total - 1 and image.min() == 255:
+                            page.close()
+                            continue
                         scanned = True
-                        lines = ocr(render(page, scale), cache)
+                        lines = ocr(image, cache)
                     else:
                         # Retain the text layer, even when an annex on the same page is a scan.
                         bitmap = None

@@ -171,7 +171,7 @@ def overview(request: Request, credentials: Bearer) -> Overview:
                 ORDER BY document_id, sequence DESC
             )
             SELECT (SELECT count(*) FROM app.users) AS users,
-                (SELECT count(*) FROM app.documents) AS documents,
+                (SELECT count(DISTINCT document_id) FROM app.revisions) AS documents,
                 (SELECT count(*) FROM app.runs) AS questions,
                 (SELECT count(*) FROM latest l LEFT JOIN app.approvals a ON a.revision=l.id
                     WHERE a.revision IS NULL) +

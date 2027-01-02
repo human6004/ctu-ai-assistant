@@ -107,6 +107,17 @@ def require_current(db: DB, release: UUID | None = None) -> None:
         ).fetchone()
     ):
         raise HTTPException(409, "Cấu hình tìm kiếm đã thay đổi. Hãy chuẩn bị lại bản cập nhật.")
+    if (
+        release
+        and db.execute(
+            """SELECT 1 FROM app.build_jobs j JOIN app.snapshot_revisions s USING(snapshot_id)
+        JOIN app.revisions r ON r.id=s.revision JOIN app.catalog c ON c.id=r.document_id
+        WHERE j.release_id=%s AND c.data @> '{"withdrawn":true}'
+        AND NOT EXISTS (SELECT 1 FROM app.build_jobs past WHERE past.snapshot_id=j.snapshot_id AND past.state='Retired')""",
+            (release,),
+        ).fetchone()
+    ):
+        raise HTTPException(409, "Có hồ sơ đã ngừng sử dụng. Hãy dựng lại bản cập nhật.")
     if db.execute(
         """
         WITH chosen AS (
@@ -120,7 +131,9 @@ def require_current(db: DB, release: UUID | None = None) -> None:
             ORDER BY r.document_id,r.sequence DESC
         )
         SELECT 1 FROM chosen c JOIN app.revisions newer USING(document_id)
-        WHERE newer.sequence>c.sequence AND newer.layout @> '{"stale":true}' LIMIT 1
+        LEFT JOIN app.catalog cat ON cat.id=c.document_id
+        WHERE newer.sequence>c.sequence AND newer.layout @> '{"stale":true}'
+        AND NOT coalesce(cat.data @> '{"withdrawn":true}',false) LIMIT 1
     """,
         (release, release),
     ).fetchone():

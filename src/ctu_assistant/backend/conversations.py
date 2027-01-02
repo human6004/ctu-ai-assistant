@@ -601,14 +601,16 @@ def pdf_source(db: identity.DB, release: UUID, citation: public.Citation) -> Dic
     source = citation.source
     rows = db.execute(
         """
-            SELECT d.id AS document_id,r.id AS revision,d.pdf_hash,d.method,
+            SELECT r.document_id,r.id AS revision,d.pdf_hash,d.method,
                    coalesce(r.layout->'boxes',d.boxes)->((u.item->>'key')::int) AS bounds,
                    CASE WHEN coalesce(r.layout->'boxes',d.boxes) = d.boxes
                         THEN first.content->'units'->((u.item->>'key')::int) END AS original
             FROM app.build_jobs j JOIN app.snapshot_revisions sr USING(snapshot_id)
             JOIN app.approvals a ON a.revision=sr.revision
-            JOIN app.revisions r ON r.id=a.revision JOIN app.documents d ON d.id=r.document_id
-            JOIN app.revisions first ON first.document_id=d.id AND first.sequence=1
+            JOIN app.revisions r ON r.id=a.revision JOIN app.documents d ON d.id=coalesce(r.source_id,r.document_id)
+            JOIN LATERAL (SELECT content FROM app.revisions first
+                WHERE first.document_id=r.document_id AND coalesce(first.source_id,first.document_id)=d.id
+                ORDER BY first.sequence LIMIT 1) first ON true
             CROSS JOIN LATERAL jsonb_array_elements(a.record->'units') u(item)
             WHERE j.release_id=%s AND a.record->>'source_hash'=%s
               AND (u.item->>'page')::int=%s AND (u.item->>'offset')::int=%s

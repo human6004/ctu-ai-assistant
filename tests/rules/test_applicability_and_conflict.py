@@ -30,6 +30,23 @@ from ctu_assistant.ai.rules import (
 DAY = date(2026, 3, 15)
 
 
+def test_school_issuer_does_not_expand_scope_to_all_units() -> None:
+    unit = ApplicabilityUnitInput(
+        "u",
+        "v",
+        "d",
+        "D",
+        "Điều 1",
+        organizations=(OrgRequirement("A", "Khoa thử nghiệm", source_fragment_id="s"),),
+    )
+    ctx = ApplicabilityContext(question_facts=(SourcedFact("organization", "A", "question"),))
+    ev = evaluate_applicability(unit, ctx, as_of=DAY)
+    result = resolve_applicable_rules(
+        [EvaluatedRegulation(unit, ev, DAY)], (), as_of=DAY, release_id="r"
+    )
+    assert not result.general_version_ids and result.unit_specific_version_ids == ("v",)
+
+
 def test_explicit_correction_excludes_negated_subject_and_unit() -> None:
     facts = extract_question_applicability(
         "Tôi không phải giảng viên mà là chuyên viên. Tôi không thuộc Khoa CNTT mà thuộc Khoa KT.",

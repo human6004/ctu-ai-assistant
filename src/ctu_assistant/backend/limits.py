@@ -47,20 +47,28 @@ def check_password_attempt(
     return key, attempts
 
 
+def quota_key(request: Request, key: str) -> bytes:
+    # Document pages and progress polling must not exhaust session checks.
+    if request.url.path.startswith("/api/v1/knowledge"):
+        key = "knowledge:" + key
+    return sha256(key.encode()).digest()
+
+
 def check_ip(request: Request) -> None:
     pool: ConnectionPool[Connection[DictRow]] = request.app.state.pool
     limits: Limits = request.app.state.limits
     host = request.client.host if request.client else "unknown"
     with pool.connection() as db:
-        hits, retry = count(db, sha256(("ip:" + host).encode()).digest(), limits.window_seconds)
+        hits, retry = count(db, quota_key(request, "ip:" + host), limits.window_seconds)
         if hits > limits.ip_limit:
             raise throttled(retry)
         if hits == 1:
             db.execute("DELETE FROM app.rate_limits WHERE expires_at <= now()")
 
 
-def check_account(db: Connection[DictRow], email: str, limits: Limits) -> None:
-    key = sha256(("account:" + email).encode()).digest()
+def check_account(db: Connection[DictRow], email: str, request: Request) -> None:
+    limits: Limits = request.app.state.limits
+    key = quota_key(request, "account:" + email)
     hits, retry = count(db, key, limits.window_seconds)
     if hits > limits.account_limit:
         raise throttled(retry)

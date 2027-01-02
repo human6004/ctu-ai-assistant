@@ -47,7 +47,8 @@ class Amendment(BaseModel):
 class Application(BaseModel):
     model_config = ConfigDict(extra="forbid")
     verified: StrictBool = False
-    topic: Text
+    topic: Text | None = None
+    organizations: list[Text] = []
     organization: Text | None = None
     subjects: dict[Text, Text | list[Text]] = {}
     condition: Text | None = None
@@ -68,6 +69,8 @@ class Sourced(BaseModel):
 
 
 class Organization(Sourced):
+    directory: StrictBool = False
+    aliases: list[Text] = []
     key: Text
     name: Text
     parent: Text | None = None
@@ -173,6 +176,8 @@ class Document(BaseModel):
     effective_clause: Text | None = None
     inherit_clause: Text | None = None
     issuer: Text
+    issuer_code: Text | None = None
+    classification: Text | None = None
     issued: LegalDate
     effective_from: LegalDate | None
     effective_to: LegalDate | None = None

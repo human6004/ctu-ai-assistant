@@ -1288,15 +1288,31 @@ def _build_org_and_rule_context(
         if o_to is not None and as_of >= o_to:
             continue
         verified_keys.add(key)
+        aliases = [
+            (alias, key) for alias in row.get("aliases") or [] if isinstance(alias, str) and alias
+        ]
+        org_aliases.extend(aliases)
         org_aliases.append((name, key))
         org_aliases.append((key, key))
         if not bool(row.get("is_general", False)):
+            unit_org_aliases.extend(aliases)
             unit_org_aliases.append((name, key))
             if len(key) >= 2:
                 unit_org_aliases.append((key, key))
         for parent in row.get("parents") or ():
             if isinstance(parent, str) and parent:
                 org_parents.append((key, parent))
+
+    # A former name may now designate more than one unit.
+    def normalized(alias: str) -> str:
+        return " ".join(unicodedata.normalize("NFC", alias).casefold().split())
+
+    owners: dict[str, set[str]] = {}
+    for alias, code in org_aliases:
+        owners.setdefault(normalized(alias), set()).add(code)
+    ambiguous = {name for name, codes in owners.items() if len(codes) > 1}
+    org_aliases = [p for p in org_aliases if normalized(p[0]) not in ambiguous]
+    unit_org_aliases = [p for p in unit_org_aliases if normalized(p[0]) not in ambiguous]
 
     active_rules: list[PrecedenceRule] = []
     rule_evidences: dict[str, EvidenceItem] = {}
@@ -1346,10 +1362,10 @@ def _build_org_and_rule_context(
 
 
 def _scope_note_for(app: ApplicabilityUnitInput) -> str:
+    if app.organizations:
+        return "Phạm vi áp dụng: " + ", ".join(o.org_name for o in app.organizations) + "."
     if app.issuer_scope == "UNIT":
-        org_names = [o.org_name for o in app.organizations if not o.is_general]
-        label = ", ".join(org_names) if org_names else "đơn vị"
-        return f"Quy định riêng của đơn vị ({label})."
+        return "Quy định riêng của đơn vị."
     if app.issuer_scope == "CTU":
         return "Quy định chung của Trường (CTU)."
     return "Văn bản cấp trên / ngoài Trường."

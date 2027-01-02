@@ -196,7 +196,7 @@ def authenticated(
     if not user:
         raise HTTPException(401, "Phiên đăng nhập không hợp lệ hoặc đã hết hạn.")
     request.state.actor = user.id
-    check_account(db, user.email, request.app.state.limits)
+    check_account(db, user.email, request)
     if lock and credentials:
         db.commit()  # Count rejected requests even when the business transaction rolls back.
         user = session_profile(db, credentials.credentials, lock=True)
@@ -295,7 +295,7 @@ def login(request: Request, response: Response, body: Credentials) -> Token:
             "SELECT login_session_id FROM app.sessions WHERE refresh_hash=%s",
             (digest(refresh_secret(request, strict=False)),),
         ).fetchone()
-        check_account(db, email, limits)
+        check_account(db, email, request)
         user = db.execute(
             "SELECT id, role, password_hash FROM app.users WHERE email = %s AND NOT locked FOR UPDATE",
             (email,),
@@ -340,7 +340,7 @@ def refresh(request: Request, response: Response) -> Token:
         denied = HTTPException(401, "Phiên đã hết hạn. Vui lòng đăng nhập lại.")
         if not user:
             raise denied
-        check_account(db, user["email"], request.app.state.limits)
+        check_account(db, user["email"], request)
         if not db.execute(
             """SELECT id FROM app.users WHERE id=%s AND NOT locked
                AND (role='USER' OR NOT %s) FOR UPDATE""",

@@ -10,7 +10,9 @@
 .kg-numbers b {font-size:16px;color:var(--heading);margin-right:4px}
 .kg-filters {gap:8px;margin:12px 0}
 .kg-filters select,.kg-hits select {text-overflow:ellipsis}
-.kg-view .kg-filters select {max-width:clamp(130px,17vw,222px)}
+.kg-view div.kg-filters select {max-width:clamp(130px,17vw,222px)}
+.kg-view form.kg-filters {display:grid;grid-template-columns:minmax(184px,1.3fr) 38px repeat(3,minmax(0,1fr))}
+.kg .kg-view form.kg-filters button {padding:6px}
 .kg .kg-filters input[type=search] {min-width:170px}
 .kg-hits select {flex:1;min-width:0}
 .kg-view .kg-hits select {border:0;background:var(--canvas);padding:8px}

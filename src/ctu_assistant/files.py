@@ -31,6 +31,17 @@ def store(root: Path, data: bytes) -> str:
     return digest
 
 
+def discard(root: Path, digest: str) -> None:
+    if not re.fullmatch("[a-f0-9]{64}", digest):
+        raise ValueError
+    (root / digest).unlink(missing_ok=True)
+    cache = root / ("import-" + digest)
+    if cache.is_dir() and not cache.is_symlink():
+        for path in cache.iterdir():
+            path.unlink(missing_ok=True)
+        cache.rmdir()
+
+
 def unique_fields(pairs: list[tuple[str, object]]) -> dict[str, object]:
     fields = dict(pairs)
     if len(fields) != len(pairs):
