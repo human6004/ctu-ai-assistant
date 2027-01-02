@@ -1,5 +1,5 @@
 import * as api from "./generated";
-import { authorized } from "./session";
+import { authorized, authorizedRead } from "./session";
 
 export type { Content, Link } from "./generated";
 export type DocumentRow = {
@@ -36,20 +36,32 @@ export type Job = {
 export type Library = { imports: {id: string; name: string; state: "queued" | "reading" | "suggesting" | "failed"; note?: string}[]; documents: DocumentRow[]; jobs: Job[] };
 
 export function knowledge(sid: string) {
-  function send<T>(action: (opts: { auth: string; throwOnError: true; signal: AbortSignal }) => Promise<{data: unknown}>) {
+  type Action = (opts: { auth: string; throwOnError: true; signal: AbortSignal }) => Promise<{data: unknown}>;
+  function read<T>(action: Action, signal?: AbortSignal) {
+    const timeout = AbortSignal.timeout(65000);
+    const combined = signal ? AbortSignal.any([signal,timeout]) : timeout;
+    return authorizedRead(sid, async auth => (await action({auth, signal:combined, throwOnError:true})).data as T);
+  }
+  function send<T>(action: Action) {
     return authorized(sid, async auth => (await action({ auth, signal: AbortSignal.timeout(65000), throwOnError: true })).data as T);
   }
   return {
-    schema: () => send<Schema>(o => api.knowledgeSchema(o)),
-    graph: (release:string,query:api.KnowledgeGraphData["query"]) =>
-      send<Neighborhood>(o=>api.knowledgeGraph({...o,path:{release},query})),
-    library: () => send<Library>(o => api.knowledgeLibrary(o)),
-    preview: (body: string) => send<string>(o => api.previewMarkdown({...o, body})),
-    upload: (body: File, revision?: string, auto = true) => send<{id:string}>(o => api.uploadDocument({ ...o, body, query:{name:body.name,revision,auto} })),
+    schema: (signal:AbortSignal) => read<Schema>(api.knowledgeSchema,signal),
+    graph: (release:string,query:api.KnowledgeGraphData["query"],signal:AbortSignal) =>
+      read<Neighborhood>(o=>api.knowledgeGraph({...o,path:{release},query}),signal),
+    library: (signal:AbortSignal) => read<Library>(api.knowledgeLibrary,signal),
+    progress: (signal:AbortSignal) => read<api.KnowledgeProgressResponse>(api.knowledgeProgress,signal),
+    revisions: (release:string,signal:AbortSignal) =>
+      read<NonNullable<Job["revisions"]>>(o=>api.releaseRevisions({...o,path:{release}}),signal),
+    preview: (body: string) => read<string>(o => api.previewMarkdown({...o, body})),
+    upload: (body: File, revision?: string, auto = true) => {
+      if (body.size > 32_000_000) throw new Error("Gói bản trích vượt quá 32 MB.");
+      return send<{id:string}>(o => api.uploadDocument({ ...o, body, query:{name:body.name,revision,auto} }));
+    },
     retry: (job:string) => send(o => api.retryImport({...o,path:{job}})),
-    export: (document_id:string,revision:string) => send<api.Package>(o => api.exportDocument({...o,path:{document_id},query:{revision}})),
-    document: (document_id: string, revision?: string) => send<Edition>(o => api.getDocument({ ...o, path: { document_id }, query: { revision } })),
-    page: (document_id: string, page: number) => send<string>(o => api.documentPage({ ...o, path: { document_id, page } })),
+    export: (document_id:string,revision:string) => read<api.Package>(o => api.exportDocument({...o,path:{document_id},query:{revision}})),
+    document: (document_id: string, revision?: string, signal?:AbortSignal) => read<Edition>(o => api.getDocument({ ...o, path: { document_id }, query: { revision } }),signal),
+    page: (document_id: string, page: number, signal:AbortSignal) => read<string>(o => api.documentPage({ ...o, path: { document_id, page } }),signal),
     edit: (document_id: string, body: api.EditDocumentData["body"]) => send<Edition>(o => api.editDocument({ ...o, path: { document_id }, body })),
     approve: (document_id: string, revision: string) => send<Edition>(o => api.approveDocument({ ...o, path: { document_id }, body: { revision, public: true } })),
     prepare: (body: api.Prepare) => send(o => api.prepareKnowledge({ ...o, body })),

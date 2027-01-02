@@ -6,17 +6,15 @@ import json
 import math
 import threading
 import time
-from collections.abc import Callable, Iterator, Sequence
 from pathlib import Path
 from typing import Any
 
 import psycopg
 import pytest
 from fakes.models import ScriptedChatModel
-from fastapi.testclient import TestClient
+from fixtures import builder
 from fixtures.builder import (
-    ask_with_history,
-    graph_stack,
+    ask_and_read,
     login,
     make_client,
     put,
@@ -354,16 +352,7 @@ def build_hybrid_snapshot(root: Path) -> str:
     return put(root, json.dumps({"version": "v1", "records": records}, ensure_ascii=False))
 
 
-def ask_and_read(
-    web: TestClient, question: str
-) -> tuple[str, list[dict[str, Any]], list[dict[str, Any]], dict[str, Any]]:
-    return ask_with_history(web, question)[1:]
-
-
-@pytest.fixture(scope="module")
-def infra() -> Iterator[tuple[str, dict[str, Driver]]]:
-    with graph_stack() as (owner, _, drivers):
-        yield owner, drivers
+infra = builder.graph_infra
 
 
 @pytest.fixture(scope="module")
@@ -413,7 +402,7 @@ def test_ac1_fulltext_f06_phrase_priority_diacritics_stopwords_and_traversal_cha
     assert len(queries.fulltext_search(driver, release_id=release_id, query="dinh", top_k=5)) == 0
     assert len(queries.fulltext_search(driver, release_id=release_id, query="của", top_k=5)) >= 1
     assert len(queries.fulltext_search(driver, release_id=release_id, query="và", top_k=5)) >= 1
-    ft_q = build_fulltext_query("Định mức giờ chuẩn giảng viên", variant="f06")
+    ft_q = build_fulltext_query("Định mức giờ chuẩn giảng viên")
     assert ft_q is not None
     ft_hits = queries.fulltext_search(driver, release_id=release_id, query=ft_q, top_k=5)
     assert ft_hits[0]["matched_version_id"] == versions["d5-k1@2026-01-02"]
@@ -476,6 +465,8 @@ def test_ac1_fulltext_f06_phrase_priority_diacritics_stopwords_and_traversal_cha
     with make_client(owner, model=chat_model, embeddings=embedder, graphs=drivers) as web:
         login(web, "USER")
         _, sse_phrase, saved_phrase, run_phrase = ask_and_read(web, q_phrase)
+        first_order = [e["version_id"] for e in captured_evidence[q_phrase]]
+        _, repeated, saved_again, run_again = ask_and_read(web, q_phrase)
         _, sse_graph, saved_graph, run_graph = ask_and_read(web, q_graph)
 
     # Phrase-only evidence retrieved solely via Full-text, ranked strictly above scattered distractor.
@@ -500,7 +491,15 @@ def test_ac1_fulltext_f06_phrase_priority_diacritics_stopwords_and_traversal_cha
     assert saved_phrase[1]["citations"][0]["parent_article"] == ARTICLE_TEXT
     assert "fulltext" in run_phrase["trace"]["channels_used"]
     assert "vector" in run_phrase["trace"]["channels_used"]
-    assert run_phrase["trace"]["fulltext_variant"] == "f06"
+    assert '"định mức giờ chuẩn"' in (build_fulltext_query(q_phrase) or "")
+    assert first_order == ids_phrase
+    assert repeated[-1]["status"] == "ANSWERED"
+    for saved, run in ((saved_phrase, run_phrase), (saved_again, run_again)):
+        assert saved[-1]["citations"][0]["version"]["version_id"] == versions["d5-k1@2026-01-02"]
+        assert run["trace"]["fulltext_variant"] == "f06"
+        assert not any(
+            run["trace"]["reranker_" + field] for field in ("enabled", "used", "fallback")
+        )
 
     # Graph-traversal-only unit reached via allowlisted CITES edge; UNCLASSIFIED edge NOT traversed.
     assert sse_graph[-1] == {"event": "run.completed", "status": "ANSWERED", "abstain_reason": None}
@@ -954,28 +953,6 @@ def test_ac4_partial_abstained_reasons_unavailable_and_trace_consistency(
             assert "EMBED_DOWN" not in serialized
 
 
-class FakeReranker:
-    profile = "trial-reranker-v1"
-
-    def __init__(
-        self,
-        *,
-        scores: Callable[[str, Sequence[str]], list[float]] | None = None,
-        fail_with: Exception | None = None,
-    ) -> None:
-        self.calls: list[tuple[str, list[str]]] = []
-        self.scores = scores
-        self.fail_with = fail_with
-
-    def rerank(self, query: str, documents: Sequence[str]) -> list[float]:
-        self.calls.append((query, list(documents)))
-        if self.fail_with is not None:
-            raise self.fail_with
-        if self.scores is not None:
-            return self.scores(query, documents)
-        return [float(len(documents) - i) for i in range(len(documents))]
-
-
 def handle_gap(task: str, payload: dict[str, Any]) -> object:
     if task == "router":
         return {"intents": ["amount_limit"], "complexity": "simple", "out_of_scope": False}
@@ -1226,120 +1203,6 @@ def test_ac5_shared_budget_all_bounds_and_no_unverified_leak(
         _, sse_par, _, _ = ask_and_read(web, "Định mức giờ chuẩn giảng viên là bao nhiêu?")
     assert sse_par[-1]["status"] == "ANSWERED"
     assert peak == 1
-
-
-def test_ac6_reranker_port_fallback_and_fulltext_variant_toggle(
-    infra: tuple[str, dict[str, Driver]],
-    active_release: tuple[str, dict[str, str]],
-) -> None:
-    owner, drivers = infra
-    _, versions = active_release
-    captured_orders: list[list[str]] = []
-
-    def handle(task: str, payload: dict[str, Any]) -> object:
-        if task == "router":
-            return {"intents": ["amount_limit"], "complexity": "simple", "out_of_scope": False}
-        if task == "answer":
-            captured_orders.append([e["version_id"] for e in payload["evidence"]])
-            target = next(e for e in payload["evidence"] if "270 giờ chuẩn" in e["quote"])
-            return {
-                "claims": [
-                    {
-                        "claim_id": "c1",
-                        "text": "Định mức giờ chuẩn của giảng viên là 270 giờ chuẩn mỗi năm học.",
-                        "evidence_refs": [target["version_id"]],
-                    }
-                ]
-            }
-        if task == "verifier":
-            return {"verdicts": [{"claim_id": "c1", "support_status": "SUPPORTED"}]}
-        raise AssertionError((task, payload))
-
-    q = "Định mức giờ chuẩn giảng viên là bao nhiêu?"
-
-    # 1. Reranker disabled -> FakeReranker is NOT called, baseline RRF order kept.
-    reranker_off = FakeReranker(fail_with=RuntimeError("MUST_NOT_RUN"))
-    with make_client(
-        owner,
-        model=ScriptedChatModel(handle),
-        embeddings=ControlledEmbeddings(),
-        graphs=drivers,
-        reranker=reranker_off,
-        retrieval_config=RetrievalConfig(reranker_enabled=False),
-    ) as web:
-        login(web, "USER")
-        _, sse_off, _, run_off = ask_and_read(web, q)
-    assert sse_off[-1]["status"] == "ANSWERED"
-    assert reranker_off.calls == []
-    assert run_off["trace"]["reranker_enabled"] is False
-    assert run_off["trace"]["reranker_used"] is False
-    assert run_off["trace"]["reranker_fallback"] is False
-    rrf_baseline = captured_orders[-1]
-
-    # 2. Reranker enabled & fails -> gracefully keeps exact RRF order and sets reranker_fallback=True.
-    reranker_err = FakeReranker(fail_with=RuntimeError("RERANKER_DOWN"))
-    with make_client(
-        owner,
-        model=ScriptedChatModel(handle),
-        embeddings=ControlledEmbeddings(),
-        graphs=drivers,
-        reranker=reranker_err,
-        retrieval_config=RetrievalConfig(reranker_enabled=True),
-    ) as web:
-        login(web, "USER")
-        _, sse_err, _, run_err = ask_and_read(web, q)
-    assert sse_err[-1]["status"] == "ANSWERED"
-    assert len(reranker_err.calls) == 1
-    assert captured_orders[-1] == rrf_baseline
-    assert run_err["trace"]["reranker_enabled"] is True
-    assert run_err["trace"]["reranker_used"] is False
-    assert run_err["trace"]["reranker_fallback"] is True
-
-    # 3. Reranker enabled & valid -> reorders candidates (putting PHRASE_TEXT first).
-    reranker_ok = FakeReranker(
-        scores=lambda _q, docs: [10.0 if "270 giờ chuẩn" in d else 1.0 for d in docs]
-    )
-    with make_client(
-        owner,
-        model=ScriptedChatModel(handle),
-        embeddings=ControlledEmbeddings(),
-        graphs=drivers,
-        reranker=reranker_ok,
-        retrieval_config=RetrievalConfig(reranker_enabled=True),
-    ) as web:
-        login(web, "USER")
-        _, sse_ok, _, run_ok = ask_and_read(web, q)
-    assert sse_ok[-1]["status"] == "ANSWERED"
-    assert captured_orders[-1][0] == versions["d5-k1@2026-01-02"]
-    assert run_ok["trace"]["reranker_used"] is True
-    assert run_ok["trace"]["reranker_fallback"] is False
-
-    # 4. Full-text experimental variant toggled on vs turned off returns to F-06 phrase priority.
-    assert '"' not in (build_fulltext_query(q, variant="syllable_only") or "")
-    assert '"định mức giờ chuẩn"' in (build_fulltext_query(q, variant="f06") or "")
-
-    with make_client(
-        owner,
-        model=ScriptedChatModel(handle),
-        embeddings=ControlledEmbeddings(),
-        graphs=drivers,
-        retrieval_config=RetrievalConfig(fulltext_variant="syllable_only"),
-    ) as web:
-        login(web, "USER")
-        _, _, _, run_exp = ask_and_read(web, q)
-    assert run_exp["trace"]["fulltext_variant"] == "syllable_only"
-
-    with make_client(
-        owner,
-        model=ScriptedChatModel(handle),
-        embeddings=ControlledEmbeddings(),
-        graphs=drivers,
-        retrieval_config=RetrievalConfig(),  # default: experimental off -> F-06
-    ) as web:
-        login(web, "USER")
-        _, sse_f06, _, run_f06 = ask_and_read(web, q)
-    assert sse_f06[-1]["status"] == "ANSWERED"
-    assert run_f06["trace"]["fulltext_variant"] == "f06"
 
 
 def test_regression_policy_consistency_gap_note_and_template_boundary(

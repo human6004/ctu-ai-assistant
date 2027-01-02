@@ -72,9 +72,10 @@ def eventually(check: Callable[[], bool]) -> None:
         sleep(0.05)
 
 
-def memories(web: TestClient) -> dict[str, Any]:
+def memories(web: TestClient, *, automatic: bool = True) -> dict[str, Any]:
     response = web.get(PATH)
     assert response.status_code == 200, response.text
+    assert response.headers["X-Automatic-Memory"] == ("on" if automatic else "off")
     rows = response.json()
     result = {row["key"]: row for row in rows}
     assert len(result) == len(rows)
@@ -304,7 +305,7 @@ def test_memory_is_only_an_assumption_for_the_speaker(
     remote = ScriptedChatModel(make_qa_handler())
     with client(dual_infra, seeded_dual_releases, remote) as web:
         builder.login(web, "ADMIN")
-        assert len(memories(web)) == 4
+        assert len(memories(web, automatic=False)) == 4
         _, without = ask(web, conversation(web), QUESTION)
         assert without[-1]["status"] == "CLARIFY"
         assert "bộ nhớ dài hạn" not in str(without)

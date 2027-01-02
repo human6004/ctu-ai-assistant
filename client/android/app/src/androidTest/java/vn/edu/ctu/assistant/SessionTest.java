@@ -126,6 +126,8 @@ public class SessionTest {
             evaluate("q('.panel .primary').click()");
             waitFor("chat", "q('.shell-mobile textarea')");
             assertTrue(evaluate("return !q('[href*=admin],[href*=legal]')"));
+            // Back dismisses the IME first on devices with a software keyboard.
+            androidx.test.espresso.Espresso.closeSoftKeyboard();
             evaluate("q('.shell-menu').click()");
             waitFor("drawer", "q('dialog[open]')");
             InstrumentationRegistry.getInstrumentation().sendKeyDownUpSync(android.view.KeyEvent.KEYCODE_BACK);
@@ -159,14 +161,14 @@ public class SessionTest {
             activity.recreate();
             waitFor("restore", "q('.shell-mobile textarea')");
             evaluate("q('.shell-account').click()");
-            waitFor("profile", "q('dialog[open] dl')");
-            assertTrue(evaluate("return q('dialog[open] dl').innerText.includes(" + JSONObject.quote(config.getString("email")) + ")"));
+            waitFor("profile", "q('dialog[open] .intro')");
+            assertTrue(evaluate("return q('dialog[open] .intro').innerText.includes(" + JSONObject.quote(config.getString("email")) + ")"));
             // Simulate a native storage failure AFTER a successful server-side password change.
             boolean fault = config.optBoolean("fault");
             if (fault) evaluate("const promise=Capacitor.nativePromise; Capacitor.nativePromise=(p,m,o) => " +
                 "m==='forget' ? Promise.reject(new Error('storage unavailable')) : promise(p,m,o)");
             String replacement = UUID.randomUUID().toString();
-            evaluate("q('dialog[open] .primary').click()");
+            evaluate("[...document.querySelectorAll('dialog[open] button')].find(b=>b.innerText.trim()==='Đổi mật khẩu').click()");
             waitFor("change password", "q('#current')");
             fill("#current", config.getString("password"));
             fill("#replacement", replacement);
@@ -179,8 +181,8 @@ public class SessionTest {
             evaluate("q('form .primary').click()");
             waitFor("returning user", "q('.shell-mobile textarea')");
             evaluate("q('.shell-account').click()");
-            waitFor("account", "q('dialog[open] dl')");
-            evaluate("q('dialog[open] .secondary').click()");
+            waitFor("account", "q('dialog[open] .intro')");
+            evaluate("[...document.querySelectorAll('dialog[open] button')].find(b=>b.innerText.trim()==='Đăng xuất').click()");
             waitFor("logout", "q('#email') && !q('.shell')");
             if (fault) waitFor("warning", "q('[role=alert]')?.innerText.includes('Đã đăng xuất')");
             else assertNull(new SessionStore(app).read());

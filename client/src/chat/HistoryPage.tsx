@@ -1,3 +1,4 @@
+import { when } from "../app/date";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Download, Ellipsis, MessageCircle, Pencil, PencilLine, Search, Trash2 } from "lucide-react";
 import { StateView } from "../app/StateView";
@@ -48,7 +49,30 @@ export function HistoryPage({ controller, onChat }: { controller: ChatController
   const filter = normalizeTitle(query);
   const [results, setResults] = useState<Conversation[]>();
   const [searchError, setSearchError] = useState("");
-  const matches = filter ? results ?? [] : list;
+  const [next, setNext] = useState<string>();
+  const [more, setMore] = useState(false);
+  const pending = useRef<AbortController | null>(null);
+  const matches = results ?? (filter ? [] : list);
+  const cursor = results ? next : filter ? undefined : controller.listCursor;
+
+  async function loadMore() {
+    if (!cursor || more) return;
+    const request = new AbortController();
+    pending.current = request;
+    setMore(true);
+    setSearchError("");
+    try {
+      const page = await conversations(sessionId, request.signal, filter, cursor);
+      if (request.signal.aborted) return;
+      const seen = new Set(matches.map(row => row.conversation_id));
+      setResults([...matches, ...page.data.filter(row => !seen.has(row.conversation_id))]);
+      setNext(page.next);
+    } catch {
+      if (!request.signal.aborted) setSearchError("Không thể tải thêm. Hãy thử lại.");
+    } finally {
+      if (!request.signal.aborted) setMore(false);
+    }
+  }
   const waitingForList = loading || (busy && !list.length) || (!!filter && !results && !searchError);
 
   useLayoutEffect(() => {
@@ -59,17 +83,21 @@ export function HistoryPage({ controller, onChat }: { controller: ChatController
   }, [deleting]);
 
   useEffect(() => {
-    if (!filter) return;
+    setMore(false);
+    setResults(undefined);
+    setNext(undefined);
+    setSearchError("");
+    if (!filter) return () => pending.current?.abort();
     const request = new AbortController();
     const timer = setTimeout(async () => {
       try {
         const items = await conversations(sessionId, request.signal, filter);
-        if (!request.signal.aborted) setResults(items);
+        if (!request.signal.aborted) { setResults(items.data); setNext(items.next); }
       } catch {
         if (!request.signal.aborted) setSearchError("Không thể tìm hội thoại. Hãy thử lại.");
       }
     }, 250);
-    return () => { clearTimeout(timer); request.abort(); };
+    return () => { clearTimeout(timer); request.abort(); pending.current?.abort(); };
   }, [filter, sessionId, list]);
 
   function changeQuery(text: string) {
@@ -145,9 +173,7 @@ export function HistoryPage({ controller, onChat }: { controller: ChatController
                       onClick={() => { onChat(); void open(item); }}>
                       <MessageCircle />
                       <span><span className="history-title">{titleOf(item)}</span>
-                        {item.updated_at && <time dateTime={item.updated_at}>{new Date(item.updated_at).toLocaleString("vi-VN", {
-                          dateStyle: "short", timeStyle: "short",
-                        })}</time>}
+                        {item.updated_at && <time dateTime={item.updated_at}>{when(item.updated_at)}</time>}
                       </span>
                     </button>
                     <details className="history-options" name="conversation-actions"
@@ -179,6 +205,10 @@ export function HistoryPage({ controller, onChat }: { controller: ChatController
               ))}
             </ul>
           )}
+          {matches.length > 0 && searchError && <p role="alert">{searchError}</p>}
+          {cursor && <button className="btn-secondary" disabled={more || busy || loading} onClick={loadMore}>
+            {more ? "Đang tải…" : "Tải thêm hội thoại"}
+          </button>}
         </section>
         {deleting && <dialog ref={confirmation} className="preview-dialog" aria-label="Xóa hội thoại"
           onCancel={event => { event.preventDefault(); if (!busy) setDeleting(undefined); }}>

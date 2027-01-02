@@ -19,7 +19,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from ctu_assistant.endpoints import Embeddings
 from ctu_assistant.graph import queries
-from ctu_assistant.models import EmbeddingPort, RerankerPort
+from ctu_assistant.models import EmbeddingPort
 
 from .public import GraphRelease, UserContext
 from .rules import (
@@ -55,8 +55,6 @@ from .rules import (
     resolve_applicable_rules,
     resolve_unit_version,
 )
-
-type FulltextVariant = Literal["f06", "syllable_only"]
 
 WORD_TOKEN = re.compile(r"[^\W_]+", re.UNICODE)
 QUOTED_PHRASE = re.compile(r'"([^"]+)"|“([^”]+)”')
@@ -245,9 +243,7 @@ class RetrievalConfig:
 
     rrf_k: int = 60
     rrf_top_k: int = 5
-    fulltext_variant: FulltextVariant = "f06"
     structured_conditions_enabled: bool = False
-    reranker_enabled: bool = False
     traversal_relations: tuple[str, ...] = queries.DEFAULT_TRAVERSAL_RELATIONS
 
     def __post_init__(self) -> None:
@@ -357,9 +353,7 @@ class HybridSearchResult:
     candidates_by_channel: dict[str, int]
     fused_unit_count: int
     allowlist_version: str
-    fulltext_variant: FulltextVariant
-    reranker_used: bool = False
-    reranker_fallback: bool = False
+    fulltext_variant: str
     resolutions: list[ResolvedUnitEvidence] = field(default_factory=list)
     required_companions: dict[str, tuple[str, ...]] = field(default_factory=dict)
     regulation_resolution: RegulationResolution | None = None
@@ -1057,16 +1051,13 @@ def _collect_resolved_evidences(
     return merge_evidences(evidences), required_companions
 
 
-def build_fulltext_query(query: str, *, variant: FulltextVariant = "f06") -> str | None:
+def build_fulltext_query(query: str) -> str | None:
     """Build a Lucene-safe Vietnamese full-text query (F-06: syllable, diacritics, no stop-words, phrase priority)."""
     normalized = unicodedata.normalize("NFC", query)
     # Extract tokens preserving Vietnamese diacritics and stop-words; lowercase prevents Lucene AND/OR/NOT injection.
     tokens = [tok.casefold() for tok in WORD_TOKEN.findall(normalized)][:24]
     if not tokens:
         return None
-    if variant == "syllable_only":
-        return " OR ".join(dict.fromkeys(tokens))
-
     clauses: list[str] = []
     seen: set[str] = set()
 
@@ -1372,12 +1363,10 @@ class Retriever:
         graphs: Mapping[str, Driver] | None = None,
         embeddings: EmbeddingPort | None = None,
         *,
-        reranker: RerankerPort | None = None,
         config: RetrievalConfig | None = None,
     ) -> None:
         self.graphs = graphs or {}
         self.embeddings = embeddings
-        self.reranker = reranker
         self.config = config or RetrievalConfig()
 
     def _driver(self, release: GraphRelease) -> Driver:
@@ -1592,41 +1581,6 @@ class Retriever:
                 refs.append(parsed)
         return refs
 
-    async def _maybe_rerank(
-        self, query: str, evidences: list[EvidenceItem], budget: Budget
-    ) -> tuple[list[EvidenceItem], bool, bool]:
-        """Apply optional EXPERIMENTAL RerankerPort; errors or disabled cleanly keep RRF order."""
-        if not self.config.reranker_enabled or self.reranker is None or len(evidences) <= 1:
-            return evidences, False, False
-        reranker = self.reranker
-        remaining = 10.0
-        try:
-            async with budget.semaphore:
-                budget.consume_tool()
-                remaining = budget.remaining_seconds()
-                timeout = min(10.0, remaining)
-                async with asyncio.timeout(timeout):
-                    scores = await asyncio.to_thread(
-                        reranker.rerank, query, [ev.quote for ev in evidences]
-                    )
-            if (
-                not isinstance(scores, list)
-                or len(scores) != len(evidences)
-                or not all(type(s) in (float, int) and math.isfinite(s) for s in scores)
-            ):
-                return evidences, False, True
-            order = sorted(range(len(evidences)), key=lambda i: (-float(scores[i]), i))
-            return [evidences[i] for i in order], True, False
-        except (asyncio.CancelledError, BudgetExceededError):
-            raise
-        except TimeoutError as exc:
-            if remaining <= 10.0:
-                raise budget.expire_deadline() from exc
-            budget.remaining_seconds()
-            return evidences, False, True
-        except Exception:  # noqa: BLE001 - AI_PIPELINE §10: reranker failure keeps RRF order
-            return evidences, False, True
-
     async def hybrid_search(
         self,
         release: GraphRelease,
@@ -1658,8 +1612,7 @@ class Retriever:
         )
         driver = self._driver(release)
         release_id = str(release.release_id)
-        variant = self.config.fulltext_variant
-        ft_query = build_fulltext_query(args.query, variant=variant)
+        ft_query = build_fulltext_query(args.query)
 
         async def run_exact() -> list[tuple[str, str, float]]:
             if not args.document_numbers and not args.unit_labels:
@@ -1822,7 +1775,6 @@ class Retriever:
         driver = self._driver(release)
         release_id = str(release.release_id)
         per_channel = budget.max_candidates_per_channel
-        variant = self.config.fulltext_variant
         channels_used = tuple(name for name, hits in ranked_lists.items() if hits)
         candidates_by_channel = {name: len(hits) for name, hits in ranked_lists.items()}
         dossiers, companions, raw_orgs, raw_rules = (
@@ -1861,9 +1813,6 @@ class Retriever:
             v.get("application_pending") for row in dossiers for v in row["versions"]
         ):
             evidences, required_companions = _collect_resolved_evidences(resolutions)
-            evidences, reranker_used, reranker_fallback = await self._maybe_rerank(
-                args.query, evidences, budget
-            )
             external_refs = await self._read_external_refs(
                 driver, release, [ev.unit_id for ev in evidences], args.as_of, budget
             )
@@ -1875,9 +1824,7 @@ class Retriever:
                 candidates_by_channel=candidates_by_channel,
                 fused_unit_count=len(fused),
                 allowlist_version=queries.TRAVERSAL_ALLOWLIST_VERSION,
-                fulltext_variant=variant,
-                reranker_used=reranker_used,
-                reranker_fallback=reranker_fallback,
+                fulltext_variant="f06",
                 resolutions=resolutions,
                 required_companions=required_companions,
             )
@@ -1980,7 +1927,7 @@ class Retriever:
                     candidates_by_channel=candidates_by_channel,
                     fused_unit_count=len(fused),
                     allowlist_version=queries.TRAVERSAL_ALLOWLIST_VERSION,
-                    fulltext_variant=variant,
+                    fulltext_variant="f06",
                     resolutions=[] if pending else [item],
                     regulation_resolution=pending_resolution,
                 )
@@ -2214,9 +2161,7 @@ class Retriever:
             candidates_by_channel=candidates_by_channel,
             fused_unit_count=len(fused),
             allowlist_version=queries.TRAVERSAL_ALLOWLIST_VERSION,
-            fulltext_variant=variant,
-            reranker_used=False,
-            reranker_fallback=False,
+            fulltext_variant="f06",
             resolutions=resolutions,
             required_companions=required_companions,
             regulation_resolution=reg_resolution,
@@ -2296,7 +2241,7 @@ class Retriever:
                 ranked_lists["exact"] = [
                     (str(r["unit_id"]), str(r["matched_version_id"])) for r in e_rows
                 ]
-            ft_query = build_fulltext_query(cleaned_target, variant=self.config.fulltext_variant)
+            ft_query = build_fulltext_query(cleaned_target)
             if ft_query:
                 f_rows = await self._read(
                     budget,

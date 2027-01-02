@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState, type RefObject, type SubmitEvent } from "react";
+import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState, type RefObject, type SubmitEvent } from "react";
 import {
   ArrowUp, BookOpen, CalendarDays, CircleAlert, LoaderCircle, MessageCircle,
   PencilLine, RefreshCw, Sparkles, Square, ThumbsDown,
@@ -125,6 +125,9 @@ export type ChatController = {
   address: string;
   list: chat.Conversation[];
   listError?: string;
+  listCursor?: string;
+  older?: () => Promise<void>;
+  paging: boolean;
   active?: chat.Conversation;
   lines: Line[];
   reported: (runId: string) => void;
@@ -157,6 +160,10 @@ export function useChat(
   onSelectDone?: (focusTarget?: HTMLElement | null) => void,
 ): ChatController {
   const [list, setList] = useState<chat.Conversation[]>([]);
+  const [listCursor, setListCursor] = useState<string>();
+  const [messageCursor, setMessageCursor] = useState<string>();
+  const [paging, setPaging] = useState(false);
+  const olderRead = useRef<AbortController | null>(null);
   const [listError, setListError] = useState<string>();
   const [active, setActive] = useState<chat.Conversation>();
   const [lines, setLines] = useState<Line[]>([]);
@@ -320,7 +327,7 @@ export function useChat(
     revision.current++;
     setActive(undefined);
     target.current = null;
-    setLines([]);
+    showMessages([]);
     setProgress("");
     setDraft("");
     setIssue({text: "Chưa thể xác định hội thoại. Chưa xác nhận yêu cầu tạo. Hãy thử đọc lại hoặc chọn từ Lịch sử.", reload:true, blocking:true});
@@ -346,6 +353,7 @@ export function useChat(
       history.replaceState(state, "");
     }
     if (id && !chatMatch) void rememberConversation(chatView, id);
+    if (conversation) known.current.set(conversation.conversation_id, conversation);
     target.current = id ?? null;
     setActive(conversation);
   }
@@ -372,10 +380,42 @@ export function useChat(
         other.run_id === row.run_id && other.role === "assistant" && (other.message_kind ?? "answer") === "answer"));
   }
 
-  async function readResult(conversationId: string, runId: string, signal: AbortSignal, visible: () => boolean) {
-    const rows = await chat.messages(user.login_session_id, conversationId, signal);
-    if (!visible()) return;
+  function showMessages(rows: chat.Message[], next?: string) {
+    olderRead.current?.abort();
+    setPaging(false);
+    setMessageCursor(next);
     setLines(rows.map(row => ({ ...row, id: row.message_id })));
+  }
+
+  useEffect(() => {
+    setPaging(false);
+    return () => olderRead.current?.abort();
+  }, [view, active?.conversation_id, loading]);
+
+  async function loadOlder() {
+    if (!active || !messageCursor || paging) return;
+    const request = new AbortController();
+    olderRead.current = request;
+    setPaging(true);
+    try {
+      const {data,next} = await chat.messages(user.login_session_id, active.conversation_id, request.signal, messageCursor);
+      if (request.signal.aborted || target.current !== active.conversation_id) return;
+      pinnedToBottom.current = false;
+      setLines(current => [...data.map(row => ({...row,id:row.message_id})), ...current]);
+      setMessageCursor(next);
+    } catch (error) {
+      if (request.signal.aborted) return;
+      const text = handleChatError(error);
+      if (text) setIssue({text, reload:true});
+    } finally {
+      if (!request.signal.aborted) setPaging(false);
+    }
+  }
+
+  async function readResult(conversationId: string, runId: string, signal: AbortSignal, visible: () => boolean) {
+    const {data:rows, next} = await chat.messages(user.login_session_id, conversationId, signal);
+    if (!visible()) return;
+    showMessages(rows, next);
     if (!rows.some(row => row.run_id === runId && row.execution !== "running")) {
       setIssue({ text: readError(conversationId, "Không thể nối lại luồng. Hãy tải lại hội thoại."), reload: true });
       return;
@@ -444,7 +484,7 @@ export function useChat(
       stopWatching();
       target.current = null;
       setActive(undefined);
-      setLines([]);
+      showMessages([]);
       setDraft("");
       setReply(undefined);
       setIssue(undefined);
@@ -480,8 +520,9 @@ export function useChat(
     // Supersede only by a newer list read, not by a pending POST or a receipt lookup.
     if (listRead.current?.signal !== signal) listRead.current?.abort();
     try {
-      const recent = await chat.conversations(user.login_session_id, signal);
+      const {data:recent, next} = await chat.conversations(user.login_session_id, signal);
       if (signal.aborted) return;
+      setListCursor(next);
       setListError(undefined);
       // The first question may have committed since this list was requested.
       const items = recent.map(item => {
@@ -489,9 +530,13 @@ export function useChat(
         return !item.title && knownItem?.title ? knownItem : item;
       });
       for (const item of items) known.current.set(item.conversation_id, item);
-      setList(items);
+      // Preserve pages loaded in History when a tab refresh returns the same first page.
+      setList(previous => previous.length === items.length && items.every((item, i) =>
+        item.conversation_id === previous[i].conversation_id &&
+        item.updated_at === previous[i].updated_at && item.title === previous[i].title
+      ) ? previous : items);
       setActive(previous => items.find(item => item.conversation_id === previous?.conversation_id) ?? previous);
-      return items;
+      return {items, next};
     } catch (error) {
       if (signal.aborted) return;
       const text = handleChatError(error);
@@ -528,7 +573,7 @@ export function useChat(
       setIssue(undefined);
       if (!check || !selected) {
         setDraft("");
-        setLines([]);
+        showMessages([]);
       }
       setProgress("");
     }
@@ -606,7 +651,7 @@ export function useChat(
           const recent = await refreshList(signal, !listOnly);
           if (signal.aborted || (!recent && !needsMatch)) return;
           if (needsMatch) {
-            remembered = recent && await matchConversation(ref, recent.map(item => item.conversation_id));
+            remembered = recent && await matchConversation(ref, recent.items.map(item => item.conversation_id));
             if (!remembered) {
               // A valid same-session destination can fall outside the most recent page.
               remembered = await conversationViews.restore(ref);
@@ -646,15 +691,15 @@ export function useChat(
       if (selected) {
         const recoveredRuns = receipts.current.get(selected.conversation_id);
         if (!check || recoveredRuns?.size) setDraft(drafts.current.get(selected.conversation_id) ?? "");
-        const saved = await chat.messages(user.login_session_id, selected.conversation_id, signal);
+        const {data:saved, next} = await chat.messages(user.login_session_id, selected.conversation_id, signal);
         if (signal.aborted) return;
-        if (!selected.title && saved[0]?.role === "user") {
+        if (!next && !selected.title && saved[0]?.role === "user") {
           const item = {...selected, title: questionTitle(saved[0].text)};
           known.current.set(item.conversation_id, item);
           setActive(item);
           setList(previous => [item, ...previous.filter(c => c.conversation_id !== item.conversation_id)]);
         }
-        setLines(saved.map(item => ({ ...item, id: item.message_id })));
+        showMessages(saved, next);
         if (operation.current?.conversationId === selected.conversation_id) return;
         if (unconfirmed(selected.conversation_id)) {
           setIssue({text: "Chưa xác nhận lượt gửi. Chỉ tải lại bản lưu.", reload: true});
@@ -704,6 +749,13 @@ export function useChat(
     else if (view === "history") refreshRecents();
   }, [view, user.login_session_id, sending, editing]);
 
+  // A selection outside the first page still needs a visibility check for deletion.
+  const syncMessages = useEffectEvent((rows: chat.Message[], next?: string) => {
+    const start = next && rows.length ? lines.findIndex(line => line.id === rows[0].message_id) : -1;
+    if (start <= 0) return showMessages(rows, next);
+    setLines([...lines.slice(0, start), ...rows.map(row => ({...row, id:row.message_id}))]);
+  });
+
   useEffect(() => {
     if (!view || busy || issue) return;
     const id = active?.conversation_id;
@@ -713,19 +765,24 @@ export function useChat(
       if (document.hidden || signal.aborted || operation.current || pendingEdit.current) return;
       const recent = await refreshList(signal);
       if (!recent || signal.aborted || !id || target.current !== id) return;
-      const item = recent.find(row => row.conversation_id === id);
-      if (!item) {
+      const item = recent.items.find(row => row.conversation_id === id);
+      if (!item && !recent.next) {
         forget(id);
         if (view === "chat") select();
-      } else if (view === "chat" && item.updated_at !== active?.updated_at && !unconfirmed(id)) {
+      } else if (view === "chat" && (!item || item.updated_at !== active?.updated_at) && !unconfirmed(id)) {
         try {
-          const rows = await chat.messages(user.login_session_id, id, signal);
+          const {data:rows, next} = await chat.messages(user.login_session_id, id, signal);
           if (signal.aborted || operation.current || target.current !== id) return;
-          setLines(rows.map(row => ({ ...row, id: row.message_id })));
+          syncMessages(rows, next);
           const pending = runningQuestion(id, rows);
           if (pending) void watchSaved(id, pending);
         } catch (error) {
-          if (signal.aborted) return;
+          if (signal.aborted || target.current !== id) return;
+          if (error instanceof Error && "status" in error && error.status === 404) {
+            forget(id);
+            select();
+            return;
+          }
           const text = handleChatError(error);
           if (text) setIssue({ text, reload: true });
         }
@@ -765,7 +822,7 @@ export function useChat(
             current.current?.abort();
             target.current = null;
             setActive(undefined);
-            setLines([]);
+            showMessages([]);
             setDraft("");
             setLoading(false);
             setIssue(undefined);
@@ -888,7 +945,7 @@ export function useChat(
     setProgress("");
     setIssue(undefined);
     select(undefined, view === "chat" && !!active);
-    setLines([]);
+    showMessages([]);
     setDraft("");
     inputRef.current?.focus();
   }
@@ -1004,9 +1061,9 @@ export function useChat(
   async function refreshConflict(destination: string, signal: AbortSignal, visible: () => boolean, text: string) {
     if (!visible()) return;
     try {
-      const rows = await chat.messages(user.login_session_id, destination, signal);
+      const {data:rows, next} = await chat.messages(user.login_session_id, destination, signal);
       if (!visible()) return;
-      setLines(rows.map(row => ({ ...row, id: row.message_id })));
+      showMessages(rows, next);
       const running = runningQuestion(destination, rows);
       if (running) void watchSaved(destination, running);
     } catch (error) {
@@ -1343,6 +1400,9 @@ export function useChat(
     observedId: observed?.runId,
     unsent: !!active && unsent.current.has(active.conversation_id),
     list,
+    listCursor,
+    older: messageCursor ? loadOlder : undefined,
+    paging,
     listError,
     active,
     lines,
@@ -1435,13 +1495,15 @@ export function ChatMain({ controller }: { controller: ChatController }) {
 
   useEffect(() => { setFeedback(undefined); }, [active?.conversation_id, loading]);
 
-  function pairedQuestion(answer: Line) {
-    if (!answer.run_id) return;
-    const pair = lines.filter(
-      line => line.run_id === answer.run_id && line.message_kind !== "clarify" && line.message_kind !== "clarification_reply",
-    );
-    if (pair.length === 2 && pair[0].role === "user" && pair[1] === answer) return pair[0];
-  }
+  const last = new Map<Line["run_id"], number>();
+  const pairs = new Map<string, Line[]>();
+  lines.forEach((line,index) => {
+    last.set(line.run_id, index);
+    if (!line.run_id || line.message_kind === "clarify" || line.message_kind === "clarification_reply") return;
+    const pair = pairs.get(line.run_id) ?? [];
+    pair.push(line);
+    pairs.set(line.run_id, pair);
+  });
 
   return (
     <div className="chat-shell">
@@ -1473,12 +1535,15 @@ export function ChatMain({ controller }: { controller: ChatController }) {
         ) : (
           <div className="transcript" ref={transcriptRef} role="log" aria-label="Tin nhắn">
             <div className="measure">
+              {controller.older && <button className="btn-secondary" disabled={busy || controller.paging}
+                onClick={controller.older}>{controller.paging ? "Đang tải…" : "Tải tin nhắn cũ hơn"}</button>}
               {controller.unsent && <p>Hội thoại đã tạo. Tab này chưa gửi câu hỏi đầu tiên.</p>}
               {active && !controller.unsent && !lines.length && !busy && <p>Hội thoại đã tạo, chưa có tin nhắn được xác nhận.</p>}
               {lines.map((line, index) => {
-                const isLastOfRun = lastIndex(lines, item => item.run_id === line.run_id) === index;
+                const isLastOfRun = last.get(line.run_id) === index;
                 const isActiveClarify = pendingClarify?.id === line.id;
-                const question = line.role === "assistant" ? pairedQuestion(line) : undefined;
+                const pair = line.run_id ? pairs.get(line.run_id) : undefined;
+                const question = line.role === "assistant" && pair?.length === 2 && pair[0].role === "user" && pair[1] === line ? pair[0] : undefined;
                 return (
                 <article className={line.role} key={line.id}>
                   {line.role === "assistant" && <AssistantAuthor />}

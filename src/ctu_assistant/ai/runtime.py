@@ -21,7 +21,7 @@ from langgraph.graph import END, START, StateGraph
 from langgraph.types import Command, Interrupt, interrupt
 from neo4j import Driver
 
-from ctu_assistant.models import ChatModelPort, EmbeddingPort, RerankerPort, ToolModel
+from ctu_assistant.models import ChatModelPort, EmbeddingPort, ToolModel
 
 from . import agent, memory, planning
 from . import answer as answer_mod
@@ -150,8 +150,6 @@ class State(TypedDict, total=False):
     fused_unit_count: int
     allowlist_version: str | None
     fulltext_variant: str | None
-    reranker_used: bool
-    reranker_fallback: bool
     tried_targets: list[str]
     pending_target: str | None
     generated_draft: answer_mod.GeneratedDraft | None
@@ -454,7 +452,6 @@ class Runtime:
         *,
         embeddings: EmbeddingPort | None = None,
         graphs: Mapping[str, Driver] | None = None,
-        reranker: RerankerPort | None = None,
         retrieval_config: RetrievalConfig | None = None,
         budget_config: BudgetConfig | None = None,
         model_timeout: float = DEFAULT_MODEL_TIMEOUT,
@@ -481,9 +478,7 @@ class Runtime:
             if isinstance(model, ToolModel)
             else BudgetConfig()
         )
-        self.retriever = Retriever(
-            graphs, embeddings, reranker=reranker, config=self.retrieval_config
-        )
+        self.retriever = Retriever(graphs, embeddings, config=self.retrieval_config)
         self.model_timeout = model_timeout
         self.checkpointer: BaseCheckpointSaver[Any] = checkpointer or InMemorySaver()
 
@@ -656,9 +651,6 @@ class Runtime:
             allowlist_version=state.get("allowlist_version"),
             fulltext_variant=state.get("fulltext_variant"),
             structured_conditions_enabled=self.retrieval_config.structured_conditions_enabled,
-            reranker_enabled=self.retrieval_config.reranker_enabled,
-            reranker_used=bool(state.get("reranker_used", False)),
-            reranker_fallback=bool(state.get("reranker_fallback", False)),
             retrieval_iterations=budget.iterations if budget else 0,
             tool_calls=budget.tool_calls if budget else 0,
             model_calls=budget.model_calls if budget else 0,
@@ -1554,8 +1546,6 @@ class Runtime:
             fused_unit_count=max(state.get("fused_unit_count", 0), res.fused_unit_count),
             allowlist_version=res.allowlist_version,
             fulltext_variant=res.fulltext_variant,
-            reranker_used=bool(state.get("reranker_used", False) or res.reranker_used),
-            reranker_fallback=bool(state.get("reranker_fallback", False) or res.reranker_fallback),
         )
         if res.regulation_resolution is not None:
             updates["regulation_resolution"] = res.regulation_resolution
@@ -2529,9 +2519,6 @@ class Runtime:
                     "used_assumption_sources": list(
                         dict.fromkeys([*trace.used_assumption_sources, *sources])
                     ),
-                    "reranker_used": trace.reranker_used or bool(result and result.reranker_used),
-                    "reranker_fallback": trace.reranker_fallback
-                    or bool(result and result.reranker_fallback),
                     "candidates_by_channel": {
                         **trace.candidates_by_channel,
                         "assignments": budget.assignment_candidates,
@@ -2620,8 +2607,6 @@ class Runtime:
             channels_used=[],
             allowlist_version=None,
             fulltext_variant=None,
-            reranker_used=False,
-            reranker_fallback=False,
             candidates_by_channel={},
             fused_unit_count=0,
             tried_targets=[],

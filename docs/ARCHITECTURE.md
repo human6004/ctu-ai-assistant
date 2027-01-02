@@ -46,4 +46,4 @@ flowchart TD
 
 ## Mở nguồn sau khi tải lại
 
-Web lấy lịch sử qua REST. Khi chủ hội thoại chọn **Mở đoạn nguồn**, API đối chiếu `run_id` và `fragment_id` với trích dẫn đã lưu, kiểm hash tệp, trang, khoảng byte và nguyên văn. Giữ kho nguồn kể cả khi tái dùng đích Neo4j. Nếu không thể đối chiếu, Web báo lỗi. Tra nguyên văn theo định danh vẫn chạy khi model ngừng phục vụ nếu đủ căn cứ độc lập.
+Web đọc tối đa 100 hội thoại hoặc 200 tin nhắn mỗi trang qua REST, dùng `X-Next-Cursor` để đọc tiếp. Tìm kiếm giải mã tiêu đề theo lô phía máy chủ. Xuất toàn bộ vẫn bao gồm mọi trang. Các lượt đọc kho tri thức dùng token đã kiểm tra. Cookie làm mới vẫn được xoay trong khóa phiên. Khi chủ hội thoại chọn **Mở đoạn nguồn**, API đối chiếu `run_id` và `fragment_id` với trích dẫn đã lưu, kiểm hash tệp, trang, khoảng byte và nguyên văn. Giữ kho nguồn kể cả khi tái dùng đích Neo4j. Nếu không thể đối chiếu, Web báo lỗi. Tra nguyên văn theo định danh vẫn chạy khi model ngừng phục vụ nếu đủ căn cứ độc lập.

@@ -23,6 +23,8 @@ def test_editor(owner: str, web: TestClient, tmp_path: Path) -> None:
     login(web, "USER")
     assert web.get("knowledge").status_code == 403
     assert web.get("knowledge/schema").status_code == 403
+    assert web.get("knowledge/progress").status_code == 403
+    assert web.get(f"knowledge/releases/{uuid4()}/revisions").status_code == 403
     assert web.get(f"knowledge/graph/{uuid4()}").status_code == 403
     assert (
         web.post(
@@ -212,7 +214,9 @@ def test_editor(owner: str, web: TestClient, tmp_path: Path) -> None:
         assert blocked.status_code == 409 and "Markdown" in blocked.text, blocked.text
 
 
-def test_exact_pdf_and_old_source_after_update(tmp_path: Path) -> None:
+def test_exact_pdf_and_old_source_after_update(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
     embedder = Embeddings()
     pdf = Path("tests/fixtures/text.pdf").read_bytes()
     original = "Article 1. Public test."
@@ -266,7 +270,23 @@ def test_exact_pdf_and_old_source_after_update(tmp_path: Path) -> None:
             graph_url = f"knowledge/graph/{release}"
             if text == edited:
                 first_url = graph_url
-            simple = web.get(graph_url, params={"q": text, "document": doc["id"]}).json()
+
+                def offline(*args: object, **kwargs: object) -> None:
+                    raise ValueError from TimeoutError("PRIVATE_GRAPH_DETAIL")
+
+                state = web.app.state  # type: ignore[attr-defined]
+                browse = state.browse
+                try:
+                    state.browse = offline
+                    error = web.get(graph_url, params={"q": "PRIVATE_QUERY"})
+                finally:
+                    state.browse = browse
+                assert error.status_code == 503
+                assert "graph_read_failed" in caplog.text and "TimeoutError" in caplog.text
+                assert "PRIVATE_" not in caplog.text + error.text
+            response = web.get(graph_url, params={"q": text, "document": doc["id"]})
+            assert response.status_code == 200, response.headers["X-Request-ID"]
+            simple = response.json()
             assert simple["center"]["label"] == "LegalUnit"
             assert simple["center"]["title"] == "Điều 1"
             assert simple["center"]["owner"] == body["number"]
@@ -348,6 +368,10 @@ def test_exact_pdf_and_old_source_after_update(tmp_path: Path) -> None:
         assert "Nguyên văn PDF" not in fallback[-1]["text"]
         jobs = web.get("knowledge").json()["jobs"]
         backup = next(j["release_id"] for j in jobs if j["state"] == "Retired")
+        assert all(j["revisions"] is None for j in jobs if j["state"] == "Retired")
+        assert web.get(f"knowledge/releases/{backup}/revisions").json()
+        progress = web.get("knowledge/progress").json()
+        assert "documents" not in progress and "jobs" in progress
         with psycopg.connect(owner) as db:
             db.execute("""UPDATE app.build_settings SET embedding =
                 embedding || '{"model_id":"different"}'::jsonb""")
@@ -490,7 +514,10 @@ def test_markdown_round_trip_and_reanalysis(
     url = "knowledge/documents/" + job["id"]
     first = web.get(url).json()
     assert first["blocks"][0]["markdown"].startswith("Article")
-    raw = data + b"\n% external"
+    # Fill a PDF comment before startxref without changing the object offsets.
+    raw = data.replace(b"startxref", b"%" + b" " * (20_000_000 - len(data) - 2) + b"\nstartxref")
+    assert len(raw) == 20_000_000
+    assert web.post("knowledge/upload", content=raw + b" ", headers=headers).status_code == 413
     package = {
         "source": base64.b64encode(raw).decode(),
         "sha256": sha256(raw).hexdigest(),
@@ -499,6 +526,7 @@ def test_markdown_round_trip_and_reanalysis(
     outside = web.post(
         "knowledge/upload?auto=false", content=json.dumps(package).encode(), headers=headers
     )
+    assert outside.status_code == 202, outside.text
     assert worker.import_once(dsn, tmp_path)
     external = web.get("knowledge/documents/" + outside.json()["id"]).json()
     assert external["method"] == "markdown" and external["stale"]

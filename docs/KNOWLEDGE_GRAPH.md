@@ -14,7 +14,7 @@ Sau khi đồng ý xử lý dữ liệu, `LEGAL_OFFICER` hoặc `ADMIN` có th�
 
 ## Từ tệp gốc đến nội dung đã duyệt
 
-Trên Web máy tính chạy với `-AI`, LEGAL_OFFICER hoặc ADMIN vào **Quản trị → Quản lý tri thức**. Chọn nhiều tệp một lần. Mỗi bản gốc tối đa 10 MB, 100 trang và 300.000 ký tự. Hệ thống nhận từng tệp độc lập, bỏ tệp trùng theo nội dung. Có thể rời trang, quay lại xem trạng thái và thử lại từng lỗi. Sửa bản trích đã có bằng cách mở tài liệu đó.
+Trên Web máy tính chạy với `-AI`, LEGAL_OFFICER hoặc ADMIN vào **Quản trị → Quản lý tri thức**. Chọn nhiều tệp một lần. Mỗi bản gốc tối đa 20 MB (20.000.000 byte), 100 trang và 300.000 ký tự trích xuất. Gói JSON tối đa 32 MB, gồm bản gốc mã hóa Base64 và nội dung đối chiếu. Tệp Markdown đính kèm tối đa 1,6 MB và 400.000 ký tự. Hệ thống nhận từng tệp độc lập, bỏ tệp trùng theo nội dung. Có thể rời trang, quay lại xem trạng thái và thử lại từng lỗi. Sửa bản trích đã có bằng cách mở tài liệu đó.
 
 - **PDF, ảnh và Word.** PDF ưu tiên lớp chữ. Tesseract đọc trang scan, trang xoay hoặc cắt khung và ảnh JPEG/PNG. Trên trang có lớp chữ, chỉ nhận dạng thêm vùng ảnh chiếm ít nhất 12% trang và không chứa tâm dòng chữ đã trích. Kiểm số, dấu và cột trong bảng. DOCX đọc đoạn và hàng bảng trong phần thân rồi dàn trang để đối chiếu. Trang này có thể khác bản in. Với biểu đồ, ảnh nhúng, bố cục phức tạp hoặc DOC cũ, hãy xuất PDF trước.
 - **Markdown.** Chọn **Kiểm tra Markdown trước** hoặc **Tự động phân tích bằng AI** khi tải. Để bỏ qua OCR, chọn cùng lúc bản gốc và một tệp UTF-8 cùng tên, chẳng hạn `qd.pdf` và `qd.md`. Phân trang bằng `<!-- page -->`, số trang phải khớp. Markdown bên ngoài chỉ định vị đến trang. Tệp **Tải Markdown** dùng cùng quy ước.

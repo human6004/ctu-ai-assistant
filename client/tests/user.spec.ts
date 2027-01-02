@@ -908,6 +908,9 @@ test("22 · Lịch sử nối hai trang cắt giữa câu hỏi và câu trả l
   await go(page, "Lịch sử");
   await onePerPage(page, `**/conversations/${id}/messages*`);
   await page.getByRole("main").getByRole("button", { name: /Trợ lý làm được gì/ }).click();
+  await expect(page.getByRole("log").getByRole("article")).toHaveCount(1);
+  await expect(page.getByRole("button", { name: "Báo sai" })).toHaveCount(0);
+  await page.getByRole("button", { name: "Tải tin nhắn cũ hơn" }).click();
   await expect(page.getByRole("log").getByRole("article")).toHaveText([/Trợ lý làm được gì/, /Đại học Cần Thơ/]);
   await page.getByRole("button", { name: "Báo sai" }).click();
   const dialog = page.getByRole("dialog", { name: "Báo sai câu trả lời" });
@@ -985,9 +988,14 @@ test("22 · Từ Tài khoản mở hội thoại ở trang sau, không lẫn câ
   await onePerPage(page, "**/api/v1/conversations*");
   const loaded = page.waitForResponse(/\/conversations\?cursor=/, { timeout: 5000 });
   await page.getByRole("link", { name: "Xem lịch sử hội thoại" }).click();
+  await expect(page.getByRole("main").getByRole("listitem")).toHaveCount(1);
+  await page.getByRole("button", { name: "Tải thêm hội thoại" }).click();
   await loaded;
   const main = page.getByRole("main");
   await expect(main.getByRole("listitem")).toHaveCount(2);
+  const refresh = page.waitForResponse("**/api/v1/conversations");
+  await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+  await refresh;
   await main.getByRole("button", { name: /Xin chào/ }).click();
   await expect(page.getByRole("log")).toContainText("Đại học Cần Thơ");
   await expect(page.getByRole("log")).not.toContainText("Nghỉ phép");

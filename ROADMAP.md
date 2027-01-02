@@ -10,7 +10,7 @@
 
 ## Cụm 3 — Quản lý tri thức
 
-**Đã thử xuyên suốt trên dữ liệu mô phỏng.** Web nhập lô PDF có chữ, scan và hỗn hợp, ảnh, DOCX và JSON kèm bản gốc. Worker đọc văn bản hoặc nhận dạng chữ. Người nhập có thể kèm Markdown, đối chiếu trước hoặc cho AI phân tích ngay. LLM đề xuất thông tin, cấu trúc và liên kết theo JSON Schema. Người duyệt đối chiếu từng tài liệu, xác nhận liên kết và phát hành theo đợt. Đã kiểm sửa một điều theo ngày, giữ điều khác, nguồn cũ và khôi phục. Vẫn cần kiểm bảng, bố cục khó và sửa đổi nhiều tầng bằng tay. Xem [phạm vi hỗ trợ](docs/KNOWLEDGE_GRAPH.md).
+**Đã thử trên dữ liệu mô phỏng và một phần văn bản công khai CTU.** Đã nhập PDF scan 12 trang, 14,75 MB của Quyết định 25/QĐ-ĐHCT, đối chiếu ngày ký, duyệt riêng Điều 2 trong môi trường thử, dựng đồ thị và mở lại ảnh nguồn từ câu trả lời trích nguyên văn. Kết quả này chưa xác nhận các điều khác hoặc chất lượng hỏi đáp tự nhiên. Web nhập lô PDF có chữ, scan và hỗn hợp, ảnh, DOCX và JSON kèm bản gốc. Worker đọc văn bản hoặc nhận dạng chữ. Người nhập có thể kèm Markdown, đối chiếu trước hoặc cho AI phân tích ngay. LLM đề xuất thông tin, cấu trúc và liên kết theo JSON Schema. Người duyệt đối chiếu từng tài liệu, xác nhận liên kết và phát hành theo đợt. Đã kiểm sửa một điều theo ngày, giữ điều khác, nguồn cũ và khôi phục. Vẫn cần kiểm bảng, bố cục khó và sửa đổi nhiều tầng bằng tay. Xem [phạm vi hỗ trợ](docs/KNOWLEDGE_GRAPH.md).
 
 ## Cụm 4 — AI Agent
 

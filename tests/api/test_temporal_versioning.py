@@ -5,7 +5,6 @@ from __future__ import annotations
 import asyncio
 import json
 import math
-from collections.abc import Iterator
 from datetime import date
 from pathlib import Path
 from typing import Any
@@ -13,10 +12,9 @@ from uuid import UUID
 
 import pytest
 from fakes.models import ScriptedChatModel
-from fastapi.testclient import TestClient
+from fixtures import builder
 from fixtures.builder import (
-    ask_with_history,
-    graph_stack,
+    ask_and_read,
     login,
     make_client,
     put,
@@ -755,16 +753,7 @@ def build_temporal_snapshot(root: Path) -> str:
     return put(root, json.dumps({"version": "v1", "records": records}, ensure_ascii=False))
 
 
-def ask_and_read(
-    web: TestClient, question: str
-) -> tuple[str, list[dict[str, Any]], list[dict[str, Any]], dict[str, Any]]:
-    return ask_with_history(web, question)[1:]
-
-
-@pytest.fixture(scope="module")
-def infra() -> Iterator[tuple[str, dict[str, Driver]]]:
-    with graph_stack() as (owner, _, drivers):
-        yield owner, drivers
+infra = builder.graph_infra
 
 
 @pytest.fixture(scope="module")

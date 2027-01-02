@@ -18,6 +18,7 @@ x-graph: &graph
 
 x-neo4j: &neo4j
   image: neo4j:5.26-community
+  stop_grace_period: 1m
   networks: [database]
   environment:
     NEO4J_AUTH_FILE: /run/secrets/auth
@@ -47,6 +48,7 @@ services:
     secrets: [blue_auth, green_auth, builder_password]
     volumes: [sources:/var/lib/ctu-files]
   worker:
+    init: true
     image: ${COMPOSE_PROJECT_NAME}-api
     pull_policy: never
     command: ["python", "-m", "ctu_assistant.worker"]
