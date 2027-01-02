@@ -19,7 +19,7 @@ from psycopg.types.json import Jsonb
 from ctu_assistant import audit, files, ingestion, pdf, registry
 from ctu_assistant.ingestion import KINDS, PARTIAL, Content, Input, Package
 
-from . import identity, releases
+from . import catalog, identity, releases
 from .identity import DB, Bearer, Pool, UserProfile
 from .limits import check_ip
 
@@ -54,7 +54,9 @@ class Prepare(Input):
 
 
 @contextmanager
-def access(request: Request, credentials: Bearer) -> Iterator[tuple[DB, UserProfile, Path]]:
+def access(
+    request: Request, credentials: Bearer, cleanup: list[str] | None = None
+) -> Iterator[tuple[DB, UserProfile, Path]]:
     pool: Pool = request.app.state.pool
     with pool.connection() as db:
         actor = releases.officer(db, request, credentials)
@@ -68,17 +70,150 @@ def access(request: Request, credentials: Bearer) -> Iterator[tuple[DB, UserProf
             raise HTTPException(503, "Cần bật chế độ AI và kho tài liệu.")
         yield db, actor, root
         identity.guard_write(db, actor.id, actor.login_session_id)
+        if cleanup:
+            # Release files only after deletion commits, serialized against a new upload.
+            db.commit()
+            db.execute("SELECT pg_advisory_xact_lock(709)")
+            # CLI snapshots have no snapshot_revisions but can share a source with a draft.
+            candidates = set(cleanup)
+            for row in db.execute("""SELECT snapshot_hash FROM app.data_snapshots s
+                WHERE NOT EXISTS (SELECT FROM app.snapshot_revisions r WHERE r.snapshot_id=s.snapshot_id)"""):
+                try:
+                    records = json.loads(files.read(root, row["snapshot_hash"]))
+                    candidates.difference_update(item["source_hash"] for item in records)
+                except (OSError, ValueError, KeyError, TypeError):
+                    logging.getLogger("ctu.requests").warning(
+                        "Cannot verify snapshot references, retaining draft files"
+                    )
+                    return
+            for digest in candidates:
+                if (
+                    digest
+                    and not db.execute(
+                        """SELECT 1 FROM app.documents WHERE pdf_hash=%(hash)s
+                    UNION ALL SELECT 1 FROM app.imports WHERE digest=%(hash)s
+                    UNION ALL SELECT 1 FROM app.approvals WHERE record->>'source_hash'=%(hash)s
+                    UNION ALL SELECT 1 FROM app.data_snapshots WHERE snapshot_hash=%(hash)s""",
+                        {"hash": digest},
+                    ).fetchone()
+                ):
+                    files.discard(root, digest)
+
+
+@router.delete("/organization/{code}", operation_id="removeOrganization")
+def remove_unit(request: Request, credentials: Bearer, code: catalog.Code, version: int) -> None:
+    with access(request, credentials) as (db, actor, _):
+        if actor.role != "ADMIN":
+            raise HTTPException(403, "Chỉ ADMIN được xóa đơn vị.")
+        db.execute("SELECT pg_advisory_xact_lock(709)")
+        unit = catalog.directory(db).get(code)
+        if not unit or unit.version != version:
+            raise HTTPException(409, "Danh bạ đã thay đổi. Hãy tải lại.")
+        if db.execute(
+            """SELECT 1 FROM app.organizations WHERE data->>'parent'=%(code)s OR data->>'successor'=%(code)s
+            UNION ALL SELECT 1 FROM app.dossiers WHERE data->>'owner'=%(code)s OR data->>'issued_by'=%(code)s OR data->'applies' ? %(code)s
+            UNION ALL SELECT 1 FROM app.revisions WHERE content->>'issued_by'=%(code)s OR content->'applies' ? %(code)s""",
+            {"code": code},
+        ).fetchone():
+            raise HTTPException(
+                409, "Đơn vị còn liên kết hoặc lịch sử. Hãy ngừng hoạt động để giữ đối chiếu."
+            )
+        db.execute("DELETE FROM app.organizations WHERE code=%s", (code,))
+
+
+@router.delete("/dossiers/{key}", operation_id="discardDraft")
+def discard(
+    request: Request, credentials: Bearer, key: UUID, version: int, revision: UUID | None = None
+) -> None:
+    cleanup: list[str] = []
+    with access(request, credentials, cleanup) as (db, _, _):
+        db.execute("SELECT pg_advisory_xact_lock(709)")
+        row = db.execute(
+            """SELECT (SELECT version FROM app.catalog WHERE id=%(id)s) AS version,
+            (SELECT id FROM app.revisions WHERE document_id=%(id)s ORDER BY sequence DESC LIMIT 1) AS revision""",
+            {"id": key},
+        ).fetchone()
+        if (
+            not row
+            or not (row["version"] or row["revision"])
+            or (row["version"] or 0) != version
+            or row["revision"] != revision
+        ):
+            raise HTTPException(409, "Hồ sơ đã thay đổi. Hãy tải lại.")
+        if db.execute(
+            """SELECT 1 FROM app.snapshot_revisions s JOIN app.revisions r ON r.id=s.revision WHERE r.document_id=%(id)s
+            UNION ALL SELECT 1 FROM app.imports WHERE coalesce(dossier,id)=%(id)s AND state NOT IN ('ready','failed')
+            UNION ALL SELECT 1 FROM app.catalog WHERE data->'links' @> %(target)s
+            UNION ALL SELECT 1 FROM app.approvals a JOIN app.revisions r ON r.id=a.revision
+            WHERE r.document_id<>%(id)s AND r.content->'relations' @> %(target)s
+            UNION ALL SELECT 1 FROM (SELECT DISTINCT ON(document_id) content FROM app.revisions ORDER BY document_id,sequence DESC) r
+            WHERE content->'relations' @> %(target)s""",
+            {"id": key, "target": Jsonb([{"target": str(key)}])},
+        ).fetchone():
+            raise HTTPException(
+                409,
+                "Tài liệu nằm trong bản dựng, đang xử lý hoặc được dẫn chiếu. Kiểm tra liên kết hoặc ngừng sử dụng.",
+            )
+        cleanup.extend(
+            r["digest"] for r in db.execute("SELECT app.discard_draft(%s) AS digest", (key,))
+        )
+
+
+@router.post("/imports/{job}/cancel", operation_id="cancelImport")
+def cancel_import(request: Request, credentials: Bearer, job: UUID) -> None:
+    cleanup: list[str] = []
+    with access(request, credentials, cleanup) as (db, _, _):
+        db.execute("SELECT pg_advisory_xact_lock(709)")
+        if db.execute(
+            """UPDATE app.imports SET state='ready',supplied=NULL,note=NULL
+            WHERE id=%s AND state<>'ready' AND EXISTS(SELECT 1 FROM app.documents WHERE id=%s)""",
+            (job, job),
+        ).rowcount:
+            return
+        gone = db.execute(
+            "DELETE FROM app.imports WHERE id=%s AND state<>'ready' RETURNING digest", (job,)
+        ).fetchone()
+        if not gone:
+            raise HTTPException(409, "Tác vụ đã kết thúc. Hãy kiểm tra bản mới nhất.")
+        cleanup.append(gone["digest"])
+
+
+@router.post("/organization", operation_id="saveOrganization")
+def save_organization(request: Request, credentials: Bearer, body: catalog.Organization) -> None:
+    with access(request, credentials) as (db, actor, _):
+        if actor.role != "ADMIN":
+            raise HTTPException(403, "Chỉ ADMIN được quản lý đơn vị.")
+        catalog.organize(db, actor.id, body)
+
+
+@router.post("/dossier", operation_id="saveDossier")
+def save_dossier(request: Request, credentials: Bearer, body: catalog.Dossier) -> UUID:
+    with access(request, credentials) as (db, actor, _):
+        catalog.save(db, actor.id, body)
+        return body.id
+
+
+@router.post("/move", operation_id="moveDossiers")
+def move_dossiers(request: Request, credentials: Bearer, body: catalog.Move) -> list[UUID]:
+    with access(request, credentials) as (db, actor, _):
+        return catalog.move(db, actor.id, body)
+
+
+@router.get("/dossiers/{key}", operation_id="getDossier")
+def get_dossier(request: Request, credentials: Bearer, key: UUID) -> dict[str, Any]:
+    with access(request, credentials) as (db, _, _):
+        return catalog.detail(db, key)
 
 
 def document(db: DB, key: UUID, revision: UUID | None = None) -> DictRow:
     row = db.execute(
         """
-        SELECT d.id, r.id AS revision,r.sequence,r.content,a.revision IS NOT NULL AS approved,
+        SELECT r.document_id AS id,d.id AS source_id,d.pdf_hash,r.id AS revision,r.sequence,r.content,a.revision IS NOT NULL AS approved,
                coalesce(r.layout->'boxes',d.boxes) AS boxes,r.layout,d.method,i.note,i.state
-        FROM app.documents d JOIN app.revisions r ON d.id=r.document_id
+        FROM app.documents d JOIN app.revisions r ON d.id=coalesce(r.source_id,r.document_id)
         LEFT JOIN app.imports i ON i.id=d.id
         LEFT JOIN app.approvals a ON a.revision=r.id
-        WHERE d.id=%s AND (%s::uuid IS NULL OR r.id=%s)
+        WHERE r.document_id=%s AND (%s::uuid IS NULL OR r.id=%s)
         ORDER BY r.sequence DESC LIMIT 1""",
         (key, revision, revision),
     ).fetchone()
@@ -106,9 +241,31 @@ def upload(
     data: Annotated[bytes, Body(media_type="application/octet-stream")],
     name: str = "Tài liệu",
     auto: bool = True,
+    dossier: UUID | None = None,
+    owner: catalog.Code | None = None,
     revision: UUID | None = None,
 ) -> dict[str, Any]:
-    with access(request, credentials) as (db, actor, root):
+    cleanup: list[str] = []
+    with access(request, credentials, cleanup) as (db, actor, root):
+        db.execute("SELECT pg_advisory_xact_lock(709)")
+        if owner and (dossier or revision):
+            raise HTTPException(422, "Chuyển đơn vị quản lý trong hồ sơ.")
+        if dossier:
+            if (
+                revision
+                or not db.execute(
+                    """SELECT 1 FROM app.catalog WHERE id=%s UNION ALL
+                    SELECT 1 FROM app.revisions WHERE document_id=%s""",
+                    (dossier, dossier),
+                ).fetchone()
+            ):
+                raise HTTPException(422, "Không tìm thấy hồ sơ.")
+            if db.execute(
+                """SELECT 1 FROM app.imports WHERE coalesce(dossier,id)=%s
+                          AND state NOT IN ('ready','failed')""",
+                (dossier,),
+            ).fetchone():
+                raise HTTPException(409, "Hồ sơ đang nhận tệp.")
         supplied = None if auto else Jsonb({"auto": False})
         package = None
         # JSON packages include a base64 original plus the editorial content.
@@ -142,14 +299,17 @@ def upload(
             raise HTTPException(422, "Chọn PDF, DOCX, ảnh PNG/JPEG hoặc gói bản trích có tệp gốc.")
         digest = sha256(data).hexdigest()
         existing = db.execute(
-            "SELECT id FROM app.documents WHERE pdf_hash=%s", (digest,)
+            "SELECT coalesce(i.dossier,d.id) AS id FROM app.documents d LEFT JOIN app.imports i ON i.id=d.id WHERE pdf_hash=%s",
+            (digest,),
         ).fetchone()
         if revision:
+            original = document(db, existing["id"], revision) if existing else None
             if (
                 not package
                 or not existing
-                or package.model_dump(mode="json")["boxes"]
-                != document(db, existing["id"], revision)["boxes"]
+                or not original
+                or original["pdf_hash"] != digest
+                or package.model_dump(mode="json")["boxes"] != original["boxes"]
             ):
                 raise HTTPException(422, "Bản trích phải khớp tệp gốc và vị trí các mục đã lưu.")
             return revise(
@@ -162,16 +322,42 @@ def upload(
             )
         if existing:
             raise HTTPException(409, "Tệp đã có trong kho. Mở tài liệu để sửa.")
+        if dossier and (
+            failed := db.execute(
+                """SELECT digest FROM app.imports i
+                WHERE id=%s AND state='failed' AND digest<>%s
+                AND NOT EXISTS (SELECT 1 FROM app.documents WHERE id=i.id)""",
+                (dossier, digest),
+            ).fetchone()
+        ):
+            cleanup.append(failed["digest"])
+            if db.execute("SELECT 1 FROM app.imports WHERE digest=%s", (digest,)).fetchone():
+                raise HTTPException(409, "Tệp đã có trong danh sách.")
+            db.execute(
+                """UPDATE app.imports SET digest=%s,name=%s,supplied=%s,author=%s,
+                    state='queued',note=NULL WHERE id=%s""",
+                (digest, name, supplied, actor.id, dossier),
+            )
+            files.store(root, data)
+            audit.record(
+                db, request.state.request_id, actor.id, "upload_document", "success", target=dossier
+            )
+            return {"id": dossier}
         row = db.execute(
-            """INSERT INTO app.imports(digest,name,author,supplied) VALUES (%s,%s,%s,%s)
+            """INSERT INTO app.imports(id,digest,name,author,supplied,dossier)
+            VALUES (CASE WHEN EXISTS(SELECT 1 FROM app.documents WHERE id=%s) THEN gen_random_uuid()
+                    ELSE coalesce(%s,gen_random_uuid()) END,%s,%s,%s,%s,%s)
             ON CONFLICT (digest) DO UPDATE SET state='queued',note=NULL,supplied=excluded.supplied,
                 name=excluded.name,author=excluded.author
-            WHERE app.imports.state='failed' AND app.imports.supplied IS DISTINCT FROM excluded.supplied
+            WHERE app.imports.state='failed' AND app.imports.dossier IS NOT DISTINCT FROM excluded.dossier
+                AND app.imports.supplied IS DISTINCT FROM excluded.supplied
             RETURNING id""",
-            (digest, name, actor.id, supplied),
+            (dossier, dossier, digest, name, actor.id, supplied, dossier),
         ).fetchone()
         if not row:
             raise HTTPException(409, "Tệp đã có trong danh sách.")
+        if owner:
+            catalog.save(db, actor.id, catalog.Dossier(id=row["id"], owner=owner, title=name))
         files.store(root, data)
         audit.record(
             db, request.state.request_id, actor.id, "upload_document", "success", target=row["id"]
@@ -182,8 +368,12 @@ def upload(
 @router.post("/imports/{job}/retry", operation_id="retryImport")
 def retry(request: Request, credentials: Bearer, job: UUID) -> None:
     with access(request, credentials) as (db, _, _root):
+        db.execute("SELECT pg_advisory_xact_lock(709)")
         if not db.execute(
-            "UPDATE app.imports SET state='queued',note=NULL WHERE id=%s AND state='failed'", (job,)
+            """UPDATE app.imports i SET state='queued',note=NULL WHERE id=%s AND state='failed'
+            AND NOT EXISTS(SELECT 1 FROM app.imports other WHERE other.dossier=coalesce(i.dossier,i.id)
+                           AND other.state NOT IN ('ready','failed'))""",
+            (job,),
         ).rowcount:
             raise HTTPException(409, "Tệp này không cần thử lại.")
 
@@ -194,18 +384,14 @@ def export(request: Request, credentials: Bearer, document_id: UUID, revision: U
         doc = document(db, document_id, revision)
         if doc["stale"]:
             raise HTTPException(409, "Phân tích lại trước khi xuất bản trích.")
-        row = db.execute(
-            "SELECT pdf_hash FROM app.documents WHERE id=%s", (document_id,)
-        ).fetchone()
-        assert row
         try:
-            data = files.read(root, row["pdf_hash"])
+            data = files.read(root, doc["pdf_hash"])
         except (ValueError, OSError) as exc:
             raise HTTPException(503, "Không đối chiếu được tệp gốc.") from exc
         return Package(
             content=doc["content"],
             boxes=doc["boxes"],
-            sha256=row["pdf_hash"],
+            sha256=doc["pdf_hash"],
             source=base64.b64encode(data).decode(),
         )
 
@@ -219,10 +405,18 @@ def get_document(
 
 
 @router.get(DOC + "/pages/{page}", operation_id="documentPage")
-def page_image(request: Request, credentials: Bearer, document_id: UUID, page: int) -> str:
+def page_image(
+    request: Request,
+    credentials: Bearer,
+    document_id: UUID,
+    page: int,
+    revision: UUID | None = None,
+) -> str:
     with access(request, credentials) as (db, _, root):
         row = db.execute(
-            "SELECT pdf_hash FROM app.documents WHERE id=%s", (document_id,)
+            """SELECT pdf_hash FROM app.revisions r JOIN app.documents d ON d.id=coalesce(r.source_id,r.document_id)
+             WHERE document_id=%s AND (%s::uuid IS NULL OR r.id=%s) ORDER BY sequence DESC LIMIT 1""",
+            (document_id, revision, revision),
         ).fetchone()
         if not row or page < 1:
             raise HTTPException(404, "Không tìm thấy trang.")
@@ -261,8 +455,15 @@ def revise(
     old = document(db, document_id)
     if old["revision"] != body.revision:
         raise HTTPException(409, "Đã có bản sửa mới hơn. Hãy tải lại.")
-    if old["state"] in ("queued", "reading", "suggesting"):
+    if (
+        old["state"] in ("queued", "reading", "suggesting")
+        or db.execute(
+            "SELECT 1 FROM app.imports WHERE dossier=%s AND state NOT IN ('ready','failed')",
+            (document_id,),
+        ).fetchone()
+    ):
         raise HTTPException(409, "Đang phân tích bản này. Vui lòng đợi.")
+    source_id = old["source_id"]
     blocks = old["blocks"]
     boxes = old["boxes"]
     stale = old["stale"]
@@ -282,6 +483,7 @@ def revise(
             return old
     elif isinstance(body, Restore):
         restored = document(db, document_id, body.restore)
+        source_id = restored["source_id"]
         content = Content.model_validate(restored["content"])
         blocks, boxes, stale = restored["blocks"], restored["boxes"], restored["stale"]
         for link in content.relations:
@@ -307,22 +509,23 @@ def revise(
     if not (analyze and old["stale"] and blocks == old["blocks"]):
         sequence += 1
         db.execute(
-            """INSERT INTO app.revisions(document_id,sequence,author,content,layout)
-            VALUES (%s,%s,%s,%s,%s)""",
+            """INSERT INTO app.revisions(document_id,sequence,author,content,layout,source_id)
+            VALUES (%s,%s,%s,%s,%s,%s)""",
             (
                 document_id,
                 sequence,
                 actor.id,
                 Jsonb(content.model_dump(mode="json")),
                 Jsonb(ingestion.layout(blocks, boxes, stale)),
+                source_id,
             ),
         )
     if analyze:
         db.execute(
             """INSERT INTO app.imports(id,digest,name,author,supplied)
             SELECT d.id,d.pdf_hash,'Tài liệu',%s,jsonb_build_object('revision',r.id,'blocks',%s::jsonb)
-            FROM app.documents d JOIN app.revisions r ON r.document_id=d.id
-            WHERE d.id=%s AND r.sequence=%s
+            FROM app.documents d JOIN app.revisions r ON coalesce(r.source_id,r.document_id)=d.id
+            WHERE r.document_id=%s AND r.sequence=%s
             ON CONFLICT(id) DO UPDATE SET state='queued',note=NULL,supplied=excluded.supplied,author=excluded.author""",
             (actor.id, Jsonb(blocks), document_id, sequence),
         )
@@ -397,7 +600,7 @@ def record(root: Path, key: UUID, content: Content) -> dict[str, Any]:
                 "target": str(link.target),
                 "verified": True,
                 "effective_from": start.isoformat()
-                if link.label in PARTIAL | {"Thay thế", "Bãi bỏ"}
+                if link.label in PARTIAL | {"Thay thế", "Bãi bỏ", "Hết hiệu lực"}
                 else None,
                 "unit": str(link.target_unit) if link.label in PARTIAL else None,
                 "content_verified": link.label in PARTIAL,
@@ -407,7 +610,10 @@ def record(root: Path, key: UUID, content: Content) -> dict[str, Any]:
     if not units:
         raise HTTPException(422, "Cần ít nhất một mục đã đối chiếu.")
     return dict(
-        **content.model_dump(mode="json", exclude={"units", "relations", "category"}),
+        **content.model_dump(
+            mode="json",
+            include={"number", "title", "issuer", "issued", "effective_from", "effective_to"},
+        ),
         key=str(key),
         kind=content.category or "Document",
         method="manual",
@@ -443,6 +649,7 @@ def approve(
             raise HTTPException(409, "Markdown đã thay đổi. Phân tích lại trước khi duyệt.")
         content = Content.model_validate(row["content"])
         data = record(root, document_id, content)
+        catalog.apply_scope(db, content, data)
         by_key = {u["key"]: u for u in data["units"]}
         for link in content.relations:
             if str(link.source) not in by_key:
@@ -456,7 +663,7 @@ def approve(
                 if not target:
                     raise HTTPException(409, "Duyệt văn bản đích trước khi xác nhận liên kết.")
                 if (
-                    link.label in ("Bãi bỏ", "Thay thế")
+                    link.label in ("Bãi bỏ", "Thay thế", "Hết hiệu lực")
                     and target["record"]["effective_from"] >= data["effective_from"]
                 ):
                     raise HTTPException(422, "Văn bản mới phải có hiệu lực sau văn bản cũ.")
@@ -474,8 +681,18 @@ def approve(
         if db.execute(
             """SELECT 1 FROM app.approvals a JOIN app.revisions r ON a.revision=r.id
             WHERE r.document_id<>%s AND lower(a.record->>'number')=lower(%s)
-            AND lower(a.record->>'issuer')=lower(%s) AND left(a.record->>'issued',4)=left(%s,4)""",
-            (document_id, data["number"], data["issuer"], data["issued"]),
+            AND lower(a.record->>'issuer')=lower(%s) AND left(a.record->>'issued',4)=left(%s,4)
+            AND coalesce(a.record->>'classification','legal')=%s
+            AND (%s='legal' OR lower(a.record->>'title')=lower(%s))""",
+            (
+                document_id,
+                data["number"],
+                data["issuer"],
+                data["issued"],
+                content.classification,
+                content.classification,
+                data["title"],
+            ),
         ).fetchone():
             raise HTTPException(
                 409, "Văn bản cùng số hiệu, cơ quan và năm ban hành đã có trong kho."
@@ -618,11 +835,13 @@ def progress(request: Request, credentials: Bearer) -> dict[str, dict[UUID, str]
         jobs = db.execute("""SELECT release_id,state FROM app.build_jobs
             WHERE state IN ('Draft','Validated','Planned','Writing','Readback')""")
         imports = db.execute(
-            "SELECT id,state FROM app.imports WHERE state NOT IN ('ready','failed')"
+            "SELECT id,dossier,state FROM app.imports WHERE state NOT IN ('ready','failed')"
         )
         return {
             "jobs": {row["release_id"]: row["state"] for row in jobs},
-            "imports": {row["id"]: row["state"] for row in imports},
+            "imports": {
+                key: row["state"] for row in imports for key in (row["id"], row["dossier"]) if key
+            },
         }
 
 
@@ -632,10 +851,14 @@ def library(request: Request, credentials: Bearer) -> dict[str, Any]:
         docs = db.execute("""
             SELECT r.document_id AS id,r.id AS revision,
             r.content->>'title' AS title,r.content->>'number' AS number,r.content->>'issuer' AS issuer,
+            r.content->>'issued' AS issued,r.content->>'classification' AS kind,
+            nullif(r.content->>'issued_by','') AS issued_by,r.content->'applies' AS applies,r.content->'university_wide' AS university_wide,
+            EXISTS (SELECT 1 FROM app.snapshot_revisions sr JOIN app.revisions h ON sr.revision=h.id
+              WHERE h.document_id=r.document_id) AS pinned,
             r.sequence,r.created_at,a.reviewed_at,active.revision AS published,
             (r.layout->>'stale')::boolean AS stale,
             r.content->'units' @> '[{"held":true}]'::jsonb AS held,
-            (SELECT name FROM app.imports WHERE id=r.document_id) AS filename,
+            (SELECT name FROM app.imports WHERE id=coalesce(r.source_id,r.document_id)) AS filename,
             approved.id AS accepted, approved.sequence AS accepted_sequence,
             (SELECT max(e.sequence) FROM app.revisions e WHERE e.document_id=r.document_id
              AND e.layout @> '{"stale":true}') AS markdown_edit
@@ -663,9 +886,15 @@ def library(request: Request, credentials: Bearer) -> dict[str, Any]:
                 THEN {REVISION_MAP} END AS revisions
             FROM app.build_jobs j LEFT JOIN app.graph_targets t USING(job_id,target)
             ORDER BY j.created_at DESC""").fetchall()
-        imports = db.execute("""SELECT id,name,state,note FROM app.imports
+        imports = db.execute("""SELECT id,name,state,note,dossier FROM app.imports
             WHERE state<>'ready' ORDER BY (state='failed') DESC,created_at""").fetchall()
-        return {"documents": docs, "jobs": jobs, "imports": imports}
+        return {
+            "documents": docs,
+            "jobs": jobs,
+            "imports": imports,
+            "organizations": list(catalog.directory(db).values()),
+            "dossiers": catalog.inventory(db),
+        }
 
 
 @router.post("/prepare", status_code=202, operation_id="prepareKnowledge")
@@ -683,19 +912,27 @@ def prepare(request: Request, credentials: Bearer, body: Prepare) -> registry.Bu
             snapshot = retired["snapshot_id"]
         else:
             releases.require_current(db)
+            withdrawn = {
+                str(r["id"])
+                for r in db.execute(
+                    """SELECT id FROM app.catalog WHERE data @> '{"withdrawn":true}'"""
+                )
+            }
             rows = db.execute("""
                 SELECT DISTINCT ON (r.document_id) r.document_id,r.id,a.record,r.content->'relations' AS links
                 FROM app.revisions r JOIN app.approvals a ON a.revision=r.id
                 ORDER BY r.document_id,r.sequence DESC""").fetchall()
-            if not rows:
-                raise HTTPException(409, "Chưa có nội dung đã duyệt.")
+            rows = [r for r in rows if str(r["document_id"]) not in withdrawn]
             records = {str(row["document_id"]): row["record"] for row in rows}
             active = db.execute(
                 "SELECT snapshot_hash FROM app.build_jobs WHERE state='Active'"
             ).fetchone()
             if active:
                 for saved in json.loads(files.read(root, active["snapshot_hash"])):
-                    records.setdefault(saved["key"], saved)
+                    if saved["key"] not in withdrawn:
+                        records.setdefault(saved["key"], saved)
+            if not records:
+                raise HTTPException(409, "Chưa có nội dung đã duyệt.")
             attachments: dict[str, str] = {}
             changes = set()
             latest = {str(row["document_id"]): str(row["id"]) for row in rows}
@@ -740,7 +977,8 @@ def prepare(request: Request, credentials: Bearer, body: Prepare) -> registry.Bu
                     if not target:
                         raise HTTPException(409, "Văn bản được liên kết chưa được duyệt.")
                     if (
-                        link["source_label"] in ("Thay thế", "Bãi bỏ", "Bãi bỏ một phần")
+                        link["source_label"]
+                        in ("Thay thế", "Bãi bỏ", "Hết hiệu lực", "Bãi bỏ một phần")
                         and target["effective_from"] >= doc["effective_from"]
                     ):
                         raise HTTPException(409, "Văn bản thay thế phải có hiệu lực sau bản cũ.")
@@ -755,6 +993,16 @@ def prepare(request: Request, credentials: Bearer, body: Prepare) -> registry.Bu
                                 "Kiểm tra lại liên kết ban hành kèm theo bị trùng hoặc lồng nhau.",
                             )
                         attachments[target["key"]] = doc["key"]
+            # One release must not publish conflicting versions of the directory.
+            pinned: dict[str, Any] = {}
+            for doc in records.values():
+                for org in doc.get("organizations", []):
+                    if org.get("directory"):
+                        identity = (org["name"], org["parent"], org["aliases"])
+                        if pinned.setdefault(org["key"], identity) != identity:
+                            raise HTTPException(
+                                409, f"Đối chiếu lại đơn vị {org['key']} trong các bản đã duyệt."
+                            )
             digest = files.store(
                 root,
                 json.dumps(list(records.values()), sort_keys=True, ensure_ascii=False).encode(),

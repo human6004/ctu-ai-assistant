@@ -22,6 +22,7 @@ def test_editor(owner: str, web: TestClient, tmp_path: Path) -> None:
         db.execute("INSERT INTO app.build_settings(version) VALUES ('manual-v1')")
     login(web, "USER")
     assert web.get("knowledge").status_code == 403
+    assert web.get(f"knowledge/dossiers/{uuid4()}").status_code == 403
     assert web.get("knowledge/schema").status_code == 403
     assert web.get("knowledge/progress").status_code == 403
     assert web.get(f"knowledge/releases/{uuid4()}/revisions").status_code == 403
@@ -422,6 +423,14 @@ def test_document_draft_preserves_blocks_and_checks_model_references() -> None:
     (link,) = draft.relations
     assert (link.source, link.target, link.target_unit) == (1, target, 2)
     assert not link.confirmed and not link.replaces_text
+    for candidates in (
+        [],
+        [*targets, dict(targets[0], document_id=uuid4())],
+        [dict(targets[0], units=[])],
+    ):
+        unresolved, _, warning = assemble(blocks, [(0, 5, proposal)], candidates)
+        assert warning and not unresolved.relations
+        assert unresolved.pending[0].number == "1/QĐ-CTU"
     raw, regions, _ = assemble(blocks, [], [])
     assert not raw.number and not raw.relations
     assert [u.text for u in raw.units] == text and regions == [b["bounds"] for b in blocks]
@@ -585,3 +594,150 @@ def test_markdown_round_trip_and_reanalysis(
         not failed["content"]["relations"]
         and failed["content"]["units"][0]["location"] == "Trang 1"
     )
+
+
+@pytest.mark.parametrize("quota", ["account_limit", "ip_limit"])
+def test_knowledge_quota_does_not_lock_profile(
+    owner: str, web: TestClient, tmp_path: Path, quota: str
+) -> None:
+    web.app.state.source_root = tmp_path  # type: ignore[attr-defined]
+    with psycopg.connect(owner) as db:
+        db.execute(
+            "INSERT INTO app.build_settings(version) VALUES ('manual-v1') ON CONFLICT DO NOTHING"
+        )
+        db.execute("DELETE FROM app.rate_limits")
+    login(web)
+    setattr(web.app.state.limits, quota, 3)  # type: ignore[attr-defined]
+    for _ in range(3):
+        assert web.get("knowledge/progress").is_success
+    assert web.get("knowledge/progress").status_code == 429
+    assert web.get("me").is_success
+    assert web.get("me").status_code == 429
+
+
+def test_dossier_lifecycle(owner: str, web: TestClient, tmp_path: Path) -> None:
+    web.app.state.source_root = tmp_path  # type: ignore[attr-defined]
+    with psycopg.connect(owner) as db:
+        db.execute(
+            "INSERT INTO app.build_settings(version) VALUES ('manual-v1') ON CONFLICT DO NOTHING"
+        )
+    login(web, "ADMIN")
+    unit = {"code": "A", "name": "Khoa A"}
+    child = {"code": "B", "name": "Khoa B", "parent": "A"}
+    key = str(uuid4())
+    item = {
+        "id": key,
+        "external": "ref",
+        "title": "Bản thử",
+        "applies": ["A", "B"],
+        "urls": ["https://example.org/a", "https://example.org/b"],
+    }
+    for o in (unit, child):
+        assert web.post("knowledge/organization", json=o).is_success
+    assert web.post("knowledge/dossier", json=dict(item, university_wide=True)).status_code == 422
+    assert web.post("knowledge/dossier", json=item).is_success
+    assert web.delete("knowledge/organization/A?version=1").status_code == 409
+    assert web.post("knowledge/organization", json={"code": "C", "name": "Viện C"}).is_success
+    assert web.delete("knowledge/organization/C?version=1").is_success
+    result = web.get("knowledge").json()
+    assert len(result["dossiers"]) == 1 and all(row["id"] != key for row in result["documents"])
+    assert (
+        web.post("knowledge/organization", json=dict(unit, version=1, parent="B")).status_code
+        == 422
+    )
+    assert web.post("knowledge/organization", json=dict(child, version=1, name="Viện B")).is_success
+    assert web.post(
+        "knowledge/organization", json={"code": "D", "name": "Viện D", "active": False}
+    ).is_success
+    assert web.post("knowledge/dossier", json={"title": "Lỗi", "owner": "D"}).status_code == 422
+    login(web, "LEGAL_OFFICER")
+    assert web.delete("knowledge/organization/B?version=2").status_code == 403
+    assert web.post("knowledge/organization", json=unit).status_code == 403
+    assert web.post("knowledge/dossier", json=item).status_code == 409
+    assert web.post("knowledge/dossier", json=dict(item, id=str(uuid4()))).status_code == 409
+    with psycopg.connect(owner) as db:
+        assert not db.execute("SELECT FROM app.revisions WHERE document_id=%s", (key,)).fetchone()
+    pending = {"label": "Căn cứ", "number": "123"}
+    form = web.post("knowledge/dossier", json={"title": "Mẫu", "links": [pending]}).json()
+    target = web.post("knowledge/dossier", json={"title": "Gốc", "number": "123"}).json()
+    link = dict(pending, target=target, checked=True)
+    body = {"id": form, "version": 1, "title": "Mẫu", "links": [link]}
+    assert web.post("knowledge/dossier", json=body).status_code == 422
+    link["evidence"] = "Điều 1"
+    assert web.post("knowledge/dossier", json=body).is_success
+    change = dict(item, version=1, links=[dict(link, label="Hết hiệu lực")])
+    assert web.post("knowledge/dossier", json=change).is_success
+    moved = web.post(
+        "knowledge/move", json={"owner": "B", "versions": {form: 2, key: 1, target: 1}}
+    )
+    assert moved.is_success and moved.json() == [key]
+    assert web.get("knowledge/dossiers/" + form).json()["history"][0]["data"]["owner"] == "B"
+    assert web.get("knowledge/dossiers/" + key).json()["history"][0]["data"]["owner"] is None
+    impacted = web.get("knowledge/dossiers/" + key).json()["impact"]
+    assert [x["id"] for x in impacted] == [form]
+    inbound = web.get("knowledge/dossiers/" + target).json()["incoming"]
+    assert {x["id"] for x in inbound} == {key, form}
+    data = Path("tests/fixtures/text.pdf").read_bytes() + b"\n% dossier"
+    versions = []
+    for raw in [data, data + b"\n"]:
+        response = web.post(
+            "knowledge/upload",
+            params={"dossier": key},
+            content=raw,
+            headers={"content-type": "application/octet-stream"},
+        )
+        assert response.is_success
+        assert worker.import_once(worker_dsn(owner), tmp_path)
+        versions.append(web.get("knowledge/documents/" + key).json()["revision"])
+    assert len(set(versions)) == 2
+    for rev, raw in zip(versions, [data, data + b"\n"], strict=True):
+        package = web.get("knowledge/documents/" + key + "/export", params={"revision": rev}).json()
+        assert package["sha256"] == sha256(raw).hexdigest()
+
+    # The replacement can also be the source of a separately registered CLI snapshot.
+    shared = sha256(data + b"\n").hexdigest()
+    snapshot = files.store(tmp_path, json.dumps([{"source_hash": shared}]).encode())
+    with psycopg.connect(owner) as db:
+        db.execute("INSERT INTO app.data_snapshots VALUES(%s,%s)", (uuid4(), snapshot))
+    assert web.delete("knowledge/dossiers/" + target + "?version=2").status_code == 409
+    assert (
+        web.delete(
+            "knowledge/dossiers/" + key, params={"revision": versions[0], "version": 2}
+        ).status_code
+        == 409
+    )
+    assert web.delete(
+        "knowledge/dossiers/" + key, params={"revision": versions[1], "version": 2}
+    ).is_success
+    assert not (tmp_path / sha256(data).hexdigest()).exists()
+    assert files.read(tmp_path, shared) == data + b"\n"
+    job = web.post(
+        "knowledge/upload?owner=B",
+        content=data,
+        headers={"content-type": "application/octet-stream"},
+    ).json()["id"]
+    assert web.post(f"knowledge/imports/{job}/cancel").is_success
+    assert not worker.import_once(worker_dsn(owner), tmp_path)
+    assert not (tmp_path / sha256(data).hexdigest()).exists()
+    assert web.get("knowledge/dossiers/" + job).json()["history"][0]["data"]["owner"] == "B"
+    bare = web.post(
+        "knowledge/upload", content=data, headers={"content-type": "application/octet-stream"}
+    ).json()["id"]
+    assert worker.import_once(worker_dsn(owner), tmp_path)
+    assert web.post("knowledge/move", json={"owner": "A", "versions": {bare: 0}}).json() == []
+    assert web.get("knowledge/dossiers/" + bare).json()["history"][0]["data"]["owner"] == "A"
+
+
+def test_white_last_page_preserves_original_count() -> None:
+    from io import BytesIO
+
+    import pypdfium2 as pdfium  # type: ignore[import-untyped]
+
+    from ctu_assistant import pdf
+
+    stream = BytesIO()
+    with pdfium.PdfDocument("tests/fixtures/text.pdf") as source:
+        source.new_page(500, 700).close()
+        source.save(stream)
+    pages, units, scanned = pdf.read(stream.getvalue(), 0, None, None)
+    assert pages == 2 and {u["page"] for u in units} == {1} and not scanned

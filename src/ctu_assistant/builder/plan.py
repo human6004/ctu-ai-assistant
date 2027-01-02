@@ -43,6 +43,8 @@ def fragment(plan: GraphPlan, doc: Document, unit: Unit, data: bytes, record: in
 
 def document_key(doc: Document) -> str:
     # Trial resolution rule. No fuzzy matches and no inferred official number.
+    if doc.classification and doc.classification != "legal":
+        return digest([doc.classification, doc.key])
     if doc.number:
         return digest([doc.kind, doc.issuer, doc.number, doc.issued.year])
     return digest([doc.kind, doc.key])
@@ -124,7 +126,14 @@ def build(root: Path, documents: dict[int, Document]) -> GraphPlan:
             **doc_extra,
         )
         doc_ids[doc.key] = source_doc
-        org = plan.node("Organization", doc.issuer, record, name=doc.issuer)
+        if doc.issuer_code:
+            org = digest(["Organization", ["legal", doc.issuer_code]])
+            if not any(
+                o.key == doc.issuer_code and o.directory and o.verified for o in doc.organizations
+            ):
+                raise BuildError("unverified_organization", record)
+        else:
+            org = plan.node("Organization", doc.issuer, record, name=doc.issuer)
         plan.link(source_doc, "ISSUED_BY", org)
         if parent:
             plan.link(digest(["LegalDocument", document_key(parent)]), "PROMULGATES", source_doc)

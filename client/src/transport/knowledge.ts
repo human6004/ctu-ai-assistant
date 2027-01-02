@@ -1,13 +1,14 @@
 import * as api from "./generated";
 import { authorized, authorizedRead } from "./session";
 
-export type { Content, Link } from "./generated";
+export type { Content, Link, Organization, Dossier, Reference } from "./generated";
 export type DocumentRow = {
+  pinned:boolean; university_wide?:boolean; issued?:string|null; kind?:api.Dossier["kind"]; issued_by?:string|null; applies?:string[]|null;
   markdown_edit:number|null; accepted_sequence:number|null; stale?: boolean; held: boolean; filename?: string; accepted: string | null; id: string; title: string; number: string; issuer: string; revision: string;
   sequence: number; created_at: string; reviewed_at: string | null; published: string | null;
 };
 export type Edition = {
-  id: string; revision: string; sequence: number; approved: boolean;
+  id: string; source_id:string; revision: string; sequence: number; approved: boolean;
   blocks: {page: number; markdown: string; bounds: number[]}[];
   stale: boolean; state: string;
   note?: string; method: string; content: api.Content; boxes: number[][];
@@ -33,7 +34,9 @@ export type Job = {
   base: string | null; incompatible: boolean;
   errors: {code: string; record: number | null}[] | null;
 };
-export type Library = { imports: {id: string; name: string; state: "queued" | "reading" | "suggesting" | "failed"; note?: string}[]; documents: DocumentRow[]; jobs: Job[] };
+export type Summary = Omit<api.Dossier,"sources"|"id"> & {id:string; pending:boolean};
+export type Details = {impact:{id:string;link:api.Reference}[]; history:{version:number; external:string|null; saved:string; data:api.Dossier}[]; incoming:{id:string;link:api.Reference}[]};
+export type Library = { organizations:api.Organization[]; dossiers:Summary[]; imports: {id: string; dossier?:string|null; name: string; state: "queued" | "reading" | "suggesting" | "failed"; note?: string}[]; documents: DocumentRow[]; jobs: Job[] };
 
 export function knowledge(sid: string) {
   type Action = (opts: { auth: string; throwOnError: true; signal: AbortSignal }) => Promise<{data: unknown}>;
@@ -46,6 +49,13 @@ export function knowledge(sid: string) {
     return authorized(sid, async auth => (await action({ auth, signal: AbortSignal.timeout(65000), throwOnError: true })).data as T);
   }
   return {
+    dossier: (key:string,signal:AbortSignal)=>read<Details>(o=>api.getDossier({...o,path:{key}}),signal),
+    move: (body:api.Move)=>send<string[]>(o=>api.moveDossiers({...o,body})),
+    save: (body:api.Dossier)=>send<string>(o=>api.saveDossier({...o,body})),
+    organize: (body:api.Organization)=>send(o=>api.saveOrganization({...o,body})),
+    remove: (unit:api.Organization)=>send(o=>api.removeOrganization({...o,path:{code:unit.code},query:{version:unit.version??0}})),
+    discard: (key:string,version:number,revision?:string)=>send(o=>api.discardDraft({...o,path:{key},query:{version,revision}})),
+    cancel: (job:string)=>send(o=>api.cancelImport({...o,path:{job}})),
     schema: (signal:AbortSignal) => read<Schema>(api.knowledgeSchema,signal),
     graph: (release:string,query:api.KnowledgeGraphData["query"],signal:AbortSignal) =>
       read<Neighborhood>(o=>api.knowledgeGraph({...o,path:{release},query}),signal),
@@ -54,14 +64,14 @@ export function knowledge(sid: string) {
     revisions: (release:string,signal:AbortSignal) =>
       read<NonNullable<Job["revisions"]>>(o=>api.releaseRevisions({...o,path:{release}}),signal),
     preview: (body: string) => read<string>(o => api.previewMarkdown({...o, body})),
-    upload: (body: File, revision?: string, auto = true) => {
+    upload: (body: File, revision?: string, auto = true, dossier?:string, owner?:string) => {
       if (body.size > 32_000_000) throw new Error("Gói bản trích vượt quá 32 MB.");
-      return send<{id:string}>(o => api.uploadDocument({ ...o, body, query:{name:body.name,revision,auto} }));
+      return send<{id:string}>(o => api.uploadDocument({ ...o, body, query:{name:body.name,revision,auto,dossier,owner} }));
     },
     retry: (job:string) => send(o => api.retryImport({...o,path:{job}})),
     export: (document_id:string,revision:string) => read<api.Package>(o => api.exportDocument({...o,path:{document_id},query:{revision}})),
     document: (document_id: string, revision?: string, signal?:AbortSignal) => read<Edition>(o => api.getDocument({ ...o, path: { document_id }, query: { revision } }),signal),
-    page: (document_id: string, page: number, signal:AbortSignal) => read<string>(o => api.documentPage({ ...o, path: { document_id, page } }),signal),
+    page: (document_id: string, page: number, signal:AbortSignal,revision?:string) => read<string>(o => api.documentPage({ ...o, path: { document_id, page },query:{revision} }),signal),
     edit: (document_id: string, body: api.EditDocumentData["body"]) => send<Edition>(o => api.editDocument({ ...o, path: { document_id }, body })),
     approve: (document_id: string, revision: string) => send<Edition>(o => api.approveDocument({ ...o, path: { document_id }, body: { revision, public: true } })),
     prepare: (body: api.Prepare) => send(o => api.prepareKnowledge({ ...o, body })),

@@ -2063,8 +2063,18 @@ def resolve_applicable_rules(
         for c in ordered
         if c.unit.version_id not in superseded and c.unit.version_id not in conflicting
     )
-    general_ids = tuple(c.unit.version_id for c in ordered if c.unit.issuer_scope == "CTU")
-    unit_ids = tuple(c.unit.version_id for c in ordered if c.unit.issuer_scope == "UNIT")
+    # Issuance by the university alone does not imply university-wide applicability.
+    general_ids = tuple(
+        c.unit.version_id
+        for c in ordered
+        if c.unit.issuer_scope == "CTU" and all(o.is_general for o in c.unit.organizations)
+    )
+    unit_ids = tuple(
+        c.unit.version_id
+        for c in ordered
+        if c.unit.issuer_scope == "UNIT"
+        or (c.unit.issuer_scope == "CTU" and any(not o.is_general for o in c.unit.organizations))
+    )
     conflicting_ids = tuple(c.unit.version_id for c in ordered if c.unit.version_id in conflicting)
     superseded_ids = tuple(c.unit.version_id for c in ordered if c.unit.version_id in superseded)
     complementary_ids = (

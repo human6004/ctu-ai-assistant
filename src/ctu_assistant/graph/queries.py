@@ -35,8 +35,10 @@ ORG = "($organization IS NULL OR o.key=$organization)"
 UNIT = "($unit IS NULL OR u.key=$unit OR v.label=$unit)"
 RULE = """
     MATCH (d:LegalDocument)-[:HAS_UNIT]->(u)-[:HAS_VERSION]->(v:LegalUnitVersion),
-          (v)-[:HAS_TOPIC]->(t:Topic), (v)-[:APPLIES_TO]->(o:Organization),
+          (v)-[:APPLIES_TO]->(o:Organization),
           (v)-[:SOURCED_FROM]->(f:SourceFragment)
+    OPTIONAL MATCH (v)-[:HAS_TOPIC]->(t:Topic)
+    WITH d,u,v,o,f,t
 """
 QUERIES = {
     "version": f"""
@@ -81,7 +83,7 @@ QUERIES = {
     "application": RULE
     + f"""
         MATCH (v)-[:APPLIES_TO]->(s:Subject)
-        WHERE {TOPIC} AND {ORG} AND {active("v")} AND {active("o")}
+        WHERE {TOPIC} AND {ORG} AND {active("v")} AND (o.aliases IS NOT NULL OR {active("o")})
               AND ($subject IS NULL OR s.name=$subject)
               AND ($dimension IS NULL OR s.dimension=$dimension)
         OPTIONAL MATCH (v)-[:HAS_CONDITION]->(c:ApplicabilityCondition)
@@ -92,13 +94,13 @@ QUERIES = {
         MATCH (p:Procedure)-[:HAS_STEP]->(s:ProcedureStep)<-[:RESPONSIBLE_FOR]-(o:Organization),
               (s)-[:SOURCED_FROM]->(f:SourceFragment)
         WHERE ($procedure IS NULL OR p.key=$procedure) AND ($step IS NULL OR s.order=$step)
-              AND {active("p")} AND {active("o")}
+              AND {active("p")} AND (o.aliases IS NOT NULL OR {active("o")})
         RETURN p.key AS procedure,p.version AS version,s.order AS step,s.text AS text,
                o.key AS organization,o.name AS name,f.id AS fragment ORDER BY step
     """,
     "comparison": RULE
     + f"""
-        WHERE {TOPIC} AND ({ORG} OR o.key=$general) AND {active("v")} AND {active("o")}
+        WHERE {TOPIC} AND ({ORG} OR o.key=$general) AND {active("v")} AND (o.aliases IS NOT NULL OR {active("o")})
         RETURN o.key AS organization,d.number AS document,v.id AS version,v.text AS text,f.id AS fragment
     """,
     "transition": f"""
@@ -110,7 +112,7 @@ QUERIES = {
     "functions": f"""
         MATCH (o:Organization)-[:HAS_FUNCTION]->(fn:Function)-[:HAS_TOPIC]->(t:Topic),
               (fn)-[:SOURCED_FROM]->(f:SourceFragment)
-        WHERE {TOPIC} AND {active("o")} AND {active("fn")}
+        WHERE {TOPIC} AND (o.aliases IS NOT NULL OR {active("o")}) AND {active("fn")}
         RETURN o.key AS organization,o.name AS name,fn.text AS text,f.id AS fragment
         ORDER BY organization
     """,
@@ -224,7 +226,7 @@ RETRIEVAL_QUERIES = {
         MATCH (o:Organization)-[r:HAS_FUNCTION]->(a:Function)-[:HAS_TOPIC]->(t:Topic),
               (a)-[:SOURCED_FROM]->(f:SourceFragment)<-[:SOURCED_FROM]-(v:LegalUnitVersion)<-[:HAS_VERSION]-(u:LegalUnit)
         WHERE $step IS NULL AND all(n IN [u,o,a,t,f,v] WHERE n.release_id = $release_id)
-          AND r.fragment = f.id AND {active("o")} AND {active("a")}
+          AND r.fragment = f.id AND (o.aliases IS NOT NULL OR {active("o")}) AND {active("a")}
           AND (v.id IN $cited OR $question CONTAINS toLower(t.name))
         RETURN DISTINCT o.key AS org_id, o.name AS name, t.name AS topic, a.text AS assignment,
                u.id AS unit_id, v.id AS version_id, f.id AS fragment_id
@@ -232,7 +234,7 @@ RETRIEVAL_QUERIES = {
         MATCH (o:Organization)-[r:RESPONSIBLE_FOR]->(s:ProcedureStep)<-[:HAS_STEP]-(p:Procedure),
               (s)-[:SOURCED_FROM]->(f:SourceFragment)<-[:SOURCED_FROM]-(v:LegalUnitVersion)<-[:HAS_VERSION]-(u:LegalUnit)
         WHERE all(n IN [u,o,s,p,f,v] WHERE n.release_id = $release_id)
-          AND r.fragment = f.id AND {active("o")} AND {active("p")}
+          AND r.fragment = f.id AND (o.aliases IS NOT NULL OR {active("o")}) AND {active("p")}
           AND (v.id IN $cited OR $question CONTAINS toLower(p.key))
           AND ($step IS NULL OR s.order = $step)
         RETURN DISTINCT o.key AS org_id, o.name AS name, p.key AS topic, s.text AS assignment,
@@ -506,7 +508,7 @@ RETRIEVAL_QUERIES = {
                         effective_to: o.effective_to,
                         fragment_id: orr.fragment,
                         verified: coalesce(o.verified, true),
-                        is_general: coalesce(o.is_general, coalesce(o.key, '') = 'CTU')
+                        is_general: coalesce(o.is_general, o.aliases IS NULL AND coalesce(o.key, '') = 'CTU')
                     }
                 ],
                 conditions: CASE WHEN v.condition IS NOT NULL THEN [{
@@ -636,13 +638,13 @@ RETRIEVAL_QUERIES = {
         MATCH (o:Organization)
         WHERE o.release_id = $release_id AND o.key IS NOT NULL
         RETURN o.key AS org_key,
-               o.name AS org_name,
+               o.name AS org_name, o.aliases AS aliases,
                o.effective_from AS effective_from,
                o.effective_to AS effective_to,
-               coalesce(o.is_general, o.key = 'CTU') AS is_general,
+               coalesce(o.is_general, o.aliases IS NULL AND o.key = 'CTU') AS is_general,
                [
                    (o)-[b:BELONGS_TO]->(p:Organization)
-                   WHERE b.release_id = $release_id
+                   WHERE b.release_id = $release_id AND NOT coalesce(b.administrative,false)
                      AND p.release_id = $release_id
                      AND p.key IS NOT NULL | p.key
                ] AS parents

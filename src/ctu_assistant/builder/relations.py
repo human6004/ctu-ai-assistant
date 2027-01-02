@@ -306,12 +306,14 @@ def map_organizations(
     for record, doc in documents.items():
         for org in doc.organizations:
             part = parts[doc.key].get(org.source or "")
-            if not (part and org.verified and dated(org)):
+            if not (part and org.verified and (org.directory or dated(org))):
                 plan.pending.append(
                     {"record": record, "key": org.key, "reason": "unverified_organization"}
                 )
                 continue
             org_props: dict[str, object] = {"key": org.key, "name": org.name, **period(org)}
+            if org.directory:
+                org_props.update(aliases=org.aliases, is_general=False)
             if org.is_general:
                 org_props["is_general"] = True
             node = plan.node("Organization", ["legal", org.key], record, **org_props)
@@ -320,7 +322,7 @@ def map_organizations(
     for record, doc in documents.items():
         for org in doc.organizations:
             part = parts[doc.key].get(org.source or "")
-            if not (part and org.verified and dated(org)):
+            if not (part and org.verified and (org.directory or dated(org))):
                 continue
             node = orgs[org.key]
             if org.parent:
@@ -331,6 +333,7 @@ def map_organizations(
                         orgs[org.parent],
                         fragment=part,
                         effective_from=period(org)["effective_from"],
+                        **({"administrative": True} if org.directory else {}),
                     )
                 else:
                     plan.pending.append(
@@ -370,13 +373,19 @@ def map_organizations(
                 or (app.condition_expr is not None and not app.condition)
                 or (app.condition and app.condition not in unit.text)
                 or (app.organization and app.organization not in orgs)
+                or any(code not in orgs for code in app.organizations)
             ):
                 plan.nodes[version]["props"]["application_pending"] = True
                 plan.pending.append(
                     {"record": record, "fragment": part, "reason": "unverified_application"}
                 )
                 continue
-            plan.link(version, "HAS_TOPIC", plan.node("Topic", app.topic, record, name=app.topic))
+            if app.topic:
+                plan.link(
+                    version, "HAS_TOPIC", plan.node("Topic", app.topic, record, name=app.topic)
+                )
+            for code in app.organizations:
+                plan.link(version, "APPLIES_TO", orgs[code], fragment=part)
             if app.organization:
                 plan.link(version, "APPLIES_TO", orgs[app.organization], fragment=part)
             for dimension, raw_names in app.subjects.items():
