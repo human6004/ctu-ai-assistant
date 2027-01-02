@@ -2,11 +2,13 @@
 
 import base64
 import json
+import logging
 import subprocess
 from collections.abc import Iterator
 from contextlib import contextmanager
 from hashlib import sha256
 from pathlib import Path
+from time import monotonic
 from typing import Annotated, Any, Literal
 from uuid import UUID, uuid4
 
@@ -109,7 +111,10 @@ def upload(
     with access(request, credentials) as (db, actor, root):
         supplied = None if auto else Jsonb({"auto": False})
         package = None
-        if not 0 < len(data) <= 18_000_000 or not 0 < len(name) <= 255 or not name.isprintable():
+        # JSON packages include a base64 original plus the editorial content.
+        if len(data) > 32_000_000:
+            raise HTTPException(413, "Gói bản trích vượt quá 32 MB.")
+        if not data or not 0 < len(name) <= 255 or not name.isprintable():
             raise HTTPException(422, "Kiểm tra tên và dung lượng tệp.")
         if data.removeprefix(b"\xef\xbb\xbf").lstrip().startswith(b"{"):
             try:
@@ -131,9 +136,9 @@ def upload(
                     raise ValueError
             except (ValueError, RecursionError) as exc:
                 raise HTTPException(422, "Bản trích không hợp lệ hoặc không khớp tệp gốc.") from exc
-        if len(data) > 10_000_000 or not data.startswith(
-            (b"%PDF-", b"PK", b"\x89PNG", b"\xff\xd8\xff")
-        ):
+        if len(data) > pdf.MAX_SOURCE_BYTES:
+            raise HTTPException(413, "Tệp gốc vượt quá 20 MB.")
+        if not data.startswith((b"%PDF-", b"PK", b"\x89PNG", b"\xff\xd8\xff")):
             raise HTTPException(422, "Chọn PDF, DOCX, ảnh PNG/JPEG hoặc gói bản trích có tệp gốc.")
         digest = sha256(data).hexdigest()
         existing = db.execute(
@@ -544,6 +549,7 @@ def graph(
             if not selected:
                 raise HTTPException(404, "Tài liệu không có trong bản này.")
             file = selected["file"]
+        started = monotonic()
         try:
             view: dict[str, Any] = request.app.state.browse(
                 row["target"],
@@ -558,7 +564,17 @@ def graph(
                 skip=skip,
                 offset=offset,
             )
-        except ValueError:
+        except ValueError as exc:
+            logging.getLogger("ctu.requests").warning(
+                json.dumps(
+                    {
+                        "request_id": request.state.request_id,
+                        "event": "graph_read_failed",
+                        "cause": type(exc.__cause__ or exc).__name__,
+                        "elapsed_ms": round((monotonic() - started) * 1000),
+                    }
+                )
+            )
             raise HTTPException(
                 503, "Chưa đọc được đồ thị. Kiểm tra kết nối Neo4j và thử lại."
             ) from None
@@ -579,11 +595,42 @@ def graph(
         return view
 
 
+REVISION_MAP = """(SELECT jsonb_object_agg(r.document_id,jsonb_build_object(
+              'id',r.id,'title',r.content->>'title','number',r.content->>'number','sequence',r.sequence)) FROM app.snapshot_revisions s
+             JOIN app.revisions r ON r.id=s.revision WHERE s.snapshot_id=j.snapshot_id)"""
+
+
+@router.get("/releases/{release}/revisions", operation_id="releaseRevisions")
+def release_revisions(request: Request, credentials: Bearer, release: UUID) -> dict[str, Any]:
+    with access(request, credentials) as (db, _, _root):
+        row = db.execute(
+            f"SELECT {REVISION_MAP} AS revisions FROM app.build_jobs j WHERE release_id=%s",
+            (release,),
+        ).fetchone()
+        if not row:
+            raise HTTPException(404, "Không tìm thấy bản dựng.")
+        return row["revisions"] or {}
+
+
+@router.get("/progress", operation_id="knowledgeProgress")
+def progress(request: Request, credentials: Bearer) -> dict[str, dict[UUID, str]]:
+    with access(request, credentials) as (db, _, _root):
+        jobs = db.execute("""SELECT release_id,state FROM app.build_jobs
+            WHERE state IN ('Draft','Validated','Planned','Writing','Readback')""")
+        imports = db.execute(
+            "SELECT id,state FROM app.imports WHERE state NOT IN ('ready','failed')"
+        )
+        return {
+            "jobs": {row["release_id"]: row["state"] for row in jobs},
+            "imports": {row["id"]: row["state"] for row in imports},
+        }
+
+
 @router.get("", operation_id="knowledgeLibrary")
 def library(request: Request, credentials: Bearer) -> dict[str, Any]:
     with access(request, credentials) as (db, _, _root):
         docs = db.execute("""
-            SELECT DISTINCT ON (r.document_id) r.document_id AS id,r.id AS revision,
+            SELECT r.document_id AS id,r.id AS revision,
             r.content->>'title' AS title,r.content->>'number' AS number,r.content->>'issuer' AS issuer,
             r.sequence,r.created_at,a.reviewed_at,active.revision AS published,
             (r.layout->>'stale')::boolean AS stale,
@@ -592,14 +639,16 @@ def library(request: Request, credentials: Bearer) -> dict[str, Any]:
             approved.id AS accepted, approved.sequence AS accepted_sequence,
             (SELECT max(e.sequence) FROM app.revisions e WHERE e.document_id=r.document_id
              AND e.layout @> '{"stale":true}') AS markdown_edit
-            FROM app.revisions r LEFT JOIN app.approvals a ON r.id=a.revision
+            FROM (SELECT DISTINCT ON (document_id) * FROM app.revisions
+                  ORDER BY document_id,sequence DESC) r
+            LEFT JOIN app.approvals a ON r.id=a.revision
             LEFT JOIN LATERAL (SELECT ar.id,ar.sequence FROM app.revisions ar JOIN app.approvals aa ON aa.revision=ar.id
                 WHERE ar.document_id=r.document_id ORDER BY ar.sequence DESC LIMIT 1) approved ON true
             LEFT JOIN (SELECT pr.document_id,s.revision FROM app.snapshot_revisions s
               JOIN app.revisions pr ON pr.id=s.revision JOIN app.build_jobs j USING(snapshot_id)
               WHERE j.state='Active') active ON active.document_id=r.document_id
             ORDER BY r.document_id,r.sequence DESC""").fetchall()
-        jobs = db.execute("""
+        jobs = db.execute(f"""
             SELECT j.release_id,j.created_at,j.state,t.job_id IS NOT NULL AS available,
             j.embedding IS DISTINCT FROM (SELECT embedding FROM app.build_settings) AS incompatible,
             j.staging->'diff'->>'base_release_id' AS base,
@@ -609,9 +658,9 @@ def library(request: Request, credentials: Bearer) -> dict[str, Any]:
             j.staging->'nodes' AS nodes, j.staging->'edges' AS edges,
             j.staging->'embedded' AS embedded, j.staging->'reused' AS reused,
             j.staging->>'failed_step' AS failed_step,
-            (SELECT jsonb_object_agg(r.document_id,jsonb_build_object(
-              'id',r.id,'title',r.content->>'title','number',r.content->>'number','sequence',r.sequence)) FROM app.snapshot_revisions s
-             JOIN app.revisions r ON r.id=s.revision WHERE s.snapshot_id=j.snapshot_id) AS revisions
+            CASE WHEN j.state='Active' OR
+                (t.job_id IS NOT NULL AND j.state IN ('Verified','Approved'))
+                THEN {REVISION_MAP} END AS revisions
             FROM app.build_jobs j LEFT JOIN app.graph_targets t USING(job_id,target)
             ORDER BY j.created_at DESC""").fetchall()
         imports = db.execute("""SELECT id,name,state,note FROM app.imports

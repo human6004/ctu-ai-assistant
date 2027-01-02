@@ -1,13 +1,13 @@
 .kg-nav,.kg-switch,.kg-numbers,.kg-zoom,.kg-back,.kg-pager button,.kg-near,.kg-source {display:flex;align-items:center;gap:8px}
 .kg-nav {border-bottom:1px solid var(--line);gap:24px;flex-wrap:wrap}
-.kg-nav a {display:flex;gap:8px;align-items:center;color:var(--secondary);padding:10px 3px 13px;border-bottom:3px solid transparent;font-weight:500}
+.kg-nav a {display:flex;gap:8px;align-items:center;color:var(--secondary);padding:10px 3px 13px;border-bottom:3px solid transparent;font-weight:600}
 .kg-nav a[aria-current] {color:var(--blue-strong);border-color:var(--ctu-blue)}
 .kg-nav em {font:inherit;background:var(--blue-soft);color:var(--blue-strong);padding:0 7px;border-radius:8px}
 .kg-switch {background:var(--canvas);border:1px solid var(--line);border-radius:11px;padding:4px;gap:2px}
-.kg-switch a {padding:8px 15px;color:var(--secondary);border-radius:8px;font-weight:500}
+.kg-switch a {padding:8px 15px;color:var(--secondary);border-radius:8px;font-weight:600}
 .kg-switch a[aria-current] {color:var(--blue-strong);background:white;box-shadow:0 1px 4px #15345e22}
-.kg-numbers {gap:10px 26px;min-height:42px;flex-wrap:wrap;color:var(--secondary);margin:8px 0;font-size:var(--text-small)}
-.kg-numbers b {font-size:19px;color:var(--heading);margin-right:4px}
+.kg-numbers {gap:8px 20px;min-height:32px;flex-wrap:wrap;color:var(--secondary);margin:8px 0;font-size:var(--text-small)}
+.kg-numbers b {font-size:16px;color:var(--heading);margin-right:4px}
 .kg-filters {gap:8px;margin:12px 0}
 .kg-filters select,.kg-hits select {text-overflow:ellipsis}
 .kg-view .kg-filters select {max-width:clamp(130px,17vw,222px)}
@@ -15,10 +15,10 @@
 .kg-hits select {flex:1;min-width:0}
 .kg-view .kg-hits select {border:0;background:var(--canvas);padding:8px}
 .kg-body {align-items:start;display:grid;grid-template-columns:minmax(0,1fr) minmax(235px,26%);gap:16px;margin-top:14px}
-.kg-canvas {border:1px solid var(--line);border-radius:14px;position:relative;background:radial-gradient(#d4e0ef .85px,transparent 1px) 0 0/17px 17px,#f8fbff;overflow:hidden}
+.kg-canvas {container-type:inline-size;border:1px solid var(--line);border-radius:14px;position:relative;background:radial-gradient(#d4e0ef .85px,transparent 1px) 0 0/17px 17px,#f8fbff;overflow:hidden}
 .kg .kg-canvas .kg-diagram {display:block;width:100%;height:auto;min-height:360px;cursor:grab;touch-action:none;user-select:none}
 .kg-diagram:active {cursor:grabbing}
-.kg-diagram text {font:600 14px "Be Vietnam Pro",sans-serif;fill:#133e70;text-anchor:middle}
+.kg-diagram text {font:600 clamp(14px,29px - 2cqw,16px) "Be Vietnam Pro",sans-serif;fill:#133e70;text-anchor:middle}
 .kg-diagram rect {stroke:#8eb6e7;stroke-width:1.4;fill:#eaf3ff}
 .kg-diagram [data-label^=Source] rect {fill:#fef5e6;stroke:#eab679}
 .kg-diagram [data-label=LegalUnitVersion] rect {fill:#fff1f4;stroke:#db89a2}
@@ -27,9 +27,9 @@
 .kg-diagram [data-node] {cursor:pointer}
 .kg-diagram [data-node]:is(:hover,:focus-visible) rect {stroke:#165fb6;stroke-width:3}
 .kg-diagram [data-node="0"] rect {fill:#1559ad;stroke:#104b98}
-.kg-diagram .kg-type {font-size:12px;font-weight:400}
+.kg-diagram .kg-type {font-size:clamp(12px,28px - 2cqw,16px);font-weight:400}
 .kg-diagram [data-node="0"] text {fill:white}
-.kg-diagram .kg-verb {pointer-events:none;paint-order:stroke;stroke:#f8fbff;stroke-width:6px;font-size:12px;font-weight:500;fill:#425c78}
+.kg-diagram .kg-verb {pointer-events:none;paint-order:stroke;stroke:#f8fbff;stroke-width:6px;font-size:clamp(12px,28px - 2cqw,16px);font-weight:600;fill:#425c78}
 .kg-scope {margin-bottom:8px;font-size:var(--text-small);color:var(--secondary)}
 .kg-view .kg-tabs {margin:0 auto 0 0}
 .kg-canvas>small {position:absolute;bottom:4px;left:12px;font-size:12px;pointer-events:none}
@@ -49,3 +49,17 @@
 .kg-mapping dd {margin:3px 0 12px}
 .kg pre {max-height:340px;overflow:auto;background:var(--canvas);padding:14px;white-space:pre-wrap;overflow-wrap:anywhere}
 @media(max-width:1060px){.kg-body{grid-template-columns:1fr}.kg-inspect{max-height:none}.kg-filters{justify-content:flex-start}}
+
+@media(min-width:1061px) and (max-height:900px) {
+  .kg:has(.kg-view,.kg-columns) {padding-block:8px}
+  .kg .shell-stack:has(.kg-view,.kg-columns) {gap:8px}
+  .kg .kg-view {padding:12px 16px}
+  .kg-nav a {padding-block:8px}
+  .kg .kg-view :is(select,input[type=search],.btn-secondary) {padding-block:6px;min-height:38px;font-size:var(--text-small)}
+  .kg-switch a {padding:6px 12px;font-size:var(--text-small)}
+  .kg-view .kg-tabs button {padding:6px 10px}
+  .kg-filters {margin:8px 0}
+  .kg-body {margin-top:8px}
+  .kg-inspect {max-height:calc(100vh - 285px)}
+}
+@media(pointer:coarse) {.kg-zoom button {min-width:44px;min-height:44px}}

@@ -20,7 +20,7 @@ https://localhost {
 
     handle /api/v1/knowledge/upload {
         request_body {
-            max_size 18MB
+            max_size 32MB
         }
         reverse_proxy api:8000
     }

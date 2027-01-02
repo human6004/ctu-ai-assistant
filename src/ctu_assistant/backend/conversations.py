@@ -381,8 +381,9 @@ def conversations(
 
 
 @router.get("/me/memories", operation_id="listMemories")
-def list_memories(request: Request, user: Owner) -> list[public.MemoryItem]:
+def list_memories(request: Request, response: Response, user: Owner) -> list[public.MemoryItem]:
     memories: public.PersonalMemory = request.app.state.memories
+    response.headers["X-Automatic-Memory"] = "on" if request.app.state.runs.ai.memories else "off"
     items = memories.list_items(user.id)
     finish_history_read(request, user)
     return items
@@ -467,50 +468,52 @@ def read_conversations(
         except ValueError:
             raise HTTPException(422, "Mốc phân trang không hợp lệ.") from None
         check_owner(db, owner, anchor)
-    rows = db.execute(
-        """SELECT c.conversation_id, c.updated_at, c.title, first.run_id, first.content
-           FROM app.conversations c LEFT JOIN LATERAL (
-              SELECT r.run_id, m.content FROM app.runs r JOIN app.messages m USING (run_id)
-              WHERE r.conversation_id=c.conversation_id AND m.role='user'
-                AND m.message_kind='question'
-              ORDER BY r.started_at, r.run_id LIMIT 1
-           ) first ON c.title IS NULL WHERE c.user_id=%s
-           AND (%s::uuid IS NULL OR c.conversation_id=%s)
-           AND (%s::uuid IS NULL OR c.updated_at < %s
-                OR (c.updated_at = %s AND c.conversation_id > %s))
-           ORDER BY c.updated_at DESC, c.conversation_id LIMIT %s""",
-        (
-            owner,
-            selected,
-            selected,
-            anchor,
-            before,
-            before,
-            anchor,
-            None if needle or limit is None else limit + 1,
-        ),
-    )
-    result: list[Conversation] = []
-    for row in rows:
-        title = None
-        if row["title"]:
-            context = title_context(owner, row["conversation_id"])
-            title = read(cipher, context, row["title"]).text
-        elif row["content"]:
-            context = message_context(owner, row["conversation_id"], row["run_id"], "user")
-            content = read(cipher, context, row["content"])
-            title = " ".join(content.text.split())[:64]
-        if needle and needle not in " ".join((title or "Hội thoại trống").split()).casefold():
-            continue
-        result.append(
-            Conversation(
-                conversation_id=row["conversation_id"],
-                updated_at=row["updated_at"],
-                title=title,
-            )
+    # Search encrypted titles in batches and stop at the first complete page.
+    with db.cursor(name="history_search") if needle else db.cursor() as cursor_rows:
+        rows = cursor_rows.execute(
+            """SELECT c.conversation_id, c.updated_at, c.title, first.run_id, first.content
+               FROM app.conversations c LEFT JOIN LATERAL (
+                  SELECT r.run_id, m.content FROM app.runs r JOIN app.messages m USING (run_id)
+                  WHERE r.conversation_id=c.conversation_id AND m.role='user'
+                    AND m.message_kind='question'
+                  ORDER BY r.started_at, r.run_id LIMIT 1
+               ) first ON c.title IS NULL WHERE c.user_id=%s
+               AND (%s::uuid IS NULL OR c.conversation_id=%s)
+               AND (%s::uuid IS NULL OR c.updated_at < %s
+                    OR (c.updated_at = %s AND c.conversation_id > %s))
+               ORDER BY c.updated_at DESC, c.conversation_id LIMIT %s""",
+            (
+                owner,
+                selected,
+                selected,
+                anchor,
+                before,
+                before,
+                anchor,
+                None if needle or limit is None else limit + 1,
+            ),
         )
-        if limit is not None and len(result) > limit:
-            break
+        result: list[Conversation] = []
+        for row in rows:
+            title = None
+            if row["title"]:
+                context = title_context(owner, row["conversation_id"])
+                title = read(cipher, context, row["title"]).text
+            elif row["content"]:
+                context = message_context(owner, row["conversation_id"], row["run_id"], "user")
+                content = read(cipher, context, row["content"])
+                title = " ".join(content.text.split())[:64]
+            if needle and needle not in " ".join((title or "Hội thoại trống").split()).casefold():
+                continue
+            result.append(
+                Conversation(
+                    conversation_id=row["conversation_id"],
+                    updated_at=row["updated_at"],
+                    title=title,
+                )
+            )
+            if limit is not None and len(result) > limit:
+                break
     return result
 
 

@@ -257,3 +257,15 @@ def document(root: Path, number: int, text: str) -> dict[str, Any]:
         "source_hash": put(root, text),
         "units": [{"text": text, "page": 1, "location": "Điều 1", "key": "a", "number": "1"}],
     }
+
+
+def ask_and_read(
+    web: TestClient, question: str
+) -> tuple[str, list[dict[str, Any]], list[dict[str, Any]], dict[str, Any]]:
+    return ask_with_history(web, question)[1:]
+
+
+@pytest.fixture(scope="module")
+def graph_infra() -> Iterator[tuple[str, dict[str, Driver]]]:
+    with graph_stack() as (owner, _, drivers):
+        yield owner, drivers

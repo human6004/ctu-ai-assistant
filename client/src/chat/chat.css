@@ -497,7 +497,7 @@
     display: none;
   }
   .disclaimer {
-    font-size: .7rem;
+    font-size: .75rem;
     margin: var(--space-2) var(--space-2) 0;
   }
   .welcome {

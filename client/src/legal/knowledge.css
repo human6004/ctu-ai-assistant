@@ -24,7 +24,7 @@
 .kg input[type=search],.kg-row span,.kg-edit .kg-tools select {flex:1;min-width:0;overflow-wrap:anywhere}
 .kg-row {border-top:1px solid var(--divider);padding:10px 6px;line-height:1.5}
 .kg-row:hover {background:var(--canvas)}
-.kg-row b {font-size:var(--text-small);font-weight:500;border-radius:8px;padding:6px 9px;background:var(--blue-soft)}
+.kg-row b {font-size:var(--text-small);font-weight:600;border-radius:8px;padding:6px 9px;background:var(--blue-soft)}
 .kg-columns {display:grid;grid-template-columns:1fr 1fr;gap:18px;align-items:start}
 .kg-columns .shell-card {width:100%;min-width:0;padding:18px}
 .kg-page {position:sticky;top:0}
@@ -50,7 +50,7 @@
 .kg-package {position:relative}
 .kg-package .kg-tools {position:absolute;background:var(--surface);z-index:3;border:1px solid var(--line);padding:12px;border-radius:12px;width:max-content;right:0}
 .kg-tabs {display:flex;gap:4px;padding:4px;border-radius:12px;background:var(--canvas);margin-bottom:16px}
-.kg-tabs button {flex:1;white-space:nowrap;color:var(--secondary);font:inherit;font-weight:500;font-size:var(--text-small);padding:10px 6px;border-radius:9px;border:0;background:transparent;cursor:pointer}
+.kg-tabs button {flex:1;white-space:nowrap;color:var(--secondary);font:inherit;font-weight:600;font-size:var(--text-small);padding:10px 6px;border-radius:9px;border:0;background:transparent;cursor:pointer}
 .kg-tabs button[aria-pressed=true] {background:var(--blue-soft);color:var(--blue-strong)}
 .kg-tabs button:disabled {opacity:.55;cursor:not-allowed}
 .kg .kg-markdown,.kg-preview {height:clamp(285px,48vh,650px);padding:16px;line-height:1.7;overflow:auto;font-size:15px}
@@ -70,9 +70,15 @@
 .kg .kg-fields label:nth-child(3) {grid-column:1/-1}
 .kg .kg-fields label:nth-child(1),.kg .kg-fields label:nth-child(2) {grid-column:span 1}
 .kg-edit > .kg-tools button {padding-inline:12px}
+@media(min-width:1061px) and (max-height:900px) {
+  .kg .kg-markdown,.kg-preview {height:clamp(210px,100vh - 468px,420px)}
+  .kg-edit .kg-tabs {margin-bottom:10px}
+  .kg-edit > small {margin:6px 0}
+  .kg-next {padding-block:5px}
+}
 @media(max-width:1300px) {
   .kg-columns {gap:12px}
-  .kg-columns .shell-card {padding:14px}
+  .kg-columns .shell-card {padding:16px}
   .kg-edit > .kg-tools button {font-size:14px;padding-inline:10px}
 }
 .kg-edit .kg-tools {gap:8px}
@@ -93,8 +99,14 @@
 .kg .kg-edit select {text-overflow:ellipsis}
 .kg-edit .kg-tools select {width:0}
 .kg .kg-fields input {scroll-margin-block:100px}
+/* Native date order depends on the browser. Keep its picker and keyboard editor. */
+.kg-date {position:relative}
+.kg-date span {position:absolute;left:11px;top:50%;transform:translateY(-50%);pointer-events:none}
+.kg .kg-date input[type=date]:not(:focus) {color:transparent}
+.kg-date input:focus + span {display:none}
+@media(forced-colors:active) {.kg-date span {display:none}}
 
-.kg-next {padding:10px 14px;border-radius:10px;background:var(--blue-soft);color:var(--blue-strong);font-size:var(--text-small)}
+.kg-next {padding:8px 16px;border-radius:10px;background:var(--blue-soft);color:var(--blue-strong);font-size:var(--text-small)}
 .kg-structure>button {display:block;padding:7px 9px;text-align:left;width:100%;font-size:var(--text-small);border-radius:8px;line-height:1.5}
 .kg-structure>button:is(:hover,[aria-pressed=true]) {color:var(--blue-strong);background:var(--blue-soft)}
 .kg-steps {padding:0;display:flex;gap:5px;list-style:none;color:var(--secondary);font-size:var(--text-small);flex-wrap:wrap}
@@ -104,3 +116,7 @@
 .kg-steps [data-phase=now] {border-color:var(--ctu-blue);background:var(--blue-soft);color:var(--blue-strong)}
 .kg-steps [data-phase=failed] {border-color:var(--error);color:var(--error)}
 .kg .kg-job .kg-source {display:inline-flex;margin:0 0 12px}
+
+#review-confirm {scroll-margin-block:160px}
+.kg .kg-next button {padding:6px 12px;font-size:var(--text-small)}
+.kg .kg-edit .kg-quote {overflow-wrap:anywhere}

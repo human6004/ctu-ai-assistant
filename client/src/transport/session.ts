@@ -217,6 +217,14 @@ export async function authorizedChat<T>(sid: string, send: (auth: string, retry:
   }
 }
 
+// Discard a read completed after logout or an account switch, including a late retry.
+export async function authorizedRead<T>(sid: string, send: (auth: string) => Promise<T>) {
+  const epoch = generation;
+  const data = await authorizedChat(sid, send);
+  checkGeneration(epoch);
+  return data;
+}
+
 export function accept(sid: string) {
   return authorized(sid, async (auth) =>
     unlock((await api.acceptTerms({ auth, body: { accepted: true }, throwOnError: true })).data)

@@ -194,7 +194,57 @@ Các đường dẫn sau có tiền tố `/api/v1`. SDK được sinh từ [Open
 
 Khi phục hồi, dừng nhận yêu cầu và dừng worker. Phục hồi vào cơ sở dữ liệu cô lập, giữ nhật ký xóa mới nhất và dùng đúng khóa. Chạy [`replay_deletions(dsn, message_key, journal)`](../src/ctu_assistant/ai/long_term.py) trước khi mở truy cập. Chạy migration trước khi phát lại. Dấu xóa hội thoại áp dụng cho tin nhắn, lượt, checkpoint, phản hồi và mục nhớ liên quan. Nếu thiếu nhật ký hoặc không xác minh được phạm vi xóa, tiếp tục cách ly. Kiểm dữ liệu đã xóa, quyền, hash nguồn và khả năng dựng lại trước khi cho phép sử dụng.
 
-Chưa có quy trình hoàn chỉnh cho xóa hội thoại cùng checkpoint, dọn theo hạn và phục hồi toàn hệ thống. Mốc thiết kế là 180 ngày từ hoạt động cuối cho hội thoại và checkpoint, 365 ngày từ cập nhật cuối cho mục nhớ, 90 ngày cho vết lượt hỏi và 365 ngày cho audit. Khi triển khai, phải xử lý yêu cầu xóa ngay và ngăn dữ liệu xuất hiện lại sau phục hồi.
+Xóa hội thoại đã bao gồm checkpoint. Chưa có lịch tự dọn. Các mốc 180 ngày cho hội thoại và checkpoint, 365 ngày cho mục nhớ, 90 ngày cho vết lượt hỏi và 365 ngày cho audit mới là mốc thiết kế.
+
+### Diễn tập với bản sao nguội
+
+Dùng [backup.py](../deploy/backup.py) cho stack AI chạy bằng Compose với Python 3.12, cùng phiên bản PostgreSQL, Neo4j và mã nguồn. Dừng nhận yêu cầu, chờ hết lượt hỏi, nhập liệu và dựng đồ thị. Dùng `stop` với đúng project và tệp Compose. Giữ cả bảy container, kể cả setup. Script kiểm tra nơi gắn volume và tệp bí mật, từ chối sao lưu nếu dịch vụ chưa dừng hoặc PostgreSQL, Neo4j thoát với mã khác 0. Chạy từ gốc repo, thay đường dẫn bằng ổ **đã mã hóa, giới hạn quyền đọc**, ngoài Git.
+
+```powershell
+python deploy/backup.py ctu-ai-assistant D:/secure/ctu-copy .secrets
+if ($LASTEXITCODE) { throw 'Sao lưu chưa hoàn tất' }
+```
+
+Lệnh tạo thư mục mới, lưu sáu volume, khóa, mật khẩu và `ai.env`. Kho chứng chỉ gồm cả khóa riêng. Tệp không được mã hóa thêm. Bảo vệ bản sao và lưu manifest SHA-256 ở nơi tin cậy riêng. Sao lưu riêng các biến ghi đè, API key cấp qua môi trường và cấu hình ngoài Compose. Có thể khởi động lại nguồn sau khi sao lưu. Khi phục hồi cần lấy **nhật ký hiện hành sau lần xóa cuối**, dừng ghi trước khi sao chép. Khớp tiền tố không chứng minh được nhật ký là bản mới nhất.
+
+```powershell
+docker cp ctu-ai-assistant-api-1:/var/lib/ctu-deletions/memory.jsonl D:/secure/latest.jsonl
+if ($LASTEXITCODE) { throw 'Thiếu nhật ký mới nhất' }
+python deploy/backup.py ctu-restore-lab D:/secure/ctu-copy .secrets/lab --restore D:/secure/latest.jsonl
+if ($LASTEXITCODE) { throw 'Giữ cô lập, kiểm tra bản sao và nhật ký' }
+```
+
+Chỉ dùng project mới có tiền tố `ctu-restore-`, cổng riêng và thư mục con mới của `.secrets`. Nếu có lỗi, không dùng bản phục hồi dở dang. Chạy phần sau trong PowerShell riêng. Kiểm tra `ai.env`, quyền gửi dữ liệu và địa chỉ model trước khi chạy. Không mở proxy, API phục vụ hoặc worker trước khi phát lại thành công. Lệnh xóa phiên dưới đây chỉ tác động lên bản phục hồi, buộc đăng nhập lại.
+
+```powershell
+$env:COMPOSE_PROJECT_NAME = 'ctu-restore-lab'
+$env:CTU_PORT = '9955'
+$env:CTU_SECRET_DIR = '../.secrets/lab'
+$dc = @('compose','-p','ctu-restore-lab','-f','deploy/compose.yaml','-f','deploy/ai.yaml','-f','deploy/daily.yaml','--env-file','.secrets/lab/ai.env')
+docker @dc build api proxy
+if ($LASTEXITCODE) { throw 'Lỗi build' }
+docker @dc up -d --wait postgres neo4j-blue neo4j-green
+if ($LASTEXITCODE) { throw 'Kiểm tra volume và phiên bản' }
+docker @dc run --rm --no-deps -T setup
+if ($LASTEXITCODE) { throw 'Lỗi migration' }
+@'
+from pathlib import Path
+from base64 import b64decode
+import psycopg
+from psycopg.conninfo import make_conninfo
+from ctu_assistant.ai.long_term import replay_deletions
+root=Path('/run/secrets')
+dsn=make_conninfo(host='postgres',dbname='ctu',user='ctu_api',password=(root/'api_password').read_text().strip())
+key=b64decode((root/'message_key').read_bytes().strip(),validate=True)
+replay_deletions(dsn,key,Path('/var/lib/ctu-deletions/memory.jsonl'))
+with psycopg.connect(dsn) as db:
+    db.execute('DELETE FROM app.sessions')
+print('Replay OK')
+'@ | docker @dc run --rm --no-deps -T api python -
+if ($LASTEXITCODE) { throw 'Phát lại thất bại, không mở dịch vụ' }
+```
+
+Kiểm tra dấu xóa trên bản cô lập, phiên cũ, quyền truy cập và đường dẫn trước khi chạy `docker @dc up --no-build -d --wait` cho nhóm thử. Đối chiếu bản đang dùng, hash tệp và nguồn của câu trả lời cũ. Thử dựng từ snapshot đã duyệt, đổi bản và quay lại. Dừng nếu có sai lệch. Không trỏ project chính vào volume diễn tập.
 
 ## Phát triển và kiểm thử
 

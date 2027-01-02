@@ -23,27 +23,14 @@ function retrySignal(signal: AbortSignal, retry: boolean) {
   return retry ? AbortSignal.any([signal, AbortSignal.timeout(10_000)]) : signal;
 }
 
-async function readPages<T>(
-  load: (cursor?: string) => Promise<{ data: T[]; response: Response }>,
-) {
-  const pages: T[][] = [];
-  let cursor: string | undefined;
-  do {
-    const { data, response } = await load(cursor);
-    pages.push(data);
-    cursor = response.headers.get("X-Next-Cursor") ?? undefined;
-  } while (cursor);
-  return pages;
-}
-
-export async function conversations(owner: string, signal: AbortSignal, query = "") {
-  const pages = await readPages(cursor => authorized(owner, (auth, retry) => {
+export async function conversations(owner: string, signal: AbortSignal, query = "", cursor?: string) {
+  const {data, response} = await authorized(owner, (auth, retry) => {
     const options = { auth, signal: retrySignal(signal, retry), throwOnError: true } as const;
     return query
       ? api.searchConversations({ ...options, body: { query, cursor } })
       : api.listConversations({ ...options, query: { cursor } });
-  }));
-  return pages.flat();
+  });
+  return {data, next: response.headers.get("X-Next-Cursor") ?? undefined};
 }
 
 export function sourceImage(owner: string, run_id: string, fragment_id: string) {
@@ -93,12 +80,11 @@ export function createConversation(owner: string, key: string, signal: AbortSign
   );
 }
 
-export async function messages(owner: string, conversation_id: string, signal: AbortSignal) {
-  const pages = await readPages(cursor => authorized(owner, (auth, retry) => api.listMessages({
+export async function messages(owner: string, conversation_id: string, signal: AbortSignal, cursor?: string) {
+  const {data, response} = await authorized(owner, (auth, retry) => api.listMessages({
     auth, signal: retrySignal(signal, retry), path: { conversation_id }, query: { cursor }, throwOnError: true,
-  })));
-  // API returns the newest page first, but messages within a page are chronological.
-  return pages.reverse().flat();
+  }));
+  return {data, next: response.headers.get("X-Next-Cursor") ?? undefined};
 }
 
 export function send(owner: string, conversation_id: string, question: string, key: string, signal: AbortSignal) {

@@ -1,3 +1,4 @@
+import { when } from "../app/date";
 import { useState } from "react";
 import { Trash2 } from "lucide-react";
 import { eraseMemory, memories } from "../transport/accounts";
@@ -10,7 +11,8 @@ const labels = {
 
 export function MemorySettings(props: AccountProps) {
   const [revision, reload] = useState(0);
-  const { value: items = [], state } = useAccountData(props, memories, revision);
+  const { value, state } = useAccountData(props, memories, revision);
+  const items = value?.items ?? [];
   const [selected, select] = useState<string[]>([]);
   const [all, selectAll] = useState(false);
   const [confirming, confirm] = useState(false);
@@ -38,7 +40,8 @@ export function MemorySettings(props: AccountProps) {
 
   return <section className="shell-card memory-settings" aria-labelledby="memory-title" aria-busy={pending}>
     <h3 id="memory-title">Bộ nhớ dài hạn</h3>
-    <p className="intro">Trợ lý tự ghi nhớ một số thông tin để hiểu câu hỏi giữa các hội thoại. Xóa mục ghi nhớ vẫn giữ lịch sử hội thoại.</p>
+    <p className="intro">{value?.automatic === "on" ? "Tự ghi nhớ đang bật. " : value?.automatic === "off" ? "Tự ghi nhớ đang tắt. " : ""}
+      Bạn có thể xem và xóa mục đã lưu. Xóa mục ghi nhớ vẫn giữ lịch sử hội thoại.</p>
     {state ?? <>
       {!items.length && <p>Chưa có mục ghi nhớ.</p>}
       {items.map(({ id, key, value, updated_at }) => (
@@ -49,7 +52,7 @@ export function MemorySettings(props: AccountProps) {
               select(event.target.checked ? [...selected, id] : selected.filter(item => item !== id));
             }} />
           <span><strong>{labels[key]}</strong> · {value}
-            <small>Cập nhật <time dateTime={updated_at}>{new Date(updated_at).toLocaleString("vi-VN")}</time></small>
+            <small>Cập nhật <time dateTime={updated_at}>{when(updated_at)}</time></small>
           </span>
         </label>
       ))}

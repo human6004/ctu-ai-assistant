@@ -47,7 +47,7 @@ from ctu_assistant.backend.limits import Limits
 from ctu_assistant.graph import explore, schema
 from ctu_assistant.graph.control import credentials
 from ctu_assistant.graph.queries import prepare_reads
-from ctu_assistant.models import ChatModelPort, EmbeddingPort, RerankerPort, ToolModel
+from ctu_assistant.models import ChatModelPort, EmbeddingPort, ToolModel
 
 logger = logging.getLogger("ctu.requests")
 API_PREFIX = "/api/v1"
@@ -132,7 +132,6 @@ def create_app(
     model: ChatModelPort | None = None,
     embeddings: EmbeddingPort | None = None,
     graphs: Mapping[str, Driver] | None = None,
-    reranker: RerankerPort | None = None,
     retrieval_config: RetrievalConfig | None = None,
     budget_config: BudgetConfig | None = None,
     memory_journal: Path = Path("/var/lib/ctu-deletions/memory.jsonl"),
@@ -236,7 +235,6 @@ def create_app(
                             chat,
                             embeddings=port,
                             graphs=resolved_graphs,
-                            reranker=reranker,
                             retrieval_config=retrieval_config,
                             budget_config=budget_config,
                             model_timeout=model_timeout,

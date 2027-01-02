@@ -1,3 +1,4 @@
+import { formatDate, when } from "../app/date";
 import { useEffect, useRef, useState } from "react";
 import { ArrowLeft, ArrowRight, Maximize2, Minus, Plus, Search } from "lucide-react";
 import type { Edge, Job, knowledge, Neighborhood, Schema, Vertex } from "../transport/knowledge";
@@ -25,7 +26,7 @@ const names: Record<string,string> = {
 const title = (n:Vertex) => n.title || names[n.label];
 const technical = new Set(["LegalUnitVersion","SourceFragment","SourceFile"]);
 function context(n:Vertex) {
-  if(n.label==="LegalUnitVersion" && n.since) return "Bản từ "+n.since;
+  if(n.label==="LegalUnitVersion" && n.since) return "Bản từ "+formatDate(n.since);
   if(n.label==="SourceFragment" && n.page) return (n.owner?"Nguồn "+n.owner:"Đoạn nguồn")+" · tr. "+n.page;
   return n.owner ? "Mục · "+n.owner : names[n.label];
 }
@@ -78,7 +79,7 @@ function Diagram({center,edges,select}:{center:Vertex;edges:Edge[];select:(v:Ver
           return <g key={i}>
             <line x1={origin.x} y1={origin.y} x2={p.x} y2={p.y} stroke="#90a9c5" strokeWidth={1.8}/>
             <path transform={`translate(${origin.x+t*dx} ${origin.y+t*dy}) rotate(${angle})`} d="M-7 -5 L3 0 L-7 5Z" fill="#436e9d"/>
-            <text className="kg-verb" x={origin.x+dx/2} y={origin.y+dy/2+(Math.abs(dy)<50?-9:4)}>{shorten(caption(edge),16)}</text>
+            <text className="kg-verb" x={origin.x+dx/2} y={origin.y+dy/2+(Math.abs(dy)<50?-9:4)}>{shorten(caption(edge),Math.abs(dy)<50 ? 12 : 16)}</text>
           </g>;
         })}
         {[center,...edges.map(e=>e.item)].map((v,i)=>{
@@ -89,7 +90,7 @@ function Diagram({center,edges,select}:{center:Vertex;edges:Edge[];select:(v:Ver
             <title>{name} · {context(v)} {v.subtitle}</title>
             <rect x="-83" y={name===names[v.label]?-21:-30} width="166" height={name===names[v.label]?42:60} rx="12"/>
             <text y={name===names[v.label]?5:-4}>{short}</text>
-            {name!==names[v.label]&&<text y="16" className="kg-type">{shorten(context(v),21)}</text>}
+            {name!==names[v.label]&&<text y="16" className="kg-type">{shorten(context(v),18)}</text>}
           </g>;
         })}
       </g>
@@ -126,19 +127,19 @@ export function Graph({api,jobs,release,document=""}:{
   const current=job?.release_id;
   const problem=(e:unknown)=>setError(e instanceof Error?e.message:"Chưa tải được đồ thị.");
   useEffect(()=>{
-    let live=true;
-    api.schema().then(s=>{if(live)setSchema(s)}).catch(e=>{if(live)problem(e)});
-    return ()=>{live=false};
+    const request=new AbortController();
+    api.schema(request.signal).then(s=>{if(!request.signal.aborted)setSchema(s)}).catch(e=>{if(!request.signal.aborted)problem(e)});
+    return ()=>request.abort();
   },[api]);
   useEffect(()=>{
     if(model||!current)return;
-    let live=true;
-    api.graph(current,{...filters,document:filters.document||undefined,focus,offset}).then(d=>{
-      if(!live)return;
+    const request=new AbortController();
+    api.graph(current,{...filters,document:filters.document||undefined,focus,offset},request.signal).then(d=>{
+      if(request.signal.aborted)return;
       setData(d);
       if(!focus)setResults({hits:d.hits,more:d.more});
-    }).catch(e=>{if(live)problem(e)});
-    return ()=>{live=false};
+    }).catch(e=>{if(!request.signal.aborted)problem(e)});
+    return ()=>request.abort();
   },[api,model,current,filters,focus,offset]);
   const reset=()=>{page(0);setData(undefined);setError("")};
   const filter=(value:Partial<Query>)=>{reset();setResults(undefined);navigate([]);setFilters({...filters,skip:0,...value})};
@@ -175,7 +176,7 @@ export function Graph({api,jobs,release,document=""}:{
           onClick={()=>changeMode(i===0)}>{name}</button>)}
       </div>}
       {!model&&job&&<select aria-label="Bản đồ thị" value={current} onChange={e=>location.hash="/legal/graph/"+e.target.value}>
-        {jobs.map(j=><option key={j.release_id} value={j.release_id}>{j.state==="Active"?"Đang sử dụng":j.state==="Verified"?"Chờ xác nhận":"Chờ áp dụng"} · {new Date(j.created_at).toLocaleString("vi-VN")}</option>)}
+        {jobs.map(j=><option key={j.release_id} value={j.release_id}>{j.state==="Active"?"Đang sử dụng":j.state==="Verified"?"Chờ xác nhận":"Chờ áp dụng"} · {when(j.created_at)}</option>)}
       </select>}
       {model&&schema&&<small>Định nghĩa {schema.version} · {labels.length} loại nút · {schema.links.length} loại quan hệ</small>}
     </div>
@@ -185,12 +186,6 @@ export function Graph({api,jobs,release,document=""}:{
       {model?<div className="kg-tools kg-filters"><select aria-label="Loại nút lược đồ" value={type} onChange={e=>select(sample(e.target.value))}>
         {labels.map(l=><option key={l} value={l}>{names[l]}</option>)}
       </select><small>Các đường nối mô tả quy tắc dựng, không phải dữ liệu đã phát hành.</small></div>:<>
-        <div className="kg-numbers">{totals&&<>
-          <strong>Toàn bản</strong><span><b>{totals.documents}</b> văn bản</span><span><b>{totals.units}</b> mục văn bản</span>
-          <span><b>{totals.nodes}</b> nút</span><span><b>{totals.edges}</b> cạnh</span>
-          <span><b>{totals.versions}</b> phiên bản mục</span>
-          {job?.embedded!=null&&<span title="Tính theo nội dung phân biệt trong cùng cấu hình"><b>{job.embedded+(job.reused??0)}</b> vector phân biệt</span>}
-        </>}</div>
         <form className="kg-tools kg-filters" onSubmit={e=>{e.preventDefault(); filter({q:String(new FormData(e.currentTarget).get("q")).trim()})}}>
           <input type="search" aria-label="Tìm trên đồ thị" placeholder="Số hiệu, tên, nội dung…" name="q" maxLength={160}/>
           <button className="btn-secondary" aria-label="Tìm kiếm"><Search/></button>
@@ -216,17 +211,17 @@ export function Graph({api,jobs,release,document=""}:{
       {trail.length>0&&<button className="kg-back" onClick={()=>{reset();navigate(trail.slice(0,-1))}}><ArrowLeft/> Quay lại nút trước</button>}
       {center?<div className="kg-body">
         <div>
-          {!model&&<div className="kg-scope">Đang hiển thị · {new Set([center.id,...edges.map(e=>e.item.id)]).size} nút · {edges.length} cạnh</div>}
           <Diagram key={center.id+offset} center={center} edges={edges} select={select}/>
           <Pager offset={offset} size={size} more={model?offset+size<paths.length:data?.more_edges} go={n=>{setData(undefined);page(n)}}/>
         </div>
         <section className="kg-inspect" key={center.id}>
+          {!model&&<div className="kg-scope">Đang hiển thị · {new Set([center.id,...edges.map(e=>e.item.id)]).size} nút · {edges.length} cạnh</div>}
           <small>{model?"Loại nút":names[center.label]}</small>
           <h3>{title(center)}</h3>
           {model?<p>{nodeFields.map(f=>names[f]).join(" · ")}</p>:<>
             {source&&<a className="kg-source" href={`#/legal/documents/${source.document_id}/${source.revision}/${source.unit}`}>Mở {source.number} · Trang {source.page} <ArrowRight/></a>}
             {filters.simple&&center.label==="LegalUnit"&&<button className="kg-back" onClick={()=>changeMode(false)}>Xem phiên bản và nguồn <ArrowRight/></button>}
-            {Object.entries(center.props??{}).map(([k,v])=>v===title(center)||k==="key"||k==="verification_status"?null:<div key={k}><small>{names[k]}</small>{k==="kind"?Object.keys(schema.sections).find(s=>schema.sections[s]===v)??v:["type","scope","method"].includes(k)?names[String(v)]??v:v}</div>)}
+            {Object.entries(center.props??{}).map(([k,v])=>v===title(center)||k==="key"||k==="verification_status"?null:<div key={k}><small>{names[k]}</small>{k==="kind"?Object.keys(schema.sections).find(s=>schema.sections[s]===v)??v:["type","scope","method"].includes(k)?names[String(v)]??v:["issued","effective_from","effective_to","before"].includes(k) && typeof v==="string" ? formatDate(v):v}</div>)}
           </>}
           <h4>Liên kết {offset>0?"· Trang "+(offset/size+1):""}</h4>
           {!edges.length&&<small>Không có liên kết phù hợp.</small>}
@@ -237,6 +232,12 @@ export function Graph({api,jobs,release,document=""}:{
           </details>
         </section>
       </div>:!error&&<p role="status">{data?"Không có nút phù hợp. Hãy đổi từ khóa hoặc bộ lọc.":"Đang đọc đồ thị…"}</p>}
+      {!model&&<div className="kg-numbers">{totals&&<>
+          <strong>Toàn bản</strong><span><b>{totals.documents}</b> văn bản</span><span><b>{totals.units}</b> mục văn bản</span>
+          <span><b>{totals.nodes}</b> nút</span><span><b>{totals.edges}</b> cạnh</span>
+          <span><b>{totals.versions}</b> phiên bản mục</span>
+          {job?.embedded!=null&&<span title="Tính theo nội dung phân biệt trong cùng cấu hình"><b>{job.embedded+(job.reused??0)}</b> vector phân biệt</span>}
+        </>}</div>}
       {model&&<details className="kg-mapping"><summary>Từ dữ liệu chuẩn hóa đến đồ thị</summary>
         <p>AI đề xuất thông tin, vị trí và quan hệ. Hệ thống ghép nguyên văn từ Markdown trước khi duyệt.</p>
         <dl><dt>Thông tin văn bản</dt><dd>Văn bản → Ban hành bởi → Cơ quan</dd>

@@ -103,7 +103,8 @@ export function AppShell(props: AccountProps & { channel?: AppChannel }) {
   const activeRouteId = resolution.kind === "allowed" ? resolution.item.id : null;
   const isChat = activeRouteId === "chat";
   const groups = groupedNavItems(user.role, userMode, channel);
-  const avatar = <span className="avatar" role="img" aria-label="Hồ sơ cá nhân">{user.email[0].toUpperCase()}</span>;
+  const displayName = user.full_name?.trim() || user.email;
+  const avatar = <span className="avatar" role="img" aria-label="Hồ sơ cá nhân">{displayName[0].toUpperCase()}</span>;
 
   function syncUserModeState() {
     const active = userModeRef.current;
@@ -320,7 +321,7 @@ export function AppShell(props: AccountProps & { channel?: AppChannel }) {
           >
             {avatar}
             <span className="identity">
-              <span>{user.email}</span>
+              <span>{displayName}</span>
               <small>{roles[user.role]}</small>
             </span>
             <ChevronRight />
@@ -586,7 +587,7 @@ export function AppShell(props: AccountProps & { channel?: AppChannel }) {
             >
               {avatar}
               <span className="shell-account-meta">
-                <span className="shell-account-email">{user.email}</span>
+                <span className="shell-account-email">{displayName}</span>
                 <small>{roles[user.role]}</small>
               </span>
             </button>

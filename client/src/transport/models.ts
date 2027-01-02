@@ -1,10 +1,10 @@
 import * as api from "./generated";
-import { authorizedChat } from "./session";
+import { authorizedChat, authorizedRead } from "./session";
 
 export type { ModelEditWritable, ModelSettings, ModelStatus } from "./generated";
 
 export function readModels(sid: string) {
-  return authorizedChat(sid, async auth => (await api.getModelSettings({
+  return authorizedRead(sid, async auth => (await api.getModelSettings({
     auth, signal: AbortSignal.timeout(15000), throwOnError: true,
   })).data);
 }

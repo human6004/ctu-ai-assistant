@@ -37,7 +37,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\deploy\start.ps1
 | Tôi được nghỉ phép bao nhiêu ngày? | `UNAVAILABLE` vì chưa có bản tri thức đang phục vụ |
 | Hôm nay thời tiết thế nào? | `ABSTAINED` vì ngoài phạm vi |
 
-Chọn **Dừng** để hủy lượt. Đóng tab vẫn để máy chủ xử lý. Nếu mất phản hồi, chọn **Tải lại hội thoại** để kiểm tra bản lưu trước khi gửi lại. Trong **Lịch sử**, tìm theo tiêu đề, đổi tên, xóa hoặc tải JSON từng hội thoại. **Tài khoản** cho phép xuất toàn bộ lịch sử. Tệp xuất chứa nội dung riêng tư ở dạng đọc được.
+Chọn **Dừng** để hủy lượt. Đóng tab vẫn để máy chủ xử lý. Nếu mất phản hồi, chọn **Tải lại hội thoại** để kiểm tra bản lưu trước khi gửi lại. Trong **Lịch sử**, tìm theo tiêu đề, đổi tên, xóa hoặc tải JSON từng hội thoại. Chọn **Tải thêm hội thoại** hoặc **Tải tin nhắn cũ hơn** khi cần xem các trang trước. **Tài khoản** cho phép xuất toàn bộ lịch sử. Tệp xuất chứa nội dung riêng tư ở dạng đọc được.
 
 ADMIN vào **Quản trị** để cấp tài khoản `USER` hoặc `LEGAL_OFFICER` và mở **Nhật ký hoạt động** để tra thao tác. Chuyển sang giao diện USER vẫn giữ quyền API của tài khoản hiện tại.
 

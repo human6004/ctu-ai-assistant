@@ -170,6 +170,7 @@ test.describe("Tài khoản và hồ sơ", () => {
         await expect(owner.getByText("Đã lưu hồ sơ.")).toBeVisible();
         await owner.reload();
         await expect(fullName).toHaveValue("Lê An " + suffix);
+        await expect(owner.locator(".shell-account-meta > span")).toHaveText("Lê An " + suffix);
         await expect(position).toHaveValue("Chuyên viên");
         await expect(address).toHaveValue("Thầy/Cô");
         await expect(office.locator("option:checked")).toHaveText(unit);

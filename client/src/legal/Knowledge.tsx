@@ -1,3 +1,4 @@
+import { formatDate, when, writtenDate } from "../app/date";
 import { useEffect, useMemo, useState } from "react";
 import { ArrowLeft, ArrowRight, ChevronRight, FileText, Network, RefreshCw, Search, Upload } from "lucide-react";
 import { knowledge, type Content, type Edition, type Job, type Library, type Link } from "../transport/knowledge";
@@ -5,7 +6,6 @@ import { StateView } from "../app/StateView";
 import { Graph } from "./Graph";
 import "./knowledge.css";
 
-const when = (time: string) => new Date(time).toLocaleString("vi-VN");
 const fields = { category: "Loại văn bản", number: "Số hiệu", issuer: "Cơ quan ban hành", title: "Tên văn bản", issued: "Ngày ban hành", effective_from: "Hiệu lực từ", effective_to: "Hết hiệu lực" };
 const fieldKeys = Object.keys(fields) as (keyof typeof fields)[];
 const required = fieldKeys.filter(k => k !== "effective_to" && k !== "category");
@@ -68,8 +68,10 @@ function download(name: string, text: string, type: string) {
   URL.revokeObjectURL(a.href);
 }
 
-async function withMarkdown(source: File, md: File) {
-  if (source.size > 10_000_000 || md.size > 1_600_000) throw new Error("Tệp quá lớn.");
+async function uploadFile(source: File, md?: File) {
+  if (!/\.json$/i.test(source.name) && source.size > 20_000_000) throw new Error("Tệp gốc vượt quá 20 MB.");
+  if (!md) return source;
+  if (md.size > 1_600_000) throw new Error("Tệp Markdown vượt quá 1,6 MB.");
   const data = await source.arrayBuffer();
   const sha256 = Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",data)), b => b.toString(16).padStart(2,"0")).join("");
   const encoded = await new Promise<string>((resolve,reject) => {
@@ -89,9 +91,12 @@ function TargetUnit({ api, link, revision, modify }: {
   const [failed,setFailed] = useState(false);
   useEffect(() => {
     if (!revision) return;
-    let live=true;
-    api.document(link.target,revision).then(d => {if (live) setTarget(d);}).catch(() => {if (live) setFailed(true);});
-    return () => {live=false;};
+    const request=new AbortController();
+    setFailed(false);
+    api.document(link.target,revision,request.signal)
+      .then(d => {if (!request.signal.aborted) setTarget(d);})
+      .catch(() => {if (!request.signal.aborted) setFailed(true);});
+    return () => request.abort();
   }, [api,link.target,revision]);
   if (!revision) return <p>Hãy duyệt văn bản gốc trước.</p>;
   if (!target || target.revision !== revision) return <p>{failed ? "Không mở được văn bản gốc." : "Đang mở văn bản gốc…"}</p>;
@@ -138,7 +143,7 @@ export function Knowledge({ sid, path, admin }: {sid: string; path: string; admi
   const active = jobs.find(j => j.state === "Active");
   const pending = jobs.some(working);
   const imports=library?.imports ?? [];
-  const polling=!id && (pending || imports.some(f=>f.state!=="failed"));
+
   const [uploading,setUploading]=useState("");
   const docs = library?.documents ?? [];
   const staged = jobs.filter(j => j.available && ["Verified","Approved"].includes(j.state));
@@ -161,57 +166,103 @@ export function Knowledge({ sid, path, admin }: {sid: string; path: string; admi
   const analyzing = doc && !historical && ["queued","reading","suggesting"].includes(doc.state);
   const fail = (e: unknown) => setError(e instanceof Error ? e.message : "Không thể thực hiện. Hãy thử lại.");
 
+  const pausePolling = busy && !id;
   useEffect(() => {
-    if (busy && !id) return;
-    let live = true;
-    const refresh = () => api.library().then(data => { if (live) setLibrary(data); }).catch(e => { if (live) fail(e); });
-    void refresh();
-    if (!id) window.addEventListener("focus", refresh);
-    const timer = polling ? window.setInterval(refresh, 3500) : undefined;
-    return () => { live = false; clearInterval(timer); window.removeEventListener("focus",refresh); };
-  }, [api, polling, id, busy]);
+    if (pausePolling) return;
+    const request = new AbortController();
+    const {signal} = request;
+    let timer: number;
+    let running = false;
+    let last: Library | undefined;
+    async function refresh(poll = false) {
+      if (running) return;
+      running = true;
+      clearTimeout(timer);
+      try {
+        if (poll && last) {
+          const state = await api.progress(signal);
+          if (last.jobs.every(j=>!working(j) || state.jobs[j.release_id]===j.state) &&
+              last.imports.every(f=>f.state==="failed" || state.imports[f.id]===f.state)) return;
+        }
+        last = await api.library(signal);
+        if (!signal.aborted) setLibrary(last);
+      } catch (e) { if (!signal.aborted) fail(e); }
+      finally {
+        running = false;
+        if (!signal.aborted && !id && (last?.jobs.some(working) || last?.imports.some(f=>f.state!=="failed")))
+          timer = window.setTimeout(()=>refresh(true),3500);
+      }
+    }
+    const focus = () => void refresh();
+    focus();
+    if (!id) window.addEventListener("focus",focus);
+    return () => { request.abort(); clearTimeout(timer); window.removeEventListener("focus",focus); };
+  }, [api, id, pausePolling]);
 
   useEffect(() => {
     if (!id) return;
-    let live = true;
-    api.document(id, rev).then(data => {
-      if (live) { setDoc(data); setDraft(data.content); if(!data.content.units[Number(unitKey)]) setIndex(0); setMode(data.stale ? "edit" : "review"); }
-    }).catch(e => { if (live) fail(e); });
-    return () => { live = false; };
+    const request = new AbortController();
+    api.document(id, rev, request.signal).then(data => {
+      if (request.signal.aborted) return;
+      setDoc(data);
+      setDraft(data.content);
+      if(!data.content.units[Number(unitKey)]) setIndex(0);
+      setMode(data.stale ? "edit" : "review");
+    }).catch(e => { if (!request.signal.aborted) fail(e); });
+    return () => request.abort();
   }, [api, id, rev, unitKey]);
 
   useEffect(() => {
     if (!analyzing || !id) return;
-    let live = true;
-    const timer = window.setInterval(() => {
-      api.document(id).then(next => {
-        if (!live || !["ready","failed"].includes(next.state)) return;
-        setDoc(next);
-        setDraft(next.content);
-        setMode(next.stale ? "edit" : "review");
-        setIndex(0);
-      }).catch(e=>{ if (live) fail(e); });
-    },2500);
-    return () => { live=false; clearInterval(timer); };
+    const request = new AbortController();
+    const {signal} = request;
+    let timer: number;
+    async function check(key:string) {
+      try {
+        if (!(await api.progress(signal)).imports[key]) {
+          const next = await api.document(key,undefined,signal);
+          if (signal.aborted) return;
+          setDoc(next);
+          setDraft(next.content);
+          setMode(next.stale ? "edit" : "review");
+          setIndex(0);
+          if (["ready","failed"].includes(next.state)) return;
+        }
+      } catch (e) { if (!signal.aborted) fail(e); }
+      if (!signal.aborted) timer=window.setTimeout(()=>check(key),2500);
+    }
+    timer=window.setTimeout(()=>check(id),2500);
+    return () => { request.abort(); clearTimeout(timer); };
   },[api,id,analyzing]);
 
   useEffect(() => {
-    if (!doc) return;
-    let live = true;
-    const prior = doc.history.find(item => item.sequence < doc.sequence);
-    if (prior) api.document(doc.id, prior.revision).then(data => {
-      if (live) setPrevious(data);
-    }).catch(e => { if (live) fail(e); });
-    return () => { live = false; };
-  }, [api, doc]);
-
-  useEffect(() => {
     if (!page || !id) return;
-    let live = true;
-    api.page(id, page).then(data => { if (live) setImage({ page, data }); })
-      .catch(e => { if (live) fail(e); });
-    return () => { live = false; };
+    const request = new AbortController();
+    api.page(id,page,request.signal).then(data => { if (!request.signal.aborted) setImage({page,data}); })
+      .catch(e => { if (!request.signal.aborted) fail(e); });
+    return () => request.abort();
   }, [api, id, page]);
+
+  const [expanded, setExpanded] = useState<string[]>([]);
+  const [snapshots, setSnapshots] = useState<Record<string,NonNullable<Job["revisions"]>>>({});
+  const baselineFor = (j:Job) => j.state==="Retired" || working(j) || j.state==="Failed" || staged.includes(j)
+    ? active : jobs.find(other=>other.release_id===j.base);
+  const needed = new Set<string>();
+  for (const j of jobs) {
+    if (!expanded.includes(j.release_id) && !working(j) && !staged.includes(j) && !(j===jobs[0] && j.state==="Failed")) continue;
+    for (const job of [j,baselineFor(j)]) {
+      if (job && !job.revisions && !snapshots[job.release_id]) needed.add(job.release_id);
+    }
+  }
+  const missingSnapshots = [...needed].join(",");
+  useEffect(() => {
+    if (!updates || !missingSnapshots) return;
+    const request=new AbortController();
+    Promise.all(missingSnapshots.split(",").map(async key=>[key,await api.revisions(key,request.signal)] as const))
+      .then(rows=>{if (!request.signal.aborted) setSnapshots(old=>({...old,...Object.fromEntries(rows)}));})
+      .catch(e=>{if (!request.signal.aborted) fail(e);});
+    return ()=>request.abort();
+  },[api,updates,missingSnapshots]);
 
   async function run(action: () => Promise<unknown>) {
     setBusy(true);
@@ -263,7 +314,8 @@ export function Knowledge({ sid, path, admin }: {sid: string; path: string; admi
       else void run(async()=>{ setPreview(await api.preview(pages[n-1])); selectPage(); });
     };
     const links = content.relations ?? [];
-    const old = previous?.sequence === data.sequence-1 ? previous.content : undefined;
+    const prior = data.history.find(item=>item.sequence<data.sequence);
+    const old = previous && previous.revision===prior?.revision ? previous.content : undefined;
     const update = (changes: Partial<Content>) => { setDraft({ ...content, ...changes }); setChecked(false); };
     const change = (changes: Partial<typeof selected>) => update({relations:links.map(l=>l.source===index ? {...l,confirmed:false}:l),units: content.units.map((u,i) => i === index ? {...u,...changes} : u)});
     const others = docs.filter(d => d.id !== id && d.accepted);
@@ -314,6 +366,9 @@ export function Knowledge({ sid, path, admin }: {sid: string; path: string; admi
       </div>
       <div className="kg-tools kg-next">
         <strong>{analyzing ? "Đang phân tích" : data.stale ? "Kiểm tra Markdown" : data.approved ? built?.state==="Active"?"Chatbot đang sử dụng":built?"Đã dựng · "+stageLabel:historical?"Bản đã duyệt trước đây":"Đã duyệt · Chờ dựng đồ thị" : "Đối chiếu cấu trúc và quan hệ"}</strong>
+        {review && !historical && (!data.approved || dirty) && <button className="btn-secondary" onClick={()=>{
+          document.getElementById(missing.length ? "field-"+missing[0] : "review-confirm")?.focus();
+        }}>{missing.length ? "Bổ sung thông tin" : "Đến bước xác nhận"} <ArrowRight/></button>}
         {!dirty && built && <a href={graphUrl(built,data.id)}>Xem trên đồ thị <ArrowRight/></a>}
         {!dirty && data.approved && !built && !historical && <a href="#/legal/updates">Xem bản cập nhật <ArrowRight/></a>}
         {!review&&!analyzing&&<small>{edited||data.stale?"Phân tích bằng AI để tạo cấu trúc mới.":"Sửa Markdown sẽ cần phân tích lại."}</small>}
@@ -406,9 +461,10 @@ export function Knowledge({ sid, path, admin }: {sid: string; path: string; admi
             <h3>Thông tin văn bản</h3>
             <div className="kg-fields">{fieldKeys.map(k => {
               const date = k === "issued" || k.startsWith("effective");
-              return <label key={k}>{fields[k]}<input id={"field-"+k} aria-invalid={missing.includes(k) || (k === "effective_to" && invalidEnd)}
+              return <label key={k}>{fields[k]}<span className={date ? "kg-date" : undefined}><input id={"field-"+k} aria-invalid={missing.includes(k) || (k === "effective_to" && invalidEnd)}
                 type={date ? "date" : "text"} value={content[k] ?? ""} onChange={e => update({[k]:date && !e.target.value ? null : e.target.value, ...(k.startsWith("effective") ? {relations:links.map(l=>({...l,confirmed:false}))} : {})})}/>
-                {old && old[k] && old[k] !== content[k] && <small>Trước đây · {old[k]}</small>}</label>;
+                {date && <span aria-hidden="true">{content[k] ? formatDate(content[k]) : "ngày/tháng/năm"}</span>}</span>
+                {old && old[k] && old[k] !== content[k] && <small>Trước đây · {date ? formatDate(old[k]) : old[k]}</small>}</label>;
             })}</div>
             <details open={links.length > 0}><summary>Văn bản liên quan ({links.length})</summary>
             {links.map((link,i) => {
@@ -428,7 +484,11 @@ export function Knowledge({ sid, path, admin }: {sid: string; path: string; admi
 
             </details>
             {!historical && <>
-              {(!data.approved || dirty) && <label className="kg-check"><input type="checkbox" checked={checked} onChange={e => setChecked(e.target.checked)}/>Tôi đã đối chiếu với bản gốc và xác nhận có thể chia sẻ nội dung này với mọi tài khoản.</label>}
+              {(!data.approved || dirty) && <>
+                <small>{content.issued && "Ban hành "+writtenDate(content.issued)}
+                  {content.effective_from && " · Hiệu lực từ "+writtenDate(content.effective_from)}
+                  {content.effective_to && " · Hết hiệu lực "+writtenDate(content.effective_to)}</small>
+                <label className="kg-check"><input id="review-confirm" type="checkbox" checked={checked} onChange={e => setChecked(e.target.checked)}/>Tôi đã đối chiếu với bản gốc và xác nhận có thể chia sẻ nội dung này với mọi tài khoản.</label></>}
               <div className="kg-tools">
                 {dirty && <button className="btn-secondary" onClick={() => void run(()=>save())}>Lưu nháp</button>}
                 {data.approved && !dirty ? <strong>Đã duyệt</strong> :
@@ -441,7 +501,9 @@ export function Knowledge({ sid, path, admin }: {sid: string; path: string; admi
           </>}
         </section>
       </div>
-      {old && <details><summary>Đối chiếu với bản {previous?.sequence}</summary>{changes(old,content)}</details>}
+      {prior && <details key={prior.revision} onToggle={e=>{
+        if (e.currentTarget.open && !old) void run(async()=>setPrevious(await api.document(data.id,prior.revision)));
+      }}><summary>Đối chiếu với bản {prior.sequence}</summary>{old ? changes(old,content) : "Đang tải bản trước…"}</details>}
     </>;
   }
 
@@ -485,9 +547,9 @@ export function Knowledge({ sid, path, admin }: {sid: string; path: string; admi
             }
             for (const [n,file] of originals.entries()) {
               if (ambiguous.has(stem(file))) continue;
-              const md = sources.includes(file) && sidecars.find(f=>stem(f)===stem(file));
+              const md = sources.includes(file) ? sidecars.find(f=>stem(f)===stem(file)) : undefined;
               setUploading("Đang gửi "+(n+1)+"/"+originals.length+" · "+file.name);
-              try {await api.upload(md ? await withMarkdown(file,md) : file,undefined,auto);}
+              try {await api.upload(await uploadFile(file,md),undefined,auto);}
               catch(err) {errors.push(file.name+" · "+(err instanceof Error ? err.message : "Không gửi được tệp."));}
             }
             setUploading("");
@@ -495,7 +557,7 @@ export function Knowledge({ sid, path, admin }: {sid: string; path: string; admi
           });
         }}/></label>
       </div>
-      <small>PDF, DOCX, PNG, JPEG hoặc bản trích kèm nguồn · Tối đa 10 MB và 100 trang mỗi bản gốc. Chọn thêm tệp .md cùng tên để bỏ qua nhận dạng chữ.</small>
+      <small>PDF, DOCX, PNG, JPEG hoặc bản trích kèm nguồn · Tối đa 20 MB và 100 trang mỗi bản gốc, 32 MB cho gói JSON. Chọn thêm tệp .md cùng tên để bỏ qua nhận dạng chữ.</small>
       {uploading && <p role="status">{uploading}</p>}
       {imports.length>0 && <h3 className="kg-queue">Hàng đợi nhập liệu ({imports.length})</h3>}
       {imports.map(f=><div className="kg-row" key={f.id}><FileText/><span>{f.name}<small>{f.note}</small></span>
@@ -525,21 +587,27 @@ export function Knowledge({ sid, path, admin }: {sid: string; path: string; admi
       {jobs.map(j => {
         const restore = j.state === "Retired";
         const obsolete = staged.includes(j) && outdated(j);
-        const baseline = restore || working(j) || j.state==="Failed" || staged.includes(j) ? active : jobs.find(other => other.release_id === j.base);
-        const prior = (j.revisions && baseline?.revisions) ?? {};
-        const entries = Object.entries(j.revisions ?? {});
-        const added = entries.filter(([key]) => !prior[key]).length;
-        const removed = Object.entries(prior).filter(([key]) => !j.revisions?.[key]);
-        const unchanged = entries.filter(([key,v]) => prior[key]?.id === v.id);
+        const baseline = baselineFor(j);
+        const revisions = j.revisions ?? snapshots[j.release_id];
+        const prior = baseline?.revisions ?? (baseline && snapshots[baseline.release_id]);
+        const ready = revisions && (!baseline || prior);
+        const entries = Object.entries(ready ? revisions : {});
+        const added = entries.filter(([key]) => !prior?.[key]).length;
+        const removed = Object.entries(ready ? prior ?? {} : {}).filter(([key]) => !revisions?.[key]);
+        const unchanged = entries.filter(([key,v]) => prior?.[key]?.id === v.id);
         const difference = `Thêm ${added} · Sửa ${entries.length - added - unchanged.length} · Bỏ ${removed.length}`;
-        return <details className="shell-card kg-job" key={j.release_id} open={working(j) || (j===jobs[0] && j.state==="Failed") || (j.available && ["Verified","Approved"].includes(j.state))}>
-        <summary><strong>{staged.includes(j) ? stageLabel : !j.available && ["Verified","Approved"].includes(j.state) ? "Đã thay bằng bản khác" : states[j.state]}</strong> · {when(j.created_at)}{j.revisions && <span> · {restore ? "Nếu khôi phục" : j.state==="Failed"?"So với bản đang dùng":"Thay đổi"} · {difference}</span>}</summary>
+        return <details className="shell-card kg-job" key={j.release_id} onToggle={event=>{
+          const open=event.currentTarget.open;
+          setExpanded(ids=>open ? [...ids,j.release_id] : ids.filter(id=>id!==j.release_id));
+        }} open={working(j) || (j===jobs[0] && j.state==="Failed") || (j.available && ["Verified","Approved"].includes(j.state))}>
+        <summary><strong>{staged.includes(j) ? stageLabel : !j.available && ["Verified","Approved"].includes(j.state) ? "Đã thay bằng bản khác" : states[j.state]}</strong> · {when(j.created_at)}{ready && <span> · {restore ? "Nếu khôi phục" : j.state==="Failed"?"So với bản đang dùng":"Thay đổi"} · {difference}</span>}</summary>
         {!obsolete && !j.incompatible && !admin && j.available && j.state==="Approved" && <p>Đã xác nhận. Quản trị viên sẽ áp dụng bản này.</p>}
         {!obsolete && !j.incompatible && j.available && j.state==="Verified" && <p>Đối chiếu các thay đổi trước khi {admin ? "áp dụng cho câu hỏi mới" : "chuyển quản trị viên áp dụng"}.</p>}
         <BuildStatus job={j}/>
+        {!ready && !error && <small>Đang tải thay đổi…</small>}
         {staged.includes(j) && <a className="kg-source" href={graphUrl(j)}><Network/> Xem đồ thị vừa dựng</a>}
         {entries.map(([key,v]) => {
-          const base = prior[key];
+          const base = prior?.[key];
           if (base?.id === v.id) return null;
           const comparing = comparison?.revision === v.id && comparison.base === base?.id;
           return <div key={key}>
@@ -548,8 +616,7 @@ export function Knowledge({ sid, path, admin }: {sid: string; path: string; admi
             {base && <button className="btn-secondary" disabled={busy} onClick={() => {
               if (comparing) setComparison(undefined);
               else void run(async () => {
-                const before = await api.document(key,base.id);
-                const after = await api.document(key,v.id);
+                const [before,after] = await Promise.all([api.document(key,base.id),api.document(key,v.id)]);
                 setComparison({base:base.id,revision:v.id,before:before.content,after:after.content});
               });
             }}>{comparing ? "Đóng đối chiếu" : "Xem thay đổi"}</button>}
@@ -566,14 +633,14 @@ export function Knowledge({ sid, path, admin }: {sid: string; path: string; admi
           <p className="kg-warning">Cấu hình tìm kiếm đã thay đổi. Cần dựng lại bản cập nhật để tìm theo nghĩa.</p>}
         {obsolete && !stale.length && <p className="kg-warning">Markdown đã thay đổi sau bản này. Dựng lại đồ thị từ nội dung mới.</p>}
         {j.available && !obsolete && !j.incompatible && (j.state==="Verified" || (admin && j.state==="Approved")) &&
-          <button className="btn-primary" disabled={busy} onClick={() => {
+          <button className="btn-primary" disabled={busy || !ready} onClick={() => {
             if (!window.confirm(difference + "\n" + (admin ? "Áp dụng các thay đổi này cho câu hỏi mới?" : "Xác nhận các thay đổi để quản trị viên áp dụng?"))) return;
             void run(async () => {
               if (j.state==="Verified") await api.release(j.release_id,"approveRelease");
               if (admin) await api.release(j.release_id,"activateRelease");
             });
           }}>{admin ? "Áp dụng cập nhật" : "Xác nhận thay đổi"}</button>}
-        {admin && j.state==="Retired" && <button className="btn-secondary" disabled={busy || pending} onClick={() => {
+        {admin && j.state==="Retired" && <button className="btn-secondary" disabled={busy || pending || !ready} onClick={() => {
           if (!j.available) { if (confirmBackup()) void run(() => prepare(j.release_id)); }
           else if (window.confirm(difference + "\nQuay lại bản ngày " + when(j.created_at) + " cho các câu hỏi mới?")) void run(() => api.release(j.release_id,"rollbackRelease"));
         }}>{j.available ? "Khôi phục ngay" : "Chuẩn bị khôi phục"}</button>}

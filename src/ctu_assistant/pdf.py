@@ -17,6 +17,8 @@ from zipfile import ZipFile
 
 from pyvips import Image  # type: ignore[import-untyped]
 
+MAX_SOURCE_BYTES = 20_000_000
+
 type Line = tuple[str, list[float]]
 
 
@@ -28,7 +30,7 @@ def parse(
     cache: Path | None = None,
     ocr_options: tuple[str, int] | None = None,
 ) -> Any:
-    if not 0 < len(data) <= 10_000_000:
+    if not 0 < len(data) <= MAX_SOURCE_BYTES:
         raise ValueError
     env = {
         k: os.environ[k]

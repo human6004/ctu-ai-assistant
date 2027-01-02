@@ -1,13 +1,13 @@
 import * as api from "./generated";
-import { authorized } from "./session";
+import { authorized, authorizedRead } from "./session";
 
 export type { AccountUnit, AdminUser, Preferences, UserSearch, GrantedRole, UpdateUserData } from "./generated";
 export class Conflict extends Error {}
 
 type Result<T> = { data: T } | { error: unknown; response?: Response };
 
-function request<T>(sid: string, send: (options: { auth: string; signal: AbortSignal }) => Promise<Result<T>>) {
-  return authorized(sid, async auth => {
+function request<T>(sid: string, send: (options: { auth: string; signal: AbortSignal }) => Promise<Result<T>>, access = authorized) {
+  return access(sid, async auth => {
     const result = await send({ auth, signal: AbortSignal.timeout(15000) });
     if ("error" in result) {
       if (result.response?.status === 409 && result.error instanceof Error) throw new Conflict(result.error.message);
@@ -18,11 +18,11 @@ function request<T>(sid: string, send: (options: { auth: string; signal: AbortSi
 }
 
 export function units(sid: string) {
-  return request<api.AccountUnit[]>(sid, options => api.listAccountUnits(options));
+  return request<api.AccountUnit[]>(sid, api.listAccountUnits, authorizedRead);
 }
 
 export function profile(sid: string) {
-  return request<api.UserProfile>(sid, options => api.getProfile(options));
+  return request<api.UserProfile>(sid, api.getProfile, authorizedRead);
 }
 
 export function saveProfile(sid: string, body: api.Preferences) {
@@ -30,7 +30,7 @@ export function saveProfile(sid: string, body: api.Preferences) {
 }
 
 export function searchUsers(sid: string, body: api.UserSearch) {
-  return request<api.UserPage>(sid, options => api.searchUsers({ ...options, body }));
+  return request<api.UserPage>(sid, options => api.searchUsers({ ...options, body }), authorizedRead);
 }
 
 export function createUser(sid: string, body: api.CreateUserWritable) {
@@ -42,7 +42,10 @@ export function updateUser(sid: string, id: string, body: api.UpdateUserData["bo
 }
 
 export function memories(sid: string) {
-  return request<api.MemoryItem[]>(sid, options => api.listMemories(options));
+  return authorizedRead(sid, async auth => {
+    const {data, response} = await api.listMemories({auth, signal:AbortSignal.timeout(15000), throwOnError:true});
+    return {items:data, automatic:response.headers.get("X-Automatic-Memory")};
+  });
 }
 
 export function eraseMemory(sid: string, id?: string) {

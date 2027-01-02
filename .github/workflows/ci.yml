@@ -31,9 +31,9 @@ jobs:
         with:
           node-version: 24
       - run: uv sync --locked
-      - run: uv run --locked ruff check src tests
-      - run: uv run --locked ruff format --check src tests
-      - run: uv run --locked mypy src tests
+      - run: uv run --locked ruff check src tests deploy/backup.py
+      - run: uv run --locked ruff format --check src tests deploy/backup.py
+      - run: uv run --locked mypy src tests deploy/backup.py
       - run: npm --prefix client ci --no-audit
       - run: npm --prefix client run lint
       - name: FastAPI → OpenAPI → SDK → TypeScript + Vite
@@ -61,6 +61,7 @@ jobs:
             tests/api/test_clarification_resume.py
             tests/api/test_direct_citation.py
             tests/api/test_responsible_unit.py
+            tests/api/test_history.py
           )
           case "${{ matrix.group }}" in
             builder)   args=(tests/builder) ;;
@@ -68,7 +69,7 @@ jobs:
             remaining) args=(--ignore=tests/builder "${heavy_api[@]/#/--ignore=}") ;;
             *) exit 1 ;;
           esac
-          uv run --locked pytest -v "${args[@]}"
+          uv run --locked pytest -v --durations=15 "${args[@]}"
 
   audit:
     runs-on: ubuntu-latest

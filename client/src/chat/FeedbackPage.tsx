@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { ArrowLeft, RefreshCw } from "lucide-react";
 import { StateView } from "../app/StateView";
-import { formatDate } from "../app/date";
+import { formatDate, when } from "../app/date";
 import {
   getFeedback, listFeedback, reviewFeedback, statuses, type FeedbackDetail, type FeedbackSummary,
 } from "../transport/feedback";
@@ -103,7 +103,7 @@ export function FeedbackPage({ sessionId }: { sessionId: string }) {
           {items.map(item => <li key={item.feedback_id}>
             <button className="result-link" type="button" disabled={pending} onClick={() => void open(item.feedback_id)}>
               <span>{reasons[item.reason]}
-                <time dateTime={item.created_at}>{new Date(item.created_at).toLocaleString("vi-VN")}</time>
+                <time dateTime={item.created_at}>{when(item.created_at)}</time>
               </span>
             </button>
             <span className="state-badge" data-status={item.status}>{statuses[item.status]}</span>

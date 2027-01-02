@@ -1,3 +1,4 @@
+import { when } from "../app/date";
 import { Check, KeyRound, LogOut } from "lucide-react";
 import { useState, type SubmitEvent } from "react";
 import { accept, changePassword, signOut, Unauthorized, ProfileUnavailable, type UserProfile } from "../transport/session";
@@ -68,7 +69,7 @@ export function Account({ user, onChange, onExit, onProfile }: AccountProps & { 
       {!user.terms_accepted_at ? <>
         <h2>Xử lý dữ liệu cá nhân</h2>
         <div className="privacy">
-          <p><strong>Mục đích.</strong> Trợ lý dùng hồ sơ, câu hỏi và nội dung hội thoại để tra cứu, trả lời theo ngữ cảnh và ghi nhớ thông tin công việc phù hợp.</p>
+          <p><strong>Mục đích.</strong> Trợ lý dùng hồ sơ, câu hỏi và nội dung hội thoại để tra cứu, trả lời theo ngữ cảnh và dùng thông tin công việc khi tính năng ghi nhớ được bật.</p>
           <p><strong>Thời hạn dự kiến.</strong> Hội thoại 180 ngày từ lần hoạt động cuối, bộ nhớ 365 ngày từ lần cập nhật cuối. Hệ thống chưa tự động xóa khi đến hạn.</p>
           <p>Nếu bạn báo sai, người xử lý có thể xem lượt hỏi đáp đã chọn, căn cứ và ghi chú. Hệ thống ghi nhật ký thao tác để bảo vệ tài khoản.</p>
           <p><strong>Quyền của bạn.</strong> Bạn có quyền xem, xuất và xóa lịch sử hội thoại, xem và xóa thông tin đã ghi nhớ.</p>
@@ -87,7 +88,7 @@ export function Account({ user, onChange, onExit, onProfile }: AccountProps & { 
           <dt>Email</dt><dd>{user.email}</dd>
           <dt>Vai trò</dt><dd>{roles[user.role]}</dd>
           <dt>Đã đồng ý xử lý dữ liệu</dt>
-          <dd>{new Date(user.terms_accepted_at).toLocaleString("vi-VN")}</dd>
+          <dd>{when(user.terms_accepted_at)}</dd>
         </dl>}
         <button className={onProfile ? "secondary" : "primary"} disabled={pending}
           onClick={() => { setError(""); setEditing(true); }}>
